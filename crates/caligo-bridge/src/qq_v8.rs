@@ -393,7 +393,8 @@ pub const D8_START_JS: &str = r"
     if (!live) return 'ERR:no live session';
     var ms = live.getMsgService();
     var R = { sid: sidName, session: live, ms: ms, recv: [], recvBytes: 0,
-      rejected: 0, overflow: 0, imageShapes: [], listenerId: null, sendResults: {}, sends: {} };
+      rejected: 0, overflow: 0, imageShapes: [], segmentShapes: [],
+      listenerId: null, sendResults: {}, sends: {} };
     var traceText = typeof caligoSendTrace !== 'undefined' && caligoSendTrace === true;
     R.textSendTrace = [];
     var traceGeneration = 0;
@@ -571,8 +572,81 @@ pub const D8_START_JS: &str = r"
           md5_valid:typeof p.md5HexStr === 'string' && /^[0-9a-fA-F]{32}$/.test(p.md5HexStr), text_present:!!e.textElement});
       } catch (_) {}
     };
+    // Bounded @/reply/unsupported-element shapes. Values, identities, message
+    // ids and paths never leave this invocation; only fixed labels and counts do.
+    var noteSegmentShape = function (src, m) {
+      try {
+        if (!voiceAccount || R.segmentShapes.length >= 8 || !m || !Array.isArray(m.elements) ||
+            !m.elements.length || m.elements.length > 128) return;
+        var types = [], atTypes = [], textCount = 0, atCount = 0, replyIndex = -1, numericTypes = true;
+        for (var i = 0; i < m.elements.length; i++) {
+          var e = m.elements[i];
+          if (!e || typeof e !== 'object') { numericTypes = false; continue; }
+          var elementType = e.elementType;
+          if (typeof elementType !== 'number' || !Number.isInteger(elementType) ||
+              elementType < 0 || elementType > 64) numericTypes = false;
+          else if (types.indexOf(elementType) < 0 && types.length < 8) types.push(elementType);
+          var t = e.textElement;
+          if (t && typeof t === 'object') {
+            if (typeof t.content === 'string') textCount++;
+            if (typeof t.atType === 'number' && Number.isInteger(t.atType) && t.atType > 0) {
+              atCount++;
+              if (atTypes.indexOf(t.atType) < 0 && atTypes.length < 8) atTypes.push(t.atType);
+            }
+          }
+          if (replyIndex < 0 && e.replyElement && typeof e.replyElement === 'object') replyIndex = i;
+        }
+        var interesting = atCount > 0 || replyIndex >= 0 || !numericTypes;
+        for (var j = 0; j < types.length; j++) {
+          if (types[j] !== 1 && types[j] !== 2 && types[j] !== 4) interesting = true;
+        }
+        if (!interesting) return;
+        var shape = {source:src, chat:m.chatType === 1 ? 'private' : (m.chatType === 2 ? 'group' : 'other'),
+          arity:m.elements.length === 1 ? 'single' : 'multiple',
+          element_types:types, numeric_element_types:numericTypes,
+          text_count:textCount, at_count:atCount, at_types:atTypes,
+          reply_present:replyIndex >= 0};
+        if (replyIndex >= 0) {
+          var reply = m.elements[replyIndex].replyElement, fields = {};
+          var names = ['replayMsgId','replayMsgSeq','sourceMsgText','msgTextWith0x14Face','tinyId'];
+          for (var k = 0; k < names.length; k++) {
+            var value = reply[names[k]];
+            fields[names[k]] = value === undefined ? 'missing' : value === null ? 'null' :
+              typeof value === 'string' ? (value === '' ? 'empty' :
+                (/^[0-9]{1,128}$/.test(value) ? 'decimal' : 'string')) :
+              typeof value === 'number' ? 'number' : typeof value === 'boolean' ? 'boolean' : 'other';
+          }
+          var replyType = m.elements[replyIndex].elementType;
+          shape.reply_element_type = typeof replyType === 'number' && Number.isInteger(replyType) &&
+            replyType >= 0 && replyType <= 64 ? replyType : 'other';
+          shape.reply_fields = fields;
+          shape.reply_key_count = Math.min(Object.keys(reply).length, 64);
+        }
+        if (atCount > 0) {
+          var first = null;
+          for (var n = 0; n < m.elements.length; n++) {
+            var candidate = m.elements[n] && m.elements[n].textElement;
+            if (candidate && typeof candidate.atType === 'number' && candidate.atType > 0) {
+              first = candidate; break;
+            }
+          }
+          var shapeOf = function (value) {
+            return value === undefined ? 'missing' : value === null ? 'null' : value === '' ? 'empty' :
+              typeof value === 'string' ? (/^[0-9]{1,128}$/.test(value) ? 'decimal' :
+                (/^u_[A-Za-z0-9_-]{1,128}$/.test(value) ? 'uid' : 'string')) :
+              typeof value === 'number' ? 'number' : 'other';
+          };
+          shape.at_uid_shape = shapeOf(first && first.atUid);
+          shape.at_nt_uid_shape = shapeOf(first && first.atNtUid);
+          shape.at_tiny_id_shape = shapeOf(first && first.atTinyId);
+          shape.at_content_has_at = !!(first && typeof first.content === 'string' && first.content.indexOf('@') >= 0);
+        }
+        R.segmentShapes.push(shape);
+      } catch (_) {}
+    };
     var push = function (src, m, verifiedVoice) {
       if (!verifiedVoice) noteImageShape(src, m);
+      if (!verifiedVoice) noteSegmentShape(src, m);
       try {
         if (!m || typeof m !== 'object' || !Array.isArray(m.elements) ||
             !m.elements.length || m.elements.length > 128) { R.rejected++; return; }
@@ -924,7 +998,8 @@ pub const D8_POLL_JS: &str = r"
       }
     }
     var out = {schema:1, sid:R.sid, items:R.recv, rejected:R.rejected, overflow:R.overflow,
-      sendResults:offeredResults, imageShapes:R.imageShapes || [], mediaDiagnostics:R.mediaDiagnostics || [],
+      sendResults:offeredResults, imageShapes:R.imageShapes || [], segmentShapes:R.segmentShapes || [],
+      mediaDiagnostics:R.mediaDiagnostics || [],
       textSendTrace:R.textSendTrace || [], textSendTraceGeneration:R.textTraceGeneration || 0,
       textSendTraceOverflow:R.textTraceOverflow === true};
     var resultKeysForLease = Object.keys(offeredResults);
@@ -953,7 +1028,7 @@ pub const D8_POLL_JS: &str = r"
       out.sendResults = {};
       var keys = Object.keys(offeredResults);
       var isolated = {schema:1, sid:R.sid, items:[], rejected:0, overflow:0,
-        sendResults:{}, imageShapes:[], mediaDiagnostics:[], textSendTrace:[],
+        sendResults:{}, imageShapes:[], segmentShapes:[], mediaDiagnostics:[], textSendTrace:[],
         textSendTraceGeneration:R.textTraceGeneration || 0, textSendTraceOverflow:false};
       if (receipt) isolated.resultReceipt = receipt;
       for (var i = 0; i < keys.length; i++) {
@@ -996,7 +1071,7 @@ pub const D8_POLL_JS: &str = r"
       }
       R.resultLease = {generation:receipt.generation, sequence:receipt.sequence, refs:refs};
     }
-    R.recv = []; R.recvBytes = 0; R.rejected = 0; R.overflow = 0; R.imageShapes = []; R.mediaDiagnostics = []; R.textSendTrace = []; R.textTraceOverflow = false;
+    R.recv = []; R.recvBytes = 0; R.rejected = 0; R.overflow = 0; R.imageShapes = []; R.segmentShapes = []; R.mediaDiagnostics = []; R.textSendTrace = []; R.textTraceOverflow = false;
     if (!leaseMode) {
       // Compatibility path; serialization is not downstream acknowledgement.
       var resultKeys = Object.keys(out.sendResults || {});
@@ -1027,7 +1102,7 @@ pub const D8_STOP_JS: &str = r"
     if (typeof caligoStopProbe !== 'undefined' && caligoStopProbe === true) {
       try {
         var before = [R.recv, R.recv.length, R.recvBytes, R.rejected, R.overflow,
-          R.imageShapes, R.imageShapes.length];
+          R.imageShapes, R.imageShapes.length, R.segmentShapes, R.segmentShapes.length];
         R.syntheticStopProbe = true;
         try {
           R.listener.onRecvMsg(null);
@@ -1036,7 +1111,8 @@ pub const D8_STOP_JS: &str = r"
         } finally { R.syntheticStopProbe = false; }
         var unchanged = R.recv === before[0] && R.recv.length === before[1] &&
           R.recvBytes === before[2] && R.rejected === before[3] && R.overflow === before[4] &&
-          R.imageShapes === before[5] && R.imageShapes.length === before[6];
+          R.imageShapes === before[5] && R.imageShapes.length === before[6] &&
+          R.segmentShapes === before[7] && R.segmentShapes.length === before[8];
         probe = unchanged ? ' stop_probe=pass' : ' stop_probe=fail';
       } catch (_) { probe = ' stop_probe=error'; }
     }
@@ -1318,6 +1394,13 @@ fn poll_listener_script(source: &str) -> Result<String, V8Error> {
         if IMAGE_REPORTS.fetch_update(std::sync::atomic::Ordering::Relaxed,
             std::sync::atomic::Ordering::Relaxed, |n| (n < 32).then_some(n + 1)).is_ok() {
             crate::qq_entry::append_stage_simple("receive_image_shape", true, &detail);
+        }
+    }
+    if let Some(detail) = crate::receive_diagnostics::sanitize_segment_shapes(&output) {
+        static SEGMENT_REPORTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if SEGMENT_REPORTS.fetch_update(std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed, |n| (n < 32).then_some(n + 1)).is_ok() {
+            crate::qq_entry::append_stage_simple("receive_segment_shape", true, &detail);
         }
     }
     if let Some(detail) = crate::receive_diagnostics::sanitize_media_download(&output) {
@@ -2975,13 +3058,19 @@ mod uid_map_script_tests {
 
     #[test]
     fn d8_account_wrapper_returns_the_listener_result() {
+        use std::io::Write;
         let listener = serde_json::to_string(&listener_script_with_account("10001")).unwrap();
         let script = format!(
             "const assert = require('node:assert/strict');
              globalThis.__caligo_res = {{sid:'nt_1'}};
              assert.equal(eval({listener}), 'ALREADY sid=nt_1');"
         );
-        let result = std::process::Command::new("node").args(["-e", &script]).output().unwrap();
+        let mut child = std::process::Command::new("node")
+            .stdin(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn().unwrap();
+        child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+        let result = child.wait_with_output().unwrap();
         assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     }
 
@@ -3040,6 +3129,75 @@ for (const [profile, expected] of [['pilot', 2], ['legacy', 0]]) {
       {content:'sample',atType:0,atUid:'',atNtUid:'',atTinyId:''});
   }
 }
+"#;
+        let mut child = std::process::Command::new("node")
+            .args(["-e", fixture])
+            .stdin(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn().unwrap();
+        child.stdin.take().unwrap().write_all(scripts.to_string().as_bytes()).unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    }
+
+    #[test]
+    fn d8_at_and_reply_shape_diagnostics_are_bounded_and_value_free() {
+        use std::io::Write;
+
+        let scripts = serde_json::json!({
+            "pilot": listener_script_with_account("10001"),
+            "poll": super::D8_POLL_JS,
+        });
+        let fixture = r#"
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const scripts = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+let listener;
+const service = {sendMsg() {}, addKernelMsgListener(value) { listener = value; return '1'; }};
+const session = {getSessionId: () => '1', getMsgService: () => service};
+const sandbox = vm.createContext({Buffer, process: {_linkedBinding: () => ({
+  NodeIQQNTWrapperSession: {getNTWrapperSession: () => session}
+})}});
+assert.match(vm.runInContext(scripts.pilot, sandbox), /^ARMED/);
+const common = {msgId:'5001',msgSeq:'2',msgRandom:'3',msgTime:'1794567890',guildId:'',
+  peerUid:'u_peer',peerUin:'20002',senderUid:'u_peer',senderUin:'20002',msgType:2,subMsgType:1};
+const at = {content:'@Bot hello',atType:1,atUid:'20003',atNtUid:'u_other',atTinyId:'0'};
+const row = (chatType, elements) => ({...common,chatType,
+  ...(chatType === 2 ? {peerUid:'30003',peerUin:'30003'} : {}),elements});
+const reply = {elementType:7,replyElement:{replayMsgId:'123456',replayMsgSeq:'7',
+  sourceMsgText:'SECRET preview',msgTextWith0x14Face:'SECRET',tinyId:9,extra:'SECRET'}};
+const file = {elementType:3,fileElement:{fileName:'SECRET'}};
+listener.onRecvMsg([
+  row(1, [{elementType:1,textElement:at}]),
+  row(2, [{elementType:1,textElement:at}]),
+  row(1, [{elementType:1,textElement:{...at,atType:2,atUid:'0'}}]),
+  row(1, [reply]),
+  row(1, [file]),
+]);
+const batch = JSON.parse(vm.runInContext(scripts.poll, sandbox));
+assert.equal(batch.items.length, 0);
+assert.equal(batch.rejected, 5);
+const shapes = batch.segmentShapes;
+assert.equal(shapes.length, 5);
+const atPrivate = shapes[0];
+assert.deepEqual(atPrivate, {source:'recv',chat:'private',arity:'single',element_types:[1],
+  numeric_element_types:true,text_count:1,at_count:1,at_types:[1],reply_present:false,
+  at_uid_shape:'decimal',at_nt_uid_shape:'uid',at_tiny_id_shape:'decimal',
+  at_content_has_at:true});
+assert.equal(shapes[1].chat, 'group');
+assert.deepEqual(shapes[2].at_types, [2]);
+assert.deepEqual(shapes[3].reply_fields, {replayMsgId:'decimal',replayMsgSeq:'decimal',
+  sourceMsgText:'string',msgTextWith0x14Face:'string',tinyId:'number'});
+assert.equal(shapes[3].reply_element_type, 7);
+assert.equal(shapes[3].reply_present, true);
+assert.equal(shapes[3].reply_key_count, 6);
+assert.deepEqual(shapes[4].element_types, [3]);
+assert.equal(shapes[4].reply_present, false);
+const serialized = JSON.stringify(shapes);
+for (const secret of ['SECRET', '20003', 'u_other', '123456', '@Bot']) {
+  assert.ok(!serialized.includes(secret), secret);
+}
+assert.deepEqual(JSON.parse(vm.runInContext(scripts.poll, sandbox)).segmentShapes, []);
 "#;
         let mut child = std::process::Command::new("node")
             .args(["-e", fixture])
