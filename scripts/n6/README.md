@@ -65,5 +65,8 @@
 
 - 授权缺失/不匹配：`run.ps1` 在启动 daemon 前拒绝；
 - 已映射 bridge 或模块/哈希不符：`preflight.ps1`/`attach.ps1` 拒绝，不重试；
+- `get_login_info` 返回 1502：attach 可能成功，但登记账号/登录态未确认；
+  `probe-summary.json` 会给出 `login_confirmed=false` 与 `attribution=unverified`，
+  窗口内形状只能算真实观察，不能算操作者受控消息的证据；
 - 窗口内没有 `@`/回复：`not_observed`，保留原始报告，不重发、不延长；
 - 停止不卸载 bridge；同一 QQ 代次不得再次 attach。

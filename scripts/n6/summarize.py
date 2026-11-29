@@ -100,6 +100,17 @@ def main() -> int:
 
     soak = read_json(pack / "soak-summary.json") or {}
     state = read_json(pack / "state.private.json") or {}
+    auth = read_json(pack / "authorization.private.json") or {}
+    login_confirmed = soak.get("attach_login_ok") is True
+    operator_authorized = auth.get("authorized") is True
+    attribution = "unverified"
+    warning = None
+    if not login_confirmed:
+        warning = ("get_login_info did not confirm the designated account; the captured "
+                   "shapes are opportunistic traffic in the probe window and cannot be "
+                   "treated as controlled @/reply field evidence.")
+    elif operator_authorized:
+        attribution = "operator_authorized"
     summary = {
         "schema": "caligo/n6a-shape-probe-summary/1",
         "issue": 17,
@@ -119,6 +130,10 @@ def main() -> int:
         "at_seen": at_seen,
         "reply_seen": reply_seen,
         "result": result,
+        "login_confirmed": login_confirmed,
+        "operator_authorized": operator_authorized,
+        "attribution": attribution,
+        "warning": warning,
         "capability_acceptance": False,
         "note": "Shape evidence only. @/reply send, rendering and receipt correlation remain unaccepted until a separate field sample proves them.",
         "shapes": shapes,
@@ -135,7 +150,7 @@ def main() -> int:
     out.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({key: summary[key] for key in
                       ("result", "at_seen", "reply_seen", "shape_count", "segment_stage_lines",
-                       "soak")}, ensure_ascii=False))
+                       "login_confirmed", "attribution", "soak")}, ensure_ascii=False))
     print(f"summary={out}")
     return 0
 

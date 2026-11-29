@@ -1,7 +1,8 @@
 # feat-008 N6a @/reply 只读形状取证
 
 日期：2026-11-29
-状态：准备完成，现场未执行；`feat-008` 保持 `in-progress`，产品 NOT READY。
+状态：取证包已完成；现场尝试一次，attach 成功但登录身份未确认（1502），
+捕获到非受控的 @/reply 形状；`feat-008` 保持 `in-progress`，产品 NOT READY。
 问题：issue #17。
 
 ## 本轮定位
@@ -95,18 +96,62 @@ upstream impact 为 LOW（4 impacted / 2 direct / 1 process），
 `listener_script_with_account`、发送/停止测试与 entry 绑定，不能把 UNKNOWN 当作
 “无影响”。
 
+## 2026-11-29 只读现场尝试（未受控）
+
+用户指定 PID `25344`（创建 `2026-11-25T04:31:53.8445078Z`）为本次测试主根；
+`preflight.ps1` 通过固定 manifest/模块哈希、PE/backend 审计、唯一 Environment 与
+“无已映射 bridge” 门。操作者在对话中确认只读范围后，`authorization.private.json`
+记录 `authorized=true`、`sends_by_caligo=0`。
+
+执行结果：
+
+| 项 | 观察 |
+|---|---|
+| attach | `PASS one admitted attach; bridge mapped`，`listener_armed ARMED sid=nt_1` |
+| probe window | `2026-11-29T06:30:33Z` 启动，`06:32:37Z` 因登录查询 1502 结束（125s） |
+| Caligo sends | 0；只读查询与接收 |
+| journal | 18,108 bytes、18 个 Event、`event_seq` 1–18 无缺口、0 重复；停止后完整 |
+| stop | control Stop exit 0、daemon 退出 0、bridge 保留、QQ 响应 |
+| login | `get_login_info` 返回 1502，`attach_login_ok=false`；登记账号 B 未被确认 |
+| shape report | 7 条 `receive_segment_shape`、5 个唯一形状；`at_seen=true`、`reply_seen=true` |
+
+捕获到的形状（仅固定标签，无正文/UID/消息 ID）：
+
+| 元素形状 | 观察 |
+|---|---|
+| `element_types=[1]`，`arity=multiple` | `at_count=1`、`at_types=[2]`、`at_uid_shape=decimal`、`at_nt_uid_shape=uid`、`at_tiny_id_shape=decimal`、`at_content_has_at=true`、`text_count=2`（另一样本 `text_count=3`） |
+| `element_types=[7,1]`，`arity=multiple` | `reply_element_type=7`、`reply_present=true`、`reply_key_count=17`；`replayMsgId=decimal`、`replayMsgSeq=decimal`、`sourceMsgText=empty`、`msgTextWith0x14Face=missing`、`tinyId=missing` |
+| `element_types=[16]`，`arity=single` | 非文本/非图片/非语音元素，当前整条拒绝 |
+| `element_types=[5]`，`arity=single` | 视频类元素，当前整条拒绝 |
+
+解释与限制：
+
+- 真实群消息中观察到的 `atType` 是 **2**，`atUid` 为十进制、`atNtUid` 为 `u_` 形态、
+  `atTinyId` 为十进制；这比此前测试夹具里假设的 `atType=1` 更具体，但单样本不足以
+  定义 1/2 的完整语义。
+- reply 与文本元素共存（`[7,1]`），不是独立整条 reply；`replyElement` 在本样本
+  有 17 个键，但 `sourceMsgText` 为空、`msgTextWith0x14Face`/`tinyId` 缺失。
+  实现不能把这些字段当必填。
+- 登录身份未确认，且探针窗口内该群有其它消息；**不能证明**这些形状来自操作者
+  按约定发送的两条受控消息。因此本轮只算“真实形状观察”，不算 `@`/reply 的受控
+  现场证据，也不提升任何能力或 issue 状态。
+
 ## 验收边界
 
 - 本轮的 `result=captured_at_and_reply` 只证明“形状已采集”，不证明 `@`/reply
   目标、渲染或回执关联，不提升 `feat-008`。
 - 现场材料（PID、真实身份、聊天原文、报告）只留本机 `local-evidence/`，不入库。
-- 未执行任何 QQ attach 或消息发送；本节所有结论均为离线实现与合同测试。
+- 现场只执行一次只读 attach，Caligo 零发送；`get_login_info` 1502 是账号/登录态
+  未确认的诚实失败，不是 `@`/reply 能力失败。attach 成功后该代次已消耗，
+  bridge 保留，不得重接或热卸载。
 
 ## 下一步
 
-1. 用户指定新鲜 QQ 主根，执行 `scripts/n6/preflight.ps1`，审阅并授权。
-2. 运行 `scripts/n6/run.ps1`，采集一条 `@` 与一条 reply 的真实形状。
-3. 按采集结果实现入站段渲染与出站 `@`/reply 发送；分别补 scoped 能力、IPC、
+1. 用户正常重启 QQ 并以登记 B 登录、打开聊天窗口，指定新 PID/创建时间；
+   `scripts/n6/preflight.ps1` 重新准入。
+2. 扩展诊断到**逐元素顺序**（元素类型、at 边界、文本长度桶），再做一次受控窗口：
+   操作者按约定各发一条 `@` 和 reply；登录必须确认，否则结果仍不得作为受控证据。
+3. 按受控形状实现入站段渲染与出站 `@`/reply 发送；分别补 scoped 能力、IPC、
    JS 发送元素、回执匹配与离线回归。
 4. 现场验证目标、真实渲染、回执关联后再讨论 issue #17 第 1 条；
    媒体上传/寿命与其它媒体仍按各自能力独立验收。
