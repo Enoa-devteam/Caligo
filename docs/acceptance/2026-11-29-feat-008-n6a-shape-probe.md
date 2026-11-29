@@ -66,6 +66,10 @@ issue #17 的第 1 条完成条件是“@/reply 目标正确、真实渲染且�
   69 个测试二进制，research 572 passed / 0 failed。
 - `node scripts/check-docs.mjs`：15 live docs、701 local links、44 historical entries、
   10 features，PASS。
+- `init.ps1 -Mode all` 在本机 Windows PowerShell 5.1 上把 cargo 的 `Compiling ...`
+  stderr 当成终止错误（脚本 `$ErrorActionPreference='Stop'`），未进入测试；同一组
+  检查改由直接 `cargo test` + `check-docs` 执行并通过。这是本机入口兼容问题，
+  不改变测试结果；未修改 `init.ps1`。
 - 新增定向回归：
   `d8_at_and_reply_shape_diagnostics_are_bounded_and_value_free`（D8 形状与去值）、
   `segment_shapes_keep_only_fixed_labels_and_counts`（白名单/上界）。
