@@ -257,6 +257,11 @@ reply 分支要求 `textElement` 不存在。已放宽为允许无 mention 的 `
 与模型/事件回归。全仓 default **517** / research **577**（各 69 个测试二进制、
 0 failed）通过。入站 reply 仍需新代次现场复验。
 
+reply-text 修复后的 release 已构建到 `target-harness/n6-release2`：
+EXE `CF2EAA1CA8123C4E8F5FCA0ECB027AA09C2B207CB7A9375CF0369151F7E8FC4E`，
+bridge `8B7EB2D5FFFE4C0BD7534251A6A715FE2912769A17A167BB269D3D43179DE3F2`；
+下次现场用 `-TargetDir target-harness/n6-release2` 准入。
+
 ## 验收边界
 
 - 本轮的 `result=captured_at_and_reply` 只证明“形状已采集”，不证明 `@`/reply

@@ -86,3 +86,6 @@ JSON、`get_msg` 传输或真实客户端显示。
 
 如果 `target-harness` 的 release DLL 被旧 QQ 代次锁定，可把新 release 构建到
 其他目录并用 `preflight.ps1 -TargetDir <dir>` 固定；`run.ps1` 从 state 读取该路径。
+注意：本机沙箱新建的顶层目录（如 `target-n6`）可能带 AppContainer/deny ACL，
+从其中启动的 `caligo.exe` 会写 journal/`OpenProcess` 失败；优先使用
+`target-harness/<subdir>`，不要用顶层新目录。
