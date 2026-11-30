@@ -270,8 +270,7 @@ impl WrapperMessageEnvelope {
                     let Some(reply) = element.reply.as_ref() else {
                         return Err("non_text");
                     };
-                    if element.text_element.is_some()
-                        || !positive_decimal(&reply.replay_msg_id)
+                    if !positive_decimal(&reply.replay_msg_id)
                         || !positive_decimal(&reply.replay_msg_seq)
                         || reply.source_msg_text.len() > 4096
                     {
@@ -282,6 +281,25 @@ impl WrapperMessageEnvelope {
                         replay_msg_seq: reply.replay_msg_seq.clone(),
                         source_msg_text: reply.source_msg_text.clone(),
                     });
+                    if let Some(t) = element.text_element.as_ref() {
+                        if t.at_type != 0
+                            || !t.at_uid.is_empty()
+                            || !t.at_nt_uid.is_empty()
+                            || !t.at_tiny_id.is_empty()
+                        {
+                            return Err("reply_shape");
+                        }
+                        text_bytes = text_bytes.saturating_add(t.content.len());
+                        if text_bytes > MAX_TEXT_BYTES {
+                            return Err("text_size");
+                        }
+                        if !t.content.is_empty() {
+                            segments.push(WrapperSegment::Text {
+                                content: t.content.clone(),
+                                mention: None,
+                            });
+                        }
+                    }
                 }
                 _ => return Err("unsupported_element"),
             }
@@ -488,10 +506,18 @@ mod tests {
                 row(serde_json::json!([
                     {"elementType":7,"reply":{"replayMsgId":"9007199254740993",
                         "replayMsgSeq":"7","sourceMsgText":""}}
+                ])),
+                row(serde_json::json!([
+                    {"elementType":7,"textElement":{"content":"quoted","atType":0,
+                        "atUid":"","atNtUid":"","atTinyId":""},
+                     "reply":{"replayMsgId":"9007199254740993","replayMsgSeq":"7",
+                        "sourceMsgText":""}},
+                    {"elementType":1,"textElement":{"content":" hi","atType":0,
+                        "atUid":"","atNtUid":"","atTinyId":""}}
                 ]))
             ]});
         let out = decode_d8_batch(&batch.to_string(), &binding).unwrap();
-        assert_eq!(out.events.len(), 3);
+        assert_eq!(out.events.len(), 4);
         assert_eq!(out.events[0].plain_text().unwrap(), "@Bot hi");
         assert_eq!(out.events[0].text(), Err("unsupported_element"));
         let segments = out.events[0].segments().unwrap();
@@ -505,6 +531,12 @@ mod tests {
             .any(|segment| matches!(segment, WrapperSegment::Reply { .. })));
         assert_eq!(out.events[2].plain_text().unwrap(), "");
         assert!(out.events[2].text().is_err());
+        assert_eq!(out.events[3].plain_text().unwrap(), "quoted hi");
+        let segments = out.events[3].segments().unwrap();
+        assert_eq!(segments.len(), 3);
+        assert!(matches!(&segments[0], WrapperSegment::Reply { .. }));
+        assert!(matches!(&segments[1], WrapperSegment::Text { content, .. } if content == "quoted"));
+        assert!(matches!(&segments[2], WrapperSegment::Text { content, .. } if content == " hi"));
     }
 
     #[test]

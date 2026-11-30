@@ -703,16 +703,25 @@ pub const D8_START_JS: &str = r"
           }
           if (e && e.elementType === 7) {
             var reply = e.replyElement;
-            if (t || e.voice || e.image || !reply || typeof reply.replayMsgId !== 'string' ||
+            var replyAtType = t && t.atType !== undefined ? t.atType : 0;
+            if (e.voice || e.image || !reply || typeof reply.replayMsgId !== 'string' ||
                 !/^[1-9][0-9]{0,127}$/.test(reply.replayMsgId) ||
                 typeof reply.replayMsgSeq !== 'string' ||
                 !/^[1-9][0-9]{0,127}$/.test(reply.replayMsgSeq) ||
                 (reply.sourceMsgText !== undefined && typeof reply.sourceMsgText !== 'string') ||
-                (typeof reply.sourceMsgText === 'string' && utf8Bytes(reply.sourceMsgText) > 4096)) {
+                (typeof reply.sourceMsgText === 'string' && utf8Bytes(reply.sourceMsgText) > 4096) ||
+                (t && (typeof t.content !== 'string' || replyAtType !== 0 ||
+                  !emptyNumericMention(t.atUid) || !emptyNtMention(t.atNtUid) ||
+                  !emptyNumericMention(t.atTinyId)))) {
               R.rejected++; return;
             }
-            elements.push({elementType:7, reply:{replayMsgId:reply.replayMsgId,
-              replayMsgSeq:reply.replayMsgSeq, sourceMsgText:reply.sourceMsgText || ''}});
+            var replyElement = {elementType:7, reply:{replayMsgId:reply.replayMsgId,
+              replayMsgSeq:reply.replayMsgSeq, sourceMsgText:reply.sourceMsgText || ''}};
+            if (t && typeof t.content === 'string' && t.content.length > 0) {
+              replyElement.textElement = {content:t.content, atType:0,
+                atUid:'', atNtUid:'', atTinyId:''};
+            }
+            elements.push(replyElement);
             continue;
           }
           if (!e || e.elementType !== 1 || !t || typeof t.content !== 'string') { R.rejected++; return; }
@@ -3080,6 +3089,57 @@ mod uid_map_script_tests {
             .args(["--unhandled-rejections=strict", "-e", &script]).output().unwrap();
         assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
         println!("{}", String::from_utf8_lossy(&result.stdout));
+    }
+
+    #[test]
+    fn d8_accepts_reply_element_with_text_and_rejects_bad_reply_text() {
+        use std::io::Write;
+        let scripts = serde_json::json!({
+            "pilot": listener_script_with_account("10001"),
+            "poll": super::D8_POLL_JS,
+        });
+        let fixture = r#"
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const scripts = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+let listener;
+const service = {sendMsg() {}, addKernelMsgListener(value) { listener = value; return '1'; }};
+const session = {getSessionId: () => '1', getMsgService: () => service};
+const sandbox = vm.createContext({Buffer, process: {_linkedBinding: () => ({
+  NodeIQQNTWrapperSession: {getNTWrapperSession: () => session}
+})}});
+assert.match(vm.runInContext(scripts.pilot, sandbox), /^ARMED/);
+const common = {msgId:'5001',msgSeq:'2',msgRandom:'3',msgTime:'1794567890',guildId:'',
+  peerUid:'u_peer',peerUin:'20002',senderUid:'u_peer',senderUin:'20002',msgType:2,subMsgType:1};
+const row = (replyText) => ({...common,chatType:1,elements:[{
+  elementType:7,
+  ...(replyText === undefined ? {} : {textElement:{content:replyText,atType:0,
+    atUid:'',atNtUid:'',atTinyId:''}}),
+  replyElement:{replayMsgId:'123456',replayMsgSeq:'7',sourceMsgText:''}}]});
+listener.onRecvMsg([row('quoted')]);
+let batch = JSON.parse(vm.runInContext(scripts.poll, sandbox));
+assert.equal(batch.items.length, 1);assert.equal(batch.rejected, 0);
+assert.equal(batch.items[0].record.elements[0].textElement.content, 'quoted');
+assert.equal(batch.items[0].record.elements[0].reply.replayMsgId, '123456');
+listener.onRecvMsg([row(undefined)]);
+batch = JSON.parse(vm.runInContext(scripts.poll, sandbox));
+assert.equal(batch.items.length, 1);assert.equal(batch.rejected, 0);
+assert.equal(batch.items[0].record.elements[0].textElement, undefined);
+listener.onRecvMsg([{...row('x'),elements:[{elementType:7,textElement:{
+  content:'x',atType:2,atUid:'20002',atNtUid:'u_other',atTinyId:'0'},
+  replyElement:{replayMsgId:'123456',replayMsgSeq:'7',sourceMsgText:''}}]}]);
+batch = JSON.parse(vm.runInContext(scripts.poll, sandbox));
+assert.equal(batch.items.length, 0);assert.equal(batch.rejected, 1);
+"#;
+        let mut child = std::process::Command::new("node")
+            .args(["-e", fixture])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn().unwrap();
+        child.stdin.take().unwrap().write_all(scripts.to_string().as_bytes()).unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     }
 
     #[test]

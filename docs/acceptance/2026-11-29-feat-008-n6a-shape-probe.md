@@ -203,8 +203,8 @@ upstream impact 为 LOW（4 impacted / 2 direct / 1 process），
   `get_msg` 与投影；
 - `rich_wrapper_event_renders_at_and_reply_segments`：事件 JSON/CQ 输出。
 
-全仓回归（串行）：default **516** passed / 0 failed，research **576** passed /
-0 failed，各 69 个测试二进制；`node scripts/check-docs.mjs` PASS。
+全仓回归（串行，加入 reply text 允许后的最终结果）：default **517** passed / 0 failed，
+research **577** passed / 0 failed，各 69 个测试二进制；`node scripts/check-docs.mjs` PASS。
 
 边界：本改动只覆盖**入站**保留与离线渲染，不代表操作者客户端实际显示通过；
 出站 `@`/reply 发送与回执关联仍未实现；reply 的 `id` 仍是原生 ID，尚未映射为
@@ -228,6 +228,34 @@ upstream impact 为 LOW（4 impacted / 2 direct / 1 process），
 - N5/N6 preflight 新增可选 `-TargetDir`，默认仍为 `target-harness`；
 - 下一步需非管理员正常重启 QQ，重新准入并用
   `scripts/n6/summarize-inbound.py` 检查 MessageStore 的 at/reply 段。
+
+后续更正：`target-n6` 由沙箱创建后带 AppContainer/deny ACL，从该目录启动的进程
+写 journal/`OpenProcess` 均被拒；实际可用构建改为
+`target-harness/n6-release`（EXE `FD3C6419…6AA5`、bridge `F3A673C7…994E`）。
+
+## 2026-11-30 入站现场（部分通过）
+
+新主根 PID `37044`（创建 `2026-11-30T14:17:18.0019049Z`）。`target-n6` 由沙箱创建，
+带 AppContainer/deny ACL；从该目录启动的进程写 journal 和 `OpenProcess` 均被拒
+（Win32 error 5）。改用 `target-harness/n6-release` 后 preflight PASS。
+
+| 项 | 观察 |
+|---|---|
+| attach/login | 5.94s、`login_ok=true`；36 次 login 全成功 |
+| window | 360s、36 samples、version/status 72/72；Caligo 零发送 |
+| journal | 25 Event、`event_seq` 1–25 无缺口、0 重复 |
+| MessageStore | 1 条含 `at` 的入站消息，`message_id=5` |
+| reply | 0 条落盘 |
+| stop | control Stop exit 0、daemon 退出 0、bridge 保留、QQ 响应 |
+
+用户确认窗口内未发送约定的两条受控消息；上述 at 来自群内自然流量。该样本证明
+**入站 at 路径在真实 daemon 生效**，但不是受控 at/reply 验收。
+
+reply 未落盘的原因已定位：真实 reply 元素的 `textElement` 非空，而当时 D8 的
+reply 分支要求 `textElement` 不存在。已放宽为允许无 mention 的 `textElement`，
+模型段顺序改为 reply 后跟其文本；新增 `d8_accepts_reply_element_with_text_and_rejects_bad_reply_text`
+与模型/事件回归。全仓 default **517** / research **577**（各 69 个测试二进制、
+0 failed）通过。入站 reply 仍需新代次现场复验。
 
 ## 验收边界
 
