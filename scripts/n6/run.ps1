@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [string]$Repo = '',
-    [string]$Pack = 'local-evidence/feat008-n6a-shape-20261129',
+    [string]$Pack = '',
     [double]$Hours = 0.1,
     [int]$SampleSeconds = 10
 )
@@ -17,6 +17,7 @@ Set-StrictMode -Version Latest
 
 if (-not $Repo) { $Repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path }
 $Repo = (Resolve-Path -LiteralPath $Repo).Path
+if (-not $Pack) { throw 'Pack is required; pass the same -Pack used for scripts/n6/preflight.ps1' }
 if (-not [IO.Path]::IsPathRooted($Pack)) { $Pack = Join-Path $Repo $Pack }
 $Pack = (Resolve-Path -LiteralPath $Pack).Path
 
@@ -38,7 +39,9 @@ if ([int]$auth.sends_by_caligo -ne 0) { throw 'Authorization must keep Caligo se
 $p = Get-Process -Id ([UInt32]$state.pid) -ErrorAction Stop
 if (-not $p.Responding) { throw 'Designated QQ root is not responding' }
 $mapped = @($p.Modules | Where-Object ModuleName -like '*caligo*bridge*')
-if ($mapped.Count -gt 0) { throw 'Bridge is already mapped; use a fresh QQ generation' }
+if ($mapped.Count -gt 0) {
+    throw ('Bridge is already mapped on PID {0}: {1}' -f $p.Id, (($mapped | ForEach-Object ModuleName) -join ','))
+}
 
 Write-Output '=== N6a read-only shape probe ==='
 Write-Output 'Caligo will not send any message.'

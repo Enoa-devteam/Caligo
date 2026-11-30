@@ -28,7 +28,7 @@
 2. 准入：
 
    ```powershell
-   .\scripts\n6\preflight.ps1 -TargetPid <pid> -ExpectedCreated <utc> -Account <uin>
+   .\scripts\n6\preflight.ps1 -Pack local-evidence/feat008-n6a-shape-<date> -TargetPid <pid> -ExpectedCreated <utc> -Account <uin>
    ```
 
    通过后会写 `state.private.json`、`probe-plan.json` 与
@@ -42,7 +42,7 @@
 4. 运行探针（默认 6 分钟窗口）：
 
    ```powershell
-   .\scripts\n6\run.ps1
+   .\scripts\n6\run.ps1 -Pack local-evidence/feat008-n6a-shape-<date>
    ```
 
    看到脚本提示 READY 后，用另一个测试账号向 bot：

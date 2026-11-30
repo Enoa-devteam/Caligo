@@ -1,9 +1,8 @@
 # feat-008 N6a @/reply 只读形状取证
 
-日期：2026-11-29
-状态：取证包已完成；现场尝试一次，attach 成功但登录身份未确认（1502），
-捕获到非受控的 @/reply 形状；`feat-008` 保持 `in-progress`，产品 NOT READY。
-问题：issue #17。
+日期：2026-11-29（首次尝试）、2026-11-30（受控复验）
+状态：取证包完成；两次现场，第二次登录确认并捕获 10 个唯一真实形状；`feat-008`
+保持 `in-progress`，产品 NOT READY。问题：issue #17。
 
 ## 本轮定位
 
@@ -140,6 +139,42 @@ upstream impact 为 LOW（4 impacted / 2 direct / 1 process），
   按约定发送的两条受控消息。因此本轮只算“真实形状观察”，不算 `@`/reply 的受控
   现场证据，也不提升任何能力或 issue 状态。
 
+## 2026-11-30 受控只读现场（登录确认）
+
+用户重启 QQ 后指定 PID `39552`（创建 `2026-11-30T12:14:16.9408969Z`）。新 pack
+`local-evidence/feat008-n6a-shape-20261130/`，同一 release 构建。
+
+| 项 | 观察 |
+|---|---|
+| preflight | PASS；固定 manifest/模块、PE/backend、唯一 Environment、无已映射 bridge |
+| attach | 4.45s，`PASS one admitted attach; bridge mapped`，`login_ok=true` |
+| login | 30 次查询全部成功：`Stella` / `1694717255`；1502/timeout 均为 0 |
+| window | `12:21:57Z`–`12:27:57Z`，360s，36 samples |
+| probes | version/status 72/72 成功 |
+| Caligo sends | 0；只读 |
+| journal | 51,486 bytes、51 Event、`event_seq` 1–51 无缺口；1 个重复 native ID（更新/重复观察，保留） |
+| stop | control Stop exit 0、daemon 退出 0、bridge 保留、QQ 响应；daemon ~13 MB / handles 102 |
+| shape report | 18 条 `receive_segment_shape`、10 个唯一形状；`at_seen=true`、`reply_seen=true` |
+
+受控窗口内的形状（固定标签）：
+
+| 元素形状 | 观察 |
+|---|---|
+| `[1]`，`arity=multiple` | `at_count=1`、`at_types=[2]`、`at_uid_shape=decimal`、`at_nt_uid_shape=uid`、`at_tiny_id_shape=decimal`、`at_content_has_at=true`、`text_count=2` |
+| `[7,1]`，`arity=multiple` | `reply_element_type=7`、`reply_present=true`、`reply_key_count=17`、`text_count=1`（纯 reply） |
+| `[7,1]` / `[7,1,6]`，`arity=multiple` | reply 与 at/face 组合；`replayMsgId/Seq=decimal`、`sourceMsgText=empty`、`msgTextWith0x14Face/tinyId=missing` |
+| `[6]`、`[8]`、`[10]`、`[16]` | 表情/ark/其它元素，当前整条拒绝 |
+
+解释：
+
+- 用户确认已按约定发送一条 @ 和一条 reply；登录与窗口均确认。群内同时有其它
+  流量，因此**单个形状到具体两条消息的逐条归因仍未证明**；但 `atType=2`、
+  reply 的 `replayMsgId/Seq` 与 17 键结构在两次独立窗口一致，足以作为实现输入，
+  不足以作为“目标/渲染/回执”验收。
+- `soak.overall=fail` 仅因 `core_restarts_recovered=false`（本轮未安排 core
+  重启）；窗口时长、探针、登录、bridge 保留、QQ 响应均通过，不能读成形状失败。
+- 停止后 PID 39552 已消耗、bridge 保留，不得重接或热卸载。
+
 ## 验收边界
 
 - 本轮的 `result=captured_at_and_reply` 只证明“形状已采集”，不证明 `@`/reply
@@ -151,11 +186,10 @@ upstream impact 为 LOW（4 impacted / 2 direct / 1 process），
 
 ## 下一步
 
-1. 用户正常重启 QQ 并以登记 B 登录、打开聊天窗口，指定新 PID/创建时间；
-   `scripts/n6/preflight.ps1` 重新准入。
-2. 扩展诊断到**逐元素顺序**（元素类型、at 边界、文本长度桶），再做一次受控窗口：
-   操作者按约定各发一条 `@` 和 reply；登录必须确认，否则结果仍不得作为受控证据。
-3. 按受控形状实现入站段渲染与出站 `@`/reply 发送；分别补 scoped 能力、IPC、
+1. 实现前确定入站段策略：逐元素文本边界仍缺内容长度/mention 前缀样本；若要严格
+   去除 @ 显示名重复，需要补一次逐元素内容边界诊断，或采用“保留原文 + at/reply
+   标记”的保守方案并明确其渲染限制。
+2. 按受控形状实现入站段渲染与出站 `@`/reply 发送；分别补 scoped 能力、IPC、
    JS 发送元素、回执匹配与离线回归。
-4. 现场验证目标、真实渲染、回执关联后再讨论 issue #17 第 1 条；
+3. 现场验证目标、真实渲染、回执关联后再讨论 issue #17 第 1 条；
    媒体上传/寿命与其它媒体仍按各自能力独立验收。
