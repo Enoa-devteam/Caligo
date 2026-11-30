@@ -127,6 +127,7 @@ fn event(native_id: &str) -> EventPayload {
         elements: vec![WrapperElement {
             image: None,
             voice: None,
+            reply: None,
             element_type: 1,
             text_element: Some(WrapperText {
                 content: "private text".into(),
@@ -332,6 +333,7 @@ fn private_record_waits_for_exact_readback_to_be_persisted() {
     readback.text.clear();
     readback.wrapper_message.as_mut().unwrap().record.elements = vec![WrapperElement {
             image: None,
+            reply: None,
         element_type: 4,
         text_element: None,
         voice: Some(WrapperVoice {
@@ -447,6 +449,7 @@ fn group_record_requires_group_capability_and_exact_group_projection() {
     let wrapper = readback.wrapper_message.as_mut().unwrap();
     wrapper.record.elements = vec![WrapperElement {
             image: None,
+            reply: None,
         element_type: 4, text_element: None, voice: Some(WrapperVoice {
             element_id: "90071992547409931235".into(), size: silk.len() as u32,
             md5: "0123456789abcdef0123456789abcdef".into(),
@@ -620,6 +623,7 @@ fn png_send_requires_scoped_capability_and_persisted_private_or_group_readback()
             element_type: 2,
             text_element: None,
             voice: None,
+            reply: None,
             image: Some(ImageInfo {
                 chat_type,
                 peer_uid: wrapper.record.peer_uid.clone(),

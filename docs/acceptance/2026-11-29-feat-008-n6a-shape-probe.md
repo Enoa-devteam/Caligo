@@ -1,8 +1,9 @@
 # feat-008 N6a @/reply 只读形状取证
 
-日期：2026-11-29（首次尝试）、2026-11-30（受控复验）
-状态：取证包完成；两次现场，第二次登录确认并捕获 10 个唯一真实形状；`feat-008`
-保持 `in-progress`，产品 NOT READY。问题：issue #17。
+日期：2026-11-29（首次尝试）、2026-11-30（受控复验与入站保留实现）
+状态：形状取证完成；入站 @/reply 已保留并生成 OneBot 段，离线回归通过；
+出站发送/回执与真实客户端渲染仍未验收，`feat-008` 保持 `in-progress`，
+产品 NOT READY。问题：issue #17。
 
 ## 本轮定位
 
@@ -175,6 +176,41 @@ upstream impact 为 LOW（4 impacted / 2 direct / 1 process），
   重启）；窗口时长、探针、登录、bridge 保留、QQ 响应均通过，不能读成形状失败。
 - 停止后 PID 39552 已消耗、bridge 保留，不得重接或热卸载。
 
+## 入站 @/reply 保留与渲染（离线，2026-11-30）
+
+依据 11-30 受控窗口的真实形状，入站链路已做以下改动：
+
+- D8 `push()` 不再因 `atType != 0` 整条拒绝文本元素：只接受 `atType` 1/2，
+  且要求 `atUid` 为正十进制、`atNtUid` 为 `u_` 形态、`atTinyId` 为空/`0`/正十进制。
+  其它 `atType` 或非法字段仍整条拒绝并计数。
+- D8 接受 `elementType=7` 的 reply 元素，要求 `replayMsgId`/`replayMsgSeq`
+  为正十进制、`sourceMsgText` 有界；与文本元素按原顺序保留。
+- `WrapperElement` 增加 `reply`，新增有序 `WrapperSegment`（Text 可带 mention、
+  Reply）；`plain_text()` 用于事件去重，纯文本仍走原 `text()` 严格路径。
+- `message_store`：纯文本仍存字符串（兼容旧 `get_msg`）；含 mention/reply 的消息
+  存 OneBot 段数组。`at` 的 `qq` 取 `atUid`；mention 显示内容以 `@` 开头时去掉
+  第一个空白前的显示名，保留其后的文本；reply 的 `id` 暂用原生 `replayMsgId`。
+- `onebot_events` 与 `get_msg` 使用同一段构造规则；`raw_message` 含对应
+  `[CQ:at,...]`/`[CQ:reply,...]` 前缀。
+
+新增离线回归：
+
+- `d8_at_and_reply_shape_diagnostics_are_bounded_and_value_free`：D8 接受有效
+  at/reply 并保留字段，同时形状诊断仍去值；
+- `mention_and_reply_segments_are_ordered_and_bounded`、
+  `invalid_mention_and_reply_shapes_are_rejected`：模型顺序/上界/拒绝；
+- `wrapper_mention_and_reply_render_as_onebot_segments`：message store 段数组、
+  `get_msg` 与投影；
+- `rich_wrapper_event_renders_at_and_reply_segments`：事件 JSON/CQ 输出。
+
+全仓回归（串行）：default **516** passed / 0 failed，research **576** passed /
+0 failed，各 69 个测试二进制；`node scripts/check-docs.mjs` PASS。
+
+边界：本改动只覆盖**入站**保留与离线渲染，不代表操作者客户端实际显示通过；
+出站 `@`/reply 发送与回执关联仍未实现；reply 的 `id` 仍是原生 ID，尚未映射为
+本地 OneBot `message_id`。`atType=1` 的真实语义未单独取样，当前与 2 一样按
+“指定成员”处理。
+
 ## 验收边界
 
 - 本轮的 `result=captured_at_and_reply` 只证明“形状已采集”，不证明 `@`/reply
@@ -186,10 +222,10 @@ upstream impact 为 LOW（4 impacted / 2 direct / 1 process），
 
 ## 下一步
 
-1. 实现前确定入站段策略：逐元素文本边界仍缺内容长度/mention 前缀样本；若要严格
-   去除 @ 显示名重复，需要补一次逐元素内容边界诊断，或采用“保留原文 + at/reply
-   标记”的保守方案并明确其渲染限制。
-2. 按受控形状实现入站段渲染与出站 `@`/reply 发送；分别补 scoped 能力、IPC、
-   JS 发送元素、回执匹配与离线回归。
+1. 现场复验入站 @/reply 的事件、`get_msg` 与真实客户端显示；重点检查 mention
+   显示名是否应完全去除、reply 的 `id` 是否需要映射为本地 `message_id`。
+2. 按受控形状实现出站 `@`/reply 发送：新增 scoped 能力、IPC、JS 发送元素与
+   回执匹配；reply 需要持久原生 `replayMsgId/replayMsgSeq`，@ 还需要目标 UID
+   来源。发送现场需单独授权，先做单条 reply，再做单条 @。
 3. 现场验证目标、真实渲染、回执关联后再讨论 issue #17 第 1 条；
    媒体上传/寿命与其它媒体仍按各自能力独立验收。

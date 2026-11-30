@@ -19,6 +19,45 @@ pub enum ChatType {
     Private,
 }
 
+/// OneBot segments from an admitted wrapper message. The mention display text
+/// is not repeated after the `at` segment when it starts with `@`; any text
+/// after the first whitespace is retained. Reply ids are the native replay id
+/// until a local message-ID mapping is available.
+fn wrapper_segments_value(segments: &[caligo_model::wrapper_message::WrapperSegment]) -> Value {
+    use caligo_model::wrapper_message::WrapperSegment;
+    let mut out = Vec::new();
+    for segment in segments {
+        match segment {
+            WrapperSegment::Text { content, mention: None } => {
+                if !content.is_empty() {
+                    out.push(serde_json::json!({"type":"text","data":{"text":content}}));
+                }
+            }
+            WrapperSegment::Text { content, mention: Some(mention) } => {
+                out.push(serde_json::json!({"type":"at","data":{"qq":mention.at_uid}}));
+                let rest = mention_remainder(content);
+                if !rest.is_empty() {
+                    out.push(serde_json::json!({"type":"text","data":{"text":rest}}));
+                }
+            }
+            WrapperSegment::Reply { replay_msg_id, .. } => {
+                out.push(serde_json::json!({"type":"reply","data":{"id":replay_msg_id}}));
+            }
+        }
+    }
+    Value::Array(out)
+}
+
+pub(crate) fn mention_remainder(content: &str) -> &str {
+    let Some(rest) = content.strip_prefix('@') else {
+        return content;
+    };
+    match rest.char_indices().find(|(_, value)| value.is_whitespace()) {
+        Some((index, _)) => &rest[index..],
+        None => "",
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct MessageIdentity {
     pub account_id: u64,
@@ -323,10 +362,16 @@ impl MessageStore {
         };
         let voice = envelope.voice();
         let image = envelope.image();
-        let text = if voice.is_some() || image.is_some() {
-            String::new()
+        let rich = voice.is_none() && image.is_none();
+        let segments = if rich {
+            envelope.segments().map_err(|_| "wrapper segments are invalid")?
         } else {
-            envelope.text().map_err(|_| "wrapper text is invalid")?
+            Vec::new()
+        };
+        let text = if rich {
+            envelope.plain_text().map_err(|_| "wrapper text is invalid")?
+        } else {
+            String::new()
         };
         if account_id == 0
             || account_id != self.account_id
@@ -360,7 +405,18 @@ impl MessageStore {
         };
         let mut sender = serde_json::Map::new();
         sender.insert("user_id".into(), Value::from(sender_id));
-        let body = Value::String(text);
+        let rich_body = segments.iter().any(|segment| {
+            matches!(
+                segment,
+                caligo_model::wrapper_message::WrapperSegment::Reply { .. }
+                    | caligo_model::wrapper_message::WrapperSegment::Text { mention: Some(_), .. }
+            )
+        });
+        let body = if rich_body {
+            wrapper_segments_value(&segments)
+        } else {
+            Value::String(text)
+        };
         let time = i32::try_from(platform_time).map_err(|_| "OneBot message time exceeds int32")?;
 
         if event.source == EventSource::Update {
@@ -477,7 +533,7 @@ impl MessageStore {
             || event.sender != envelope.record.sender_uin
             || event.native_id.0 != envelope.record.msg_id
             || if voice.is_some() || image.is_some() { !event.text.is_empty() }
-                else { event.text != envelope.text().ok()? }
+                else { event.text != envelope.plain_text().ok()? }
             || event.platform_time != Some(envelope.record.msg_time.parse::<u64>().ok()?)
         {
             return None;
@@ -728,6 +784,7 @@ mod tests {
                 element_type: 1,
                 voice: None,
                 image: None,
+                reply: None,
                 text_element: Some(caligo_model::wrapper_message::WrapperText {
                     content: text.into(), at_type: 0, at_uid: String::new(),
                     at_nt_uid: String::new(), at_tiny_id: String::new(),
@@ -786,6 +843,101 @@ mod tests {
         assert_eq!(reopened.get(id).unwrap().message, Value::String("sent".into()));
         assert_eq!(reopened.projection_for_event(&update).unwrap().real_id, id);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn wrapper_mention_and_reply_render_as_onebot_segments() {
+        use caligo_model::wrapper_message::{
+            WrapperBinding, WrapperElement, WrapperMessage, WrapperMessageEnvelope, WrapperReply,
+            WrapperSource, WrapperText,
+        };
+        let mut store = MessageStore::in_memory(10001, None, None, 1);
+        let text = |content: &str, at_type: u32, at_uid: &str| WrapperText {
+            content: content.into(),
+            at_type,
+            at_uid: at_uid.into(),
+            at_nt_uid: if at_type == 0 { String::new() } else { "u_member".into() },
+            at_tiny_id: if at_type == 0 { String::new() } else { "20002".into() },
+        };
+        let elements = vec![
+            WrapperElement {
+                element_type: 7,
+                text_element: None,
+                voice: None,
+                image: None,
+                reply: Some(WrapperReply {
+                    replay_msg_id: "9007199254740993".into(),
+                    replay_msg_seq: "7".into(),
+                    source_msg_text: String::new(),
+                }),
+            },
+            WrapperElement {
+                element_type: 1,
+                text_element: Some(text("@Bot hi", 2, "20002")),
+                voice: None,
+                image: None,
+                reply: None,
+            },
+            WrapperElement {
+                element_type: 1,
+                text_element: Some(text(" tail", 0, "")),
+                voice: None,
+                image: None,
+                reply: None,
+            },
+        ];
+        let envelope = WrapperMessageEnvelope {
+            binding: WrapperBinding {
+                account: "10001".into(),
+                session_generation: 1,
+                host_nonce: 9,
+                wrapper_session: "nt_fixture".into(),
+            },
+            wrapper_session: "nt_fixture".into(),
+            source: WrapperSource::Recv,
+            observed_at_unix_ms: 10,
+            record: WrapperMessage {
+                msg_id: "9007199254740994".into(),
+                msg_seq: "8".into(),
+                msg_random: "9".into(),
+                msg_time: "1794567891".into(),
+                client_seq: None,
+                guild_id: String::new(),
+                chat_type: 2,
+                msg_type: 2,
+                sub_msg_type: 0,
+                peer_uid: "30003".into(),
+                peer_uin: "30003".into(),
+                sender_uid: "u_member".into(),
+                sender_uin: "20002".into(),
+                send_status: None,
+                elements,
+            },
+        };
+        let event = MsgEvent {
+            event_seq: 0,
+            session_generation: 1,
+            session: caligo_model::SessionKey::new("10001", SessionKind::Group, "30003"),
+            direction: caligo_model::Direction::Incoming,
+            sender: "20002".into(),
+            native_id: caligo_model::NativeMessageId("9007199254740994".into()),
+            text: envelope.plain_text().unwrap(),
+            platform_time: Some(1_794_567_891),
+            wrapper_message: Some(envelope),
+            onebot_projection: None,
+            observed_at_unix_ms: 10,
+            source: EventSource::Recv,
+        };
+        let id = store.insert_event(&event).unwrap().unwrap();
+        assert_eq!(store.get(id).unwrap().message, serde_json::json!([
+            {"type":"reply","data":{"id":"9007199254740993"}},
+            {"type":"at","data":{"qq":"20002"}},
+            {"type":"text","data":{"text":" hi"}},
+            {"type":"text","data":{"text":" tail"}}
+        ]));
+        assert_eq!(store.projection_for_event(&event).unwrap().real_id, id);
+        let view = store.get_msg(id).unwrap();
+        assert_eq!(view.message, store.get(id).unwrap().message);
     }
 
     #[test]

@@ -701,13 +701,39 @@ pub const D8_START_JS: &str = r"
               size:Number(ptt.fileSize),md5:ptt.md5HexStr.toLowerCase()}});
             continue;
           }
-          if (!e || e.elementType !== 1 || !t || typeof t.content !== 'string' || t.atType !== 0 ||
-              !emptyNumericMention(t.atUid) || !emptyNtMention(t.atNtUid) ||
-              !emptyNumericMention(t.atTinyId)) { R.rejected++; return; }
+          if (e && e.elementType === 7) {
+            var reply = e.replyElement;
+            if (t || e.voice || e.image || !reply || typeof reply.replayMsgId !== 'string' ||
+                !/^[1-9][0-9]{0,127}$/.test(reply.replayMsgId) ||
+                typeof reply.replayMsgSeq !== 'string' ||
+                !/^[1-9][0-9]{0,127}$/.test(reply.replayMsgSeq) ||
+                (reply.sourceMsgText !== undefined && typeof reply.sourceMsgText !== 'string') ||
+                (typeof reply.sourceMsgText === 'string' && utf8Bytes(reply.sourceMsgText) > 4096)) {
+              R.rejected++; return;
+            }
+            elements.push({elementType:7, reply:{replayMsgId:reply.replayMsgId,
+              replayMsgSeq:reply.replayMsgSeq, sourceMsgText:reply.sourceMsgText || ''}});
+            continue;
+          }
+          if (!e || e.elementType !== 1 || !t || typeof t.content !== 'string') { R.rejected++; return; }
+          var atType = t.atType === undefined ? 0 : t.atType;
+          if (!Number.isInteger(atType) || atType < 0 || atType > 2) { R.rejected++; return; }
+          var atUid = typeof t.atUid === 'string' ? t.atUid : '';
+          var atNtUid = typeof t.atNtUid === 'string' ? t.atNtUid : '';
+          var atTinyId = typeof t.atTinyId === 'string' ? t.atTinyId : '';
+          if (atType === 0) {
+            if (!emptyNumericMention(t.atUid) || !emptyNtMention(t.atNtUid) ||
+                !emptyNumericMention(t.atTinyId)) { R.rejected++; return; }
+            atUid = ''; atNtUid = ''; atTinyId = '';
+          } else if (!/^[1-9][0-9]{0,19}$/.test(atUid) ||
+              !/^u_[A-Za-z0-9_-]{1,128}$/.test(atNtUid) ||
+              !(atTinyId === '' || atTinyId === '0' || /^[1-9][0-9]{0,19}$/.test(atTinyId))) {
+            R.rejected++; return;
+          }
           textBytes += utf8Bytes(t.content);
           if (textBytes > 49152) { R.overflow++; return; }
-          elements.push({elementType:1, textElement:{content:t.content, atType:0,
-            atUid:'', atNtUid:'', atTinyId:''}});
+          elements.push({elementType:1, textElement:{content:t.content, atType:atType,
+            atUid:atUid, atNtUid:atNtUid, atTinyId:atTinyId}});
         }
         var record = {msgId:m.msgId, msgSeq:m.msgSeq, msgRandom:m.msgRandom,
           msgTime:m.msgTime, clientSeq:m.clientSeq, guildId:m.guildId, chatType:m.chatType,
@@ -3133,6 +3159,7 @@ for (const [profile, expected] of [['pilot', 2], ['legacy', 0]]) {
         let mut child = std::process::Command::new("node")
             .args(["-e", fixture])
             .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn().unwrap();
         child.stdin.take().unwrap().write_all(scripts.to_string().as_bytes()).unwrap();
@@ -3161,7 +3188,7 @@ const sandbox = vm.createContext({Buffer, process: {_linkedBinding: () => ({
 assert.match(vm.runInContext(scripts.pilot, sandbox), /^ARMED/);
 const common = {msgId:'5001',msgSeq:'2',msgRandom:'3',msgTime:'1794567890',guildId:'',
   peerUid:'u_peer',peerUin:'20002',senderUid:'u_peer',senderUin:'20002',msgType:2,subMsgType:1};
-const at = {content:'@Bot hello',atType:1,atUid:'20003',atNtUid:'u_other',atTinyId:'0'};
+const at = {content:'@Bot hello',atType:2,atUid:'20003',atNtUid:'u_other',atTinyId:'0'};
 const row = (chatType, elements) => ({...common,chatType,
   ...(chatType === 2 ? {peerUid:'30003',peerUin:'30003'} : {}),elements});
 const reply = {elementType:7,replyElement:{replayMsgId:'123456',replayMsgSeq:'7',
@@ -3175,13 +3202,17 @@ listener.onRecvMsg([
   row(1, [file]),
 ]);
 const batch = JSON.parse(vm.runInContext(scripts.poll, sandbox));
-assert.equal(batch.items.length, 0);
-assert.equal(batch.rejected, 5);
+assert.equal(batch.items.length, 3);
+assert.equal(batch.rejected, 2);
+assert.equal(batch.items[0].record.elements[0].textElement.atType, 2);
+assert.equal(batch.items[0].record.elements[0].textElement.atUid, '20003');
+assert.deepEqual(batch.items[2].record.elements[0],
+  {elementType:7,reply:{replayMsgId:'123456',replayMsgSeq:'7',sourceMsgText:'SECRET preview'}});
 const shapes = batch.segmentShapes;
 assert.equal(shapes.length, 5);
 const atPrivate = shapes[0];
 assert.deepEqual(atPrivate, {source:'recv',chat:'private',arity:'single',element_types:[1],
-  numeric_element_types:true,text_count:1,at_count:1,at_types:[1],reply_present:false,
+  numeric_element_types:true,text_count:1,at_count:1,at_types:[2],reply_present:false,
   at_uid_shape:'decimal',at_nt_uid_shape:'uid',at_tiny_id_shape:'decimal',
   at_content_has_at:true});
 assert.equal(shapes[1].chat, 'group');
@@ -3198,15 +3229,38 @@ for (const secret of ['SECRET', '20003', 'u_other', '123456', '@Bot']) {
   assert.ok(!serialized.includes(secret), secret);
 }
 assert.deepEqual(JSON.parse(vm.runInContext(scripts.poll, sandbox)).segmentShapes, []);
+console.log('BATCH=' + JSON.stringify(batch));
 "#;
         let mut child = std::process::Command::new("node")
             .args(["-e", fixture])
             .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn().unwrap();
         child.stdin.take().unwrap().write_all(scripts.to_string().as_bytes()).unwrap();
         let result = child.wait_with_output().unwrap();
         assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        let line = stdout.lines().find(|line| line.starts_with("BATCH="))
+            .expect("D8 batch output");
+        let batch: serde_json::Value = serde_json::from_str(&line[6..]).unwrap();
+        let binding = caligo_model::wrapper_message::WrapperBinding {
+            account: "10001".into(),
+            session_generation: 1,
+            host_nonce: 9,
+            wrapper_session: "nt_0".into(),
+        };
+        let drain = caligo_model::wrapper_message::decode_d8_batch(
+            &batch.to_string(), &binding).unwrap();
+        assert_eq!(drain.events.len(), 3);
+        assert!(drain.events.iter().any(|event| event.segments().unwrap().iter()
+            .any(|segment| matches!(segment,
+                caligo_model::wrapper_message::WrapperSegment::Reply { replay_msg_id, .. }
+                    if replay_msg_id == "123456"))));
+        assert!(drain.events.iter().any(|event| event.segments().unwrap().iter()
+            .any(|segment| matches!(segment,
+                caligo_model::wrapper_message::WrapperSegment::Text { mention: Some(m), .. }
+                    if m.at_uid == "20003" && m.at_type == 2))));
     }
 
     #[test]

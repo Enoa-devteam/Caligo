@@ -138,7 +138,7 @@ impl OwnedEvent {
             text: if envelope.voice().is_some() || envelope.image().is_some() {
                 String::new()
             } else {
-                envelope.text()?
+                envelope.plain_text()?
             },
             msg_time: envelope.platform_time_seconds(),
             wrapper_message: Some(envelope),
