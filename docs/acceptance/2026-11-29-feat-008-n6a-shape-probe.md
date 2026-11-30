@@ -211,6 +211,10 @@ upstream impact 为 LOW（4 impacted / 2 direct / 1 process），
 本地 OneBot `message_id`。`atType=1` 的真实语义未单独取样，当前与 2 一样按
 “指定成员”处理。
 
+本轮未重建 release：PID `39552` 仍映射着形状探针使用的 bridge，覆盖
+`target-harness/.../caligo_bridge.dll` 被拒绝访问；下一次现场前需先正常重启 QQ
+释放旧 bridge，再重建并重新 pin，不能复用已消耗代次。
+
 ## 验收边界
 
 - 本轮的 `result=captured_at_and_reply` 只证明“形状已采集”，不证明 `@`/reply
