@@ -2,6 +2,7 @@
 param(
     [string]$Repo = '',
     [string]$Pack = 'local-evidence/feat008-n6a-shape-20261129',
+    [string]$TargetDir = 'target-harness',
     [UInt32]$TargetPid = 0,
     [string]$ExpectedCreated = '',
     [UInt64]$Account = 0,
@@ -35,7 +36,7 @@ $n5 = Join-Path $Repo 'scripts/n5/preflight.ps1'
 if (-not (Test-Path -LiteralPath $n5)) { throw 'N5 preflight gate is missing' }
 
 try {
-    & $n5 -Repo $Repo -Pack $Pack -TargetPid $TargetPid -ExpectedCreated $ExpectedCreated `
+    & $n5 -Repo $Repo -Pack $Pack -TargetDir $TargetDir -TargetPid $TargetPid -ExpectedCreated $ExpectedCreated `
         -Account $Account -DurationHours $Hours -SampleSeconds $SampleSeconds -RestartAtMinutes @()
 } catch {
     Write-Host ("N6a preflight rejected: " + $_.Exception.Message)

@@ -70,3 +70,19 @@
   窗口内形状只能算真实观察，不能算操作者受控消息的证据；
 - 窗口内没有 `@`/回复：`not_observed`，保留原始报告，不重发、不延长；
 - 停止不卸载 bridge；同一 QQ 代次不得再次 attach。
+
+## 入站 @/reply 保留验证
+
+新代码接受 at/reply 后，除形状外还要确认 MessageStore 中确实出现 OneBot 段。
+使用同一个 pack 跑完窗口后：
+
+```powershell
+python .\scripts\n6\summarize-inbound.py --pack local-evidence/feat008-n6a-shape-<date>
+```
+
+`inbound-summary.json` 只报告 `at_messages`/`reply_messages`/`segment_types` 和
+本地 `message_ids`；`result=captured_at_and_reply` 只证明入站持久化，不证明事件
+JSON、`get_msg` 传输或真实客户端显示。
+
+如果 `target-harness` 的 release DLL 被旧 QQ 代次锁定，可把新 release 构建到
+其他目录并用 `preflight.ps1 -TargetDir <dir>` 固定；`run.ps1` 从 state 读取该路径。

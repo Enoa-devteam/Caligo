@@ -215,6 +215,20 @@ upstream impact 为 LOW（4 impacted / 2 direct / 1 process），
 `target-harness/.../caligo_bridge.dll` 被拒绝访问；下一次现场前需先正常重启 QQ
 释放旧 bridge，再重建并重新 pin，不能复用已消耗代次。
 
+## 2026-11-30 入站验证准入阻塞
+
+用户重启后新主根 PID `45948`（创建 `2026-11-30T13:58:45.8474147Z`）：
+`preflight.ps1` 的固定 manifest/模块/PE 审计通过，但只读 `envscan` 对
+`OpenProcess` 返回 Win32 error 5（通常为提权/受保护实例）。因此：
+
+- 未 attach、未启动 daemon、未发送；
+- 旧 `target-harness` 的 bridge 仍被 PID `25344` 映射，新 release 改构建到
+  `target-n6`：EXE SHA-256 `83CF1A64F87CED16DF1BCDEE3897B295D616AE0B704B32D553B010FEDDC5D989`，
+  bridge `A3A1F473B991C9E150271FBE71811BC24A8605DDB740C3EE5161CBF5BF984247`；
+- N5/N6 preflight 新增可选 `-TargetDir`，默认仍为 `target-harness`；
+- 下一步需非管理员正常重启 QQ，重新准入并用
+  `scripts/n6/summarize-inbound.py` 检查 MessageStore 的 at/reply 段。
+
 ## 验收边界
 
 - 本轮的 `result=captured_at_and_reply` 只证明“形状已采集”，不证明 `@`/reply

@@ -2,6 +2,7 @@
 param(
     [string]$Repo = '',
     [string]$Pack = '',
+    [string]$TargetDir = 'target-harness',
     [UInt32]$TargetPid = 0,
     [string]$ExpectedCreated = '',
     [UInt64]$Account = 0,
@@ -31,8 +32,8 @@ if (-not $Pack) { $Pack = Join-Path $Repo 'local-evidence/feat007-n5-20261125-un
 New-Item -ItemType Directory -Force -Path $Pack | Out-Null
 $Pack = (Resolve-Path -LiteralPath $Pack).Path
 
-$exe = Join-Path $Repo 'target-harness/x86_64-pc-windows-msvc/release/caligo.exe'
-$bridge = Join-Path $Repo 'target-harness/x86_64-pc-windows-msvc/release/caligo_bridge.dll'
+$exe = Join-Path $Repo "$TargetDir/x86_64-pc-windows-msvc/release/caligo.exe"
+$bridge = Join-Path $Repo "$TargetDir/x86_64-pc-windows-msvc/release/caligo_bridge.dll"
 $manifest = Join-Path $Repo 'local-evidence/n4-r2-r3-closure-20261107/manifest-qq-9.9.36-53644-pilot.json'
 $audit = Join-Path $Repo 'local-evidence/n4-r2-callback-20261108/audit-g3-target-modules.ps1'
 $prior = Join-Path $Repo 'local-evidence/snowcat-dual-login-fresh-20261114/state.private.json'
