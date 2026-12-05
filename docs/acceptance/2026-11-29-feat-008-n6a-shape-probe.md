@@ -765,3 +765,25 @@ bridge `CD4C7C1F…939F`；`wrapper_image_contract` 5/5、image lab 7/7 通过�
 该图片的原生资源在当前 QQ 代次已不可取，`fileUuid` 未提供独立回源能力。
 无假成功、无重试。失败仍是泛化的 `1440`，不是明确的“资源已失效”；下一步把该
 读回失败映射为有界 unavailable 原因，再讨论 native 资源删除/有效期语义。
+
+### 2026-12-05 N6b 图片不可用显式 wording（通过）
+
+用户重启后主根 PID `44408`（`2026-12-05T05:54:16.9082283Z`，
+`Stella`/1694717255），`n6-image-unavailable2-release` 预检 PASS、attach 5.80s、
+`login_ok=true`；包 `local-evidence/feat008-n6b-media-validity3-20261205/`，
+零发送，只读同一张已失效图片 `message_id=2`。
+
+```text
+get_image: failed 1440 "图片资源不可用或已失效", data=null
+```
+
+- bridge 对图片读回的语义失败返回 `rejected 404 image message unavailable`；
+- core 对图片查询的 `InvalidResponse` 显式映射为“图片资源不可用或已失效”，
+  malformed 协议错误仍保留原合同失败；
+- `get_msg` 仍能从 store 返回 `file_id`，但原生字节不可取；无重试/假成功。
+- `capability_query_lab` 14/14、`wrapper_image_contract` 5/5 通过。
+- 构建 `target-harness/n6-image-unavailable2-release` EXE `3913F538…7BA5`、
+  bridge `02B1EBFD…E1A9`。
+
+至此 N6b 的“上传/删除/引用发送/持久媒体 ID/不可用显式失败”在本测试范围内闭环；
+native 资源主动删除与有效期时长仍未取证，`feat-008` 继续保持 in-progress。

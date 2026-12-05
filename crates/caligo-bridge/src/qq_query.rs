@@ -565,31 +565,41 @@ pub fn build_profile_query_start_js(
       if (imageDownload && R.voiceDownload) return terminal(p, 'rejected', 409, 'media download already in flight');
       settle(imageService.getMsgsByMsgId({chatType:args.chatType,peerUid:args.peerUid,guildId:''}, [args.msgId]), p, function(value) {
         if (R.stopped || R.queryPending.get(requestId) !== p || p.status !== 'pending' || Date.now() >= p.deadline) return;
-        if (!value || value.result !== 0 || !Array.isArray(value.msgList) || value.msgList.length !== 1) {
-          if (value && value.result === 0 && Array.isArray(value.msgList) && value.msgList.length === 0) {
-            terminal(p, 'rejected', 404, 'image message unavailable');
-            return;
-          }
-          throw new Error('image readback shape');
+        if (value && (value.result !== 0 || (Array.isArray(value.msgList) && value.msgList.length === 0))) {
+          terminal(p, 'rejected', 404, 'image message unavailable');
+          return;
         }
+        if (!value || !Array.isArray(value.msgList) || value.msgList.length !== 1) throw new Error('image readback shape');
         var m = value.msgList[0];
         if (!m || m.msgId !== args.msgId || m.chatType !== args.chatType || m.peerUid !== args.peerUid ||
             m.senderUin !== args.senderUin || (m.senderUin === scope.account && m.sendStatus !== 2) ||
             (args.chatType === 1 && m.senderUin !== scope.account && m.senderUid !== args.peerUid) ||
             (args.chatType === 2 && m.peerUin !== args.peerUid) ||
-            !Array.isArray(m.elements) || m.elements.length !== 1) throw new Error('image message identity');
+            !Array.isArray(m.elements) || m.elements.length !== 1) {
+          terminal(p, 'rejected', 404, 'image message unavailable');
+          return;
+        }
         var element = m.elements[0];
         if (!element || element.elementId !== args.elementId || element.elementType !== 2 ||
-            !element.picElement) throw new Error('image element identity');
+            !element.picElement) {
+          terminal(p, 'rejected', 404, 'image message unavailable');
+          return;
+        }
         var pic = element.picElement;
-        if ((pic.picType !== 1001 && !(m.senderUin === scope.account && pic.picType === 1000)) || pic.picSubType !== 0) throw new Error('unsupported image format or subtype');
+        if ((pic.picType !== 1001 && !(m.senderUin === scope.account && pic.picType === 1000)) || pic.picSubType !== 0) {
+          terminal(p, 'rejected', 404, 'image message unavailable');
+          return;
+        }
         var size = pic.fileSize;
         if (typeof size === 'string' && /^[1-9][0-9]{0,7}$/.test(size)) size = Number(size);
         if (!Number.isInteger(size) || size < 33 || size > args.maxBytes ||
             !Number.isInteger(pic.picWidth) || pic.picWidth < 1 || pic.picWidth > 32768 ||
             !Number.isInteger(pic.picHeight) || pic.picHeight < 1 || pic.picHeight > 32768 ||
             pic.picWidth * pic.picHeight > 100000000 || typeof pic.md5HexStr !== 'string' ||
-            !/^[0-9a-fA-F]{32}$/.test(pic.md5HexStr)) throw new Error('image metadata shape');
+            !/^[0-9a-fA-F]{32}$/.test(pic.md5HexStr)) {
+          terminal(p, 'rejected', 404, 'image message unavailable');
+          return;
+        }
         var info = {chat_type:args.chatType,peer_uid:args.peerUid,sender_uin:args.senderUin,
           message_id:args.msgId,element_id:args.elementId,size:size,md5:pic.md5HexStr.toLowerCase(),
           width:pic.picWidth,height:pic.picHeight,pic_type:pic.picType};

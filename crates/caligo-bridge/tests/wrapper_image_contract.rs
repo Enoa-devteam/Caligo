@@ -108,7 +108,7 @@ async function read(m) {
     m=>m.elements[0].picElement.picHeight=32769,
     m=>{m.elements[0].picElement.picWidth=32768;m.elements[0].picElement.picHeight=32768;},
   ]) {
-    const m=fresh(); mutate(m); assert.equal((await read(m)).status,'invalid_response');
+    const m=fresh(); mutate(m); const q=await read(m); assert.equal(q.status,'rejected'); assert.equal(q.code,404);
   }
   const stringSize=fresh(); stringSize.elements[0].picElement.fileSize=String(png.length);
   assert.equal((await read(stringSize)).status,'success');
@@ -279,10 +279,10 @@ function finish(data=png,extra={}){const target=requested;fs.writeFileSync(targe
   mode='sync';await begin();const success=call(poll);assert.equal(success.status,'success');
   assert.equal(success.data.data.png_hex,png.toString('hex'));assert.equal(fs.existsSync(path.dirname(requested)),false);
   chatType=2;peerUid=peerUin='30003';mode='pending';
-  mutate=m=>m.peerUin='999';await begin(group);assert.equal(call(poll).status,'invalid_response');mutate=m=>{};
+  mutate=m=>m.peerUin='999';await begin(group);assert.equal(call(poll).status,'rejected');assert.equal(call(poll).code,404);mutate=m=>{};
   await begin(group);finish();assert.equal(call(poll).data.data.info.chat_type,2);
   chatType=1;peerUid='u_image_peer';peerUin='20002';senderUin='10001';
-  mutate=m=>m.sendStatus=1;await begin(sent);assert.equal(call(poll).status,'invalid_response');mutate=m=>{};
+  mutate=m=>m.sendStatus=1;await begin(sent);assert.equal(call(poll).status,'rejected');assert.equal(call(poll).code,404);mutate=m=>{};
   mode='sync';mutate=m=>m.elements[0].picElement.picType=1000;
   await begin(sent);const own=call(poll);assert.equal(own.data.data.info.sender_uin,'10001');
   assert.equal(own.data.data.info.pic_type,1000);assert.equal(own.data.data.png_hex,png.toString('hex'));mutate=m=>{};
@@ -335,7 +335,7 @@ function finish(data=png,extra={}){const target=requested;fs.writeFileSync(targe
   assert.equal(call(poll).status,'pending','group picType 1001 keeps strict chat');
   listener.onRichMediaDownloadComplete(complete({filePath:cachePath}));assert.equal(call(poll).status,'success');
   mutate=m=>{m.elements[0].picElement.picType=1000;m.peerUin='wrong';};
-  const beforeWrongPeer=calls;await begin(sentGroupPilot);assert.equal(call(poll).status,'invalid_response');
+  const beforeWrongPeer=calls;await begin(sentGroupPilot);assert.equal(call(poll).status,'rejected');assert.equal(call(poll).code,404);
   assert.equal(calls,beforeWrongPeer,'wrong group readback must not dispatch download');
   mutate=m=>m.elements[0].picElement.picType=1000;
   await begin(sentGroupPilot);fs.writeFileSync(cachePath,Buffer.alloc(png.length));

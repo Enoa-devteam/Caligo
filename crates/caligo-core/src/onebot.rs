@@ -863,6 +863,11 @@ fn query_response_with_voice(
             RET_BAD_REQUEST, &format!("宿主查询拒绝 (code={code}): {reason}"), echo),
         QueryOutcome::Timeout => return ActionResponse::failed(RET_NOT_CONFIRMED, "宿主查询超时", echo),
         QueryOutcome::Disconnected => return ActionResponse::failed(RET_NOT_CONFIRMED, "宿主查询连接已断开", echo),
+        QueryOutcome::InvalidResponse
+            if matches!(query, HostQuery::ImageInfo { .. } | HostQuery::ImageDownload { .. }) =>
+        {
+            return ActionResponse::failed(RET_BAD_REQUEST, "图片资源不可用或已失效", echo)
+        }
         QueryOutcome::InvalidResponse => return invalid(),
     };
     match data {
