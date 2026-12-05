@@ -817,3 +817,27 @@ path_matches=false registered_path_matches=false pending=true
 无字节、无假成功、未重试。下一步针对该回调路径做有界登记/匹配（或先用自发语音
 验证 `.silk` 路径），再重跑 `silk`/`wav`/`ogg`；转码实现本身仍由离线
 `media_tool_lab`/CLI 覆盖。
+
+### 2026-12-05 N6c 入站语音回执路径登记（部分通过）
+
+用户重启后主根 PID `35760`（`2026-12-05T06:52:50.7756328Z`），
+`n6-voice-path2-release` + 私有 media-config 预检 PASS、attach 3.54s、
+`login_ok=true`；包 `local-evidence/feat008-n6c-voice-path2-20261205/`，
+零发送，操作者发一条 6,871 B 私聊语音。
+
+有界回调诊断：
+
+```text
+path_absolute=true path_normalized=true path_md5_prefix=true
+path_extension=amr path_under_ptt=true
+registered_path_matches=true
+stage=callback -> validation_failed
+```
+
+修复：诊断/接受父目录按 `账号/nt_qq/nt_data/Ptt/YYYY-MM/Ori`，接受与
+`voiceCache.extension` 一致的 `<md5>.amr`；不再要求与 `voiceCachePath` 逐字相等。
+
+结果：`get_record silk/wav/ogg` 均 `1440 宿主查询响应不符合合同`，无字节；
+回调文件已登记但输出校验失败，尚未到达转码。下一步加有界输出形状
+（size/md5/header）区分大小/哈希/格式，再决定是否支持该 `.amr` 缓存格式。
+`wrapper_query_contract` 8/8 通过。

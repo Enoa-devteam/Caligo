@@ -1,6 +1,6 @@
 # Session handoff
 
-2026-12-05 feat-008 N6c 语音转码现场未通过：media-config 已加载，但 B→A 6,437 B 语音下载回调 chatType=null、path/registered_path=false，silk 1501，wav/ogg 409 in-flight；无字节/假成功。下一步修补回调路径或先测自发 .silk。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
+2026-12-05 feat-008 N6c 语音：媒体配置已加载；入站语音回调路径已登记（absolute/normalized/md5/amr、under_ptt=true），但输出 validation_failed，get_record 仍 1440 无字节；下一步加 size/md5/header 有界形状确认 .amr 缓存格式。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
 
 2026-12-05 feat-008 N6b native 图片媒体 ID/有效期：`fileUuid` 作为可选 `ImageInfo.file_uuid` 持久化，并在 `get_msg.image.data.file_id` 暴露；跨 QQ 重启后同一私聊图片 `message_id=2` 的 `get_msg` 仍返回 `file_id`，但 `get_image` 返回 `1440` 且无字节，`fileUuid` 不提供独立回源。无假成功/重试；失败仍泛化，下一步映射明确 unavailable。提交 `75a2e5a`，PR #22。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
 

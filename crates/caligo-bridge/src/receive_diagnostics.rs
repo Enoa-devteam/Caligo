@@ -173,6 +173,11 @@ pub(crate) fn sanitize_media_download(input: &str) -> Option<String> {
                     row["callback_chat"] = json!(chat);
                 }
             }
+            if let Some(ext) = entry.get("path_extension").and_then(Value::as_str) {
+                if ["amr", "silk", "other"].contains(&ext) {
+                    row["path_extension"] = json!(ext);
+                }
+            }
             for field in [
                 "message_matches",
                 "element_matches",
@@ -183,6 +188,10 @@ pub(crate) fn sanitize_media_download(input: &str) -> Option<String> {
                 "error_is_zero",
                 "slot_matches",
                 "pending",
+                "path_absolute",
+                "path_normalized",
+                "path_md5_prefix",
+                "path_under_ptt",
             ] {
                 if let Some(value) = entry.get(field).and_then(Value::as_bool) {
                     row[field] = json!(value);

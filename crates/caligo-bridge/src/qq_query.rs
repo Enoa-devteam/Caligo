@@ -290,11 +290,26 @@ const COMMON_JS: &str = r#"
     }
     var directory = fs.mkdtempSync(path.join(root, 'caligo-media-'));
     var file = path.join(directory, image ? 'image.png' : 'voice.silk');
+    function pttCallbackPath(value) {
+      if (!pilot9936 || image || !voiceCache) return false;
+      if (typeof value !== 'string' || !path.isAbsolute(value) || value !== path.normalize(value) ||
+          (windows && !/^[a-zA-Z]:[\\/]/.test(value))) return false;
+      var base = path.basename(value);
+      if (base.indexOf(info.md5) !== 0) return false;
+      if (voiceCache.extension && !base.endsWith(voiceCache.extension)) return false;
+      var parent = path.dirname(value);
+      var parts = parent.split(path.sep);
+      var month = parts[parts.length - 2];
+      var expected = [p.scope.account, 'nt_qq', 'nt_data', 'Ptt', month, 'Ori'].join(path.sep);
+      return /^[0-9]{4}-(0[1-9]|1[0-2])$/.test(month) &&
+        samePath(parts.slice(-6).join(path.sep), expected);
+    }
     function callbackFile(result) {
       if (!result || typeof result.filePath !== 'string') return null;
       if (!image) {
         if (result.filePath === file) return file;
-        return cacheFile !== null && samePath(result.filePath, cacheFile) ? cacheFile : null;
+        if (cacheFile !== null && samePath(result.filePath, cacheFile)) return cacheFile;
+        return pttCallbackPath(result.filePath) ? path.normalize(result.filePath) : null;
       }
       if (!path.isAbsolute(result.filePath)) return null;
       var normalized = path.normalize(result.filePath);
@@ -310,7 +325,7 @@ const COMMON_JS: &str = r#"
     }
     function cachedVoice(result, sourceFile) {
       return !image && result && result.chatType === null && result.fileErrCode === '0' &&
-        cacheFile !== null && sourceFile === cacheFile;
+        sourceFile !== null && ((cacheFile !== null && sourceFile === cacheFile) || pttCallbackPath(sourceFile));
     }
     function noteDownload(stage, result) {
       if (!image && !pilot9936) return;
@@ -330,6 +345,23 @@ const COMMON_JS: &str = r#"
           row.path_matches = !!result && result.filePath === file;
           row.registered_path_matches = callbackFile(result) !== null;
           row.error_is_string = !!result && typeof result.fileErrCode === 'string';
+          try {
+            var callbackPath = result && result.filePath;
+            row.path_absolute = typeof callbackPath === 'string' && path.isAbsolute(callbackPath);
+            row.path_normalized = typeof callbackPath === 'string' && callbackPath === path.normalize(callbackPath);
+            if (typeof callbackPath === 'string') {
+              var callbackBase = path.basename(callbackPath);
+              row.path_md5_prefix = callbackBase.indexOf(info.md5) === 0;
+              row.path_extension = callbackBase.endsWith('.amr') ? 'amr' :
+                callbackBase.endsWith('.silk') ? 'silk' : 'other';
+              var callbackParts = path.dirname(callbackPath).split(path.sep);
+              var callbackMonth = callbackParts[callbackParts.length - 2];
+              var callbackExpected = [p.scope.account, 'nt_qq', 'nt_data', 'Ptt', callbackMonth, 'Ori'].join(path.sep);
+              row.path_under_ptt = callbackParts.length >= 6 &&
+                /^[0-9]{4}-(0[1-9]|1[0-2])$/.test(callbackMonth) &&
+                samePath(callbackParts.slice(-6).join(path.sep), callbackExpected);
+            }
+          } catch (_) {}
           row.error_is_zero = !!result && result.fileErrCode === '0';
           row.slot_matches = R.voiceDownload === complete;
           row.pending = !R.stopped && R.queryPending.get(p.requestId) === p &&
