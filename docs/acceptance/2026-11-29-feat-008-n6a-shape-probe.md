@@ -576,3 +576,23 @@ D8 现在把 `atType=1` 的文本元素按目标类型接纳，并将目标规�
 结论：文件入站被显式拒绝，未入库、无假成功；视频的独立段尚未取证，不能借用文件结论。
 下一步用不同格式/大小重发视频，或确认客户端是否把视频转成文件段；视频/文件的实际
 上传/发送/资源寿命仍待各自能力门，`feat-008` 保持 `in-progress`。
+
+## 2026-12-05 入站视频段显式拒绝（通过）
+
+用户再次正常重启后主根 PID `42988`（`2026-12-05T04:28:33.5191846Z`，
+`Stella`/1694717255），`n6-rich-release7` 预检 PASS、attach 3.29s、`login_ok=true`；
+包：`local-evidence/feat008-n6-video-20261205/`，零 Caligo 发送，窗口 288s。
+
+操作者用聊天“视频”入口从 B 发送一个短视频。受控观察：
+
+| 项 | 观察 |
+|---|---|
+| 视频段 | `receive_segment_shape` 私聊 `element_types=[5]`，`arity=single`、`source=recv` |
+| 私聊 Event | 无 |
+| MessageStore | 无记录（文件为空/不存在） |
+| 假成功 | 无；单段视频整条拒绝，不丢文本 |
+| stop | daemon exit 0、bridge retained、QQ responsive；`soak.overall=fail` 仅因未安排 core 重启 |
+
+结合前一轮文件 `elementType=3`，入站非图片/语音段的“显式拒绝、不入库、不假成功”
+已有文件和视频两类独立证据。视频/文件的实际发送、上传、转码与资源寿命仍未实现，
+不能由拒绝路径外推，`feat-008` 保持 `in-progress`。
