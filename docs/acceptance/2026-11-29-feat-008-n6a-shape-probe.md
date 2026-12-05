@@ -993,3 +993,21 @@ returned=undefined
 
 因此 N6c 的“图片/语音之外的媒体”仍不支持，但满足“不支持能力显式拒绝、不丢段假成功”；
 feat-008 保持 `in-progress`，不把未验项外推为已完成。
+
+### 2026-12-05 N6c 出站语音转码（WAV/OGG→SILK，离线通过）
+
+新增可选 `silk_encoder` 与 `wav-silk`/`ogg-silk`：
+
+- FFmpeg 将输入解码为 24 kHz 单声道 s16le PCM；
+- `rust-silk encode ... --tencent` 输出腾讯 SILK v3；
+- 输出再次校验 `#!SILK_V3` 与大小。
+
+真实工具（固定 rust-silk `06b2db...`、FFmpeg `1326dd...`）实测：
+
+- `caligo-silk-wav-...wav` → 470 B SILK；
+- `caligo-silk-ogg-...ogg` → 581 B SILK；
+- 两者均以 `\x02#!SILK_V3` 开头，任务目录清理。
+
+`media_tool_lab` 8 通过 / 1 ignored；新增 fake encoder 合同覆盖
+缺配置、真实命令参数、hash 变坏。该结果只证明本地转码，不证明 QQ 自动
+发送 WAV/OGG；发送仍要求外部先产出 SILK Base64。

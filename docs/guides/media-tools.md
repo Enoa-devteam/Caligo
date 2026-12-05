@@ -11,6 +11,7 @@
 - `pcm_to_container`：将上述 PCM 输出为固定枚举 `wav` 或 `ogg`。
 - `thumbnail`：在固定 1 秒位置输出固定枚举 `png`，不造默认 `100x100` 或 `60 seconds` 降级结果。
 - `silk-wav` / `silk-ogg`：通过可选的 `silk_decoder` 将 SILK v3（含腾讯前缀）解码为 24 kHz 单声道 s16le PCM，再交给现有容器转换。
+- `wav-silk` / `ogg-silk`：先用 `ffmpeg` 将 WAV/OGG 等输入解码为 24 kHz 单声道 s16le PCM，再通过可选的 `silk_encoder` 编码为腾讯 SILK v3。
 
 ## 配置合同
 
@@ -23,7 +24,7 @@
 - `work_root`：绝对路径。每个任务创建独立目录，任务结束自动 cleanup。
 - `timeout_ms`、`max_stdout_stderr_bytes`、`max_input_bytes`、`max_output_bytes`：均必须为正数。
 
-可选的 `silk_decoder` 与 FFmpeg 工具使用相同的路径、SHA-256、版本和许可证声明。解码器接口为 `--version` 和 `decode -i <file> --sample-rate 24000 -o <pcm>`。离线验证使用 [rust-silk 固定提交](https://github.com/wangnov/rust-silk/tree/7d4fd9eb265ac44b6d76bda4002d327651a022c0)。Caligo 通过独立子进程调用它。
+可选的 `silk_decoder` / `silk_encoder` 与 FFmpeg 工具使用相同的路径、SHA-256、版本和许可证声明。解码器接口为 `--version` 和 `decode -i <file> --sample-rate 24000 -o <pcm>`；编码器为 `--version` 和 `encode -i <pcm> --sample-rate 24000 --tencent -o <silk>`。离线验证使用 [rust-silk 固定提交](https://github.com/wangnov/rust-silk/tree/7d4fd9eb265ac44b6d76bda4002d327651a022c0)。Caligo 通过独立子进程调用它。
 
 工具参数由 Rust `Command` 直接传递，不经过 shell。输入必须是绝对路径指向本地 regular file，不能是目录或符号链接；只检查 basename 存在，不把不受信 basename 拼进命令行选项。输出文件会再次进行 regular-file、大小和固定 magic 校验。
 
@@ -43,9 +44,11 @@ caligo.exe media --config <absolute-json> pcm --input <absolute-file> --output-r
 caligo.exe media --config <absolute-json> thumbnail --input <absolute-file> --output-root <absolute-dir>
 caligo.exe media --config <absolute-json> silk-wav --input <absolute-silk> --output-root <absolute-dir>
 caligo.exe media --config <absolute-json> silk-ogg --input <absolute-silk> --output-root <absolute-dir>
+caligo.exe media --config <absolute-json> wav-silk --input <absolute-wav> --output-root <absolute-dir>
+caligo.exe media --config <absolute-json> ogg-silk --input <absolute-ogg> --output-root <absolute-dir>
 ```
 
-配置文件本身不执行下载或安装。CLI 转码使用显式配置的解码器，QQ 下载和上传的验收另见执行记录。
+配置文件本身不执行下载或安装。CLI 转码使用显式配置的解码器/编码器，QQ 下载和上传的验收另见执行记录。`wav-silk`/`ogg-silk` 只产出本地 SILK v3 文件，不自动发送；发送仍走已验的 `record` Base64 路径。
 
 单账号 `caligo.exe daemon --media-config <absolute-json>` 可加载同一配置。`work_root` 必须是当前用户专用目录，其父目录须已存在。多账号 `caligo.exe manager` 从各账号私有目录读取可选的 `voice-media.json`，把工作目录固定到该账号的 `media-jobs`。工具配置由本机文件提供。
 

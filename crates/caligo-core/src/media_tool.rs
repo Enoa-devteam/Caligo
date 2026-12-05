@@ -137,6 +137,7 @@ pub enum ToolRole {
     Ffmpeg,
     Ffprobe,
     SilkDecoder,
+    SilkEncoder,
 }
 impl ToolRole {
     fn as_str(self) -> &'static str {
@@ -144,6 +145,7 @@ impl ToolRole {
             Self::Ffmpeg => "ffmpeg",
             Self::Ffprobe => "ffprobe",
             Self::SilkDecoder => "silk decoder",
+            Self::SilkEncoder => "silk encoder",
         }
     }
 }
@@ -154,6 +156,8 @@ pub struct MediaToolConfig {
     pub ffprobe: ToolDeclaration,
     #[serde(default)]
     pub silk_decoder: Option<ToolDeclaration>,
+    #[serde(default)]
+    pub silk_encoder: Option<ToolDeclaration>,
     pub work_root: PathBuf,
     #[serde(default = "default_timeout_ms")]
     pub timeout_ms: u64,
@@ -188,6 +192,9 @@ impl MediaToolConfig {
         if let Some(decoder) = &self.silk_decoder {
             decoder.validate_metadata(ToolRole::SilkDecoder)?;
         }
+        if let Some(encoder) = &self.silk_encoder {
+            encoder.validate_metadata(ToolRole::SilkEncoder)?;
+        }
         Ok(())
     }
     pub fn verify_tools(&self) -> Result<(), MediaError> {
@@ -196,6 +203,9 @@ impl MediaToolConfig {
         self.ffprobe.verify(ToolRole::Ffprobe)?;
         if let Some(decoder) = &self.silk_decoder {
             decoder.verify(ToolRole::SilkDecoder)?;
+        }
+        if let Some(encoder) = &self.silk_encoder {
+            encoder.verify(ToolRole::SilkEncoder)?;
         }
         Ok(())
     }
@@ -533,6 +543,16 @@ impl MediaTool {
                 config.max_stdout_stderr_bytes,
             )?;
         }
+        if let Some(encoder) = &config.silk_encoder {
+            verify_runtime_version(
+                encoder,
+                ToolRole::SilkEncoder,
+                &runner,
+                &config.work_root,
+                config.timeout_ms,
+                config.max_stdout_stderr_bytes,
+            )?;
+        }
         Ok(Self { config, runner })
     }
     #[doc(hidden)]
@@ -627,6 +647,53 @@ impl MediaTool {
         }
         Ok(MediaArtifact {
             format: "s16le-24khz-mono",
+            bytes,
+        })
+    }
+
+    /// Encode one local WAV/Ogg/PCM audio file as Tencent SILK v3.
+    pub fn container_file_to_silk(
+        &self,
+        input: &Path,
+        stop: &StopToken,
+    ) -> Result<MediaArtifact, MediaError> {
+        if stop.is_stopped() {
+            return Err(MediaError::Stopped);
+        }
+        let pcm = self.audio_to_pcm(input, stop)?;
+        if pcm.bytes.is_empty() || pcm.bytes.len() % 2 != 0 {
+            return Err(MediaError::InvalidInput(
+                "PCM must be non-empty and contain complete s16le samples".into(),
+            ));
+        }
+        let encoder = self.config.silk_encoder.as_ref().ok_or_else(|| {
+            MediaError::ToolUnavailable("SILK encoder is not configured".into())
+        })?;
+        encoder.verify(ToolRole::SilkEncoder)?;
+        let job = JobDirectory::new(&self.config.work_root)?;
+        let pcm_path = job.path.join("input.pcm");
+        let output = job.path.join("output.silk");
+        write_private_file(&pcm_path, &pcm.bytes)?;
+        let args = [
+            "encode".into(),
+            "-i".into(),
+            pcm_path.into_os_string(),
+            "--sample-rate".into(),
+            "24000".into(),
+            "--tencent".into(),
+            "-o".into(),
+            output.clone().into_os_string(),
+        ];
+        self.run(ToolRole::SilkEncoder, &args, &job.path, stop)?;
+        let bytes = read_bounded(&output, self.config.max_output_bytes)?;
+        let header = bytes.strip_prefix(b"\x02").unwrap_or(&bytes);
+        if !header.starts_with(b"#!SILK_V3") || header.len() <= 11 {
+            return Err(MediaError::InvalidOutput(
+                "encoder did not return SILK v3 packet data".into(),
+            ));
+        }
+        Ok(MediaArtifact {
+            format: "silk",
             bytes,
         })
     }
@@ -861,6 +928,9 @@ impl MediaTool {
             ToolRole::SilkDecoder => self.config.silk_decoder.as_ref().ok_or_else(|| {
                 MediaError::ToolUnavailable("SILK decoder is not configured".into())
             })?,
+            ToolRole::SilkEncoder => self.config.silk_encoder.as_ref().ok_or_else(|| {
+                MediaError::ToolUnavailable("SILK encoder is not configured".into())
+            })?,
         };
         let result = self.runner.run(
             &declaration.executable,
@@ -893,7 +963,7 @@ fn verify_runtime_version(
     let result = runner.run(
         &declaration.executable,
         &[OsString::from(match role {
-            ToolRole::SilkDecoder => "--version",
+            ToolRole::SilkDecoder | ToolRole::SilkEncoder => "--version",
             _ => "-version",
         })],
         &job.path,

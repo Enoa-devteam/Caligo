@@ -98,6 +98,7 @@ fn offline_voice_tools(dir: &Path) -> MediaTool {
         MediaToolConfig {
             ffmpeg: declare("ffmpeg.exe"),
             ffprobe: declare("ffprobe.exe"),
+            silk_encoder: None,
             silk_decoder: Some(declare("silk.exe")),
             work_root: dir.join("media-jobs"),
             timeout_ms: 100,
