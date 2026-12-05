@@ -1,5 +1,7 @@
 # Session handoff
 
+2026-12-05 N6c 矩阵：语音 SILK 收发 + `silk/wav/ogg` 转码现场通过；视频/文件入站拒绝、出站 1404；forward/json/face/video/file/markdown 未知段 1404 无文本回退。实际视频/文件/转发/卡片/表情需 native 上传协议取证，暂不猜接入。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
+
 2026-12-05 feat-008 N6c 入站语音转码现场通过：入站 7,202 B 语音回调 `.amr` 实际为 SILK，PTT 路径登记 + canonical realpath 修复后，get_record silk 7,202 B、wav 187,278 B、ogg 14,968 B，容器头/大小均通过；无重发/假成功。release `n6-voice-output3-release` EXE `1ACD06D5…49AB`、bridge `5992741B…A2DB`。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
 
 2026-12-05 feat-008 N6c 语音：媒体配置已加载；入站语音回调路径已登记（absolute/normalized/md5/amr、under_ptt=true），但输出 validation_failed，get_record 仍 1440 无字节；下一步加 size/md5/header 有界形状确认 .amr 缓存格式。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)

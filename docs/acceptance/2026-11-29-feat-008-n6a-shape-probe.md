@@ -864,3 +864,18 @@ attach 6.29s、`login_ok=true`；包
 
 构建 `target-harness/n6-voice-output3-release` EXE `1ACD06D5…49AB`、
 bridge `5992741B…A2DB`；`wrapper_query_contract` 8/8。
+
+## 2026-12-05 N6c 能力矩阵与下一步
+
+| 能力 | 入站 | 出站 | 证据/边界 |
+|---|---|---|---|
+| 语音 SILK | 现场收/发、store、get_msg | 现场 SILK 发送 | 已有 FIELD |
+| 语音转码 | `silk`/`wav`/`ogg` 现场通过 | 仅接受 SILK 输入 | 本轮闭合；WAV/OGG 发送需编码器，未实现 |
+| 图片 PNG | N6b 现场 | N6b 上传引用、私聊/群 | 已通过 |
+| 视频 | 显式拒绝、不入库（`elementType=5`） | `1404` | 实际收发未实现 |
+| 文件 | 显式拒绝、不入库（`elementType=3`） | `1404` | 实际收发未实现 |
+| 合并转发/卡片/表情/markdown | 不在已支持段 | `1404`，无文本回退 | 新增回归覆盖显式拒绝 |
+
+出站未知段回归：`forward/json/face/video/file/markdown` 均为 `1404` 且不调用文本
+sink；不会静默降级。实际视频/文件/合并转发/卡片/表情需要 native 上传/消息段
+协议证据，当前不以猜测接入；下一步做只读 native 能力取证，再按格式/方向逐项准入。

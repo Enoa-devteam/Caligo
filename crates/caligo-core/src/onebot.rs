@@ -2025,6 +2025,26 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_segments_are_rejected_without_text_fallback() {
+        for segment in ["forward", "json", "face", "video", "file", "markdown"] {
+            let mut sink = ConfirmedSink::default();
+            let params = serde_json::json!({
+                "group_id": 7,
+                "message": [{"type":segment, "data":{"id":"1"}}]
+            });
+            let response = handle_action(
+                "send_group_msg",
+                &params,
+                serde_json::json!({"segment":segment}),
+                &mut sink,
+                &FakeStore,
+            );
+            assert_eq!(response.retcode, RET_UNSUPPORTED, "{segment}: {response:?}");
+            assert!(sink.0.is_empty(), "{segment} must not fall back to text");
+        }
+    }
+
+    #[test]
     fn image_upload_is_separate_from_send_and_deletable() {
         use base64::{engine::general_purpose::STANDARD, Engine};
         #[derive(Default)]
