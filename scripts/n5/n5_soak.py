@@ -342,6 +342,10 @@ class Soak:
             "--onebot-ws-bind",
             f"127.0.0.1:{self.state['ports']['ws']}",
         ]
+        media_config = getattr(self.args, "media_config", None)
+        if media_config:
+            args += ["--media-config", str(Path(media_config).resolve())]
+        return args
 
     def start_daemon(self, index: int, expect_pid: int | None):
         args = self.daemon_args(str(self.state["account"]))
@@ -835,6 +839,7 @@ def main() -> int:
     parser.add_argument("--sample-seconds", type=int, help="override sample interval")
     parser.add_argument("--restart-at-min", type=float, nargs="*", help="override restart minutes")
     parser.add_argument("--repo", default=str(Path(__file__).resolve().parents[2]))
+    parser.add_argument("--media-config", help="absolute media tool JSON for daemon voice transcoding")
     args = parser.parse_args()
 
     repo = Path(args.repo).resolve()
