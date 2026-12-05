@@ -2,6 +2,8 @@
 
 ## Current State
 
+2026-12-05 feat-008 N6c native 上传能力只读取证：`session_rich_service=true`，但 `msg_send_file/msg_upload_file/rich_upload_file/rich_send_file/rich_get_path` 均为 false；当前 wrapper 未以这些名字暴露文件上传/发送，不能猜接入。视频/文件/转发/卡片/表情实际收发保持未实现+显式 1404。下一步只读枚举 RichMediaService 方法名或另找受证路线。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
+
 2026-12-05 feat-008 N6c 能力矩阵：语音 SILK 收发与 `silk/wav/ogg` 转码现场通过；视频/文件入站显式拒绝（elementType 5/3，不入库），出站 `1404`；forward/json/face/video/file/markdown 等未知段新增回归，均 `1404` 且不文本回退。实际视频/文件/合并转发/卡片/表情需 native 上传/段协议取证，当前不猜接入。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
 
 2026-12-05 feat-008 N6c 入站语音转码现场（通过）：私有 media-config 加载后，入站 7,202 B 私聊语音回调 `.amr` 路径实际为 SILK；修正 PTT 路径登记与 canonical realpath 后，`get_record` 返回 `silk` 7,202 B（腾讯 SILK 头）、`wav` 187,278 B（RIFF/WAVE）、`ogg` 14,968 B（OggS），无重发/假成功；`wrapper_query_contract` 8/8。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)

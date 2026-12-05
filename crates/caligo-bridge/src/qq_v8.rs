@@ -392,7 +392,18 @@ pub const D8_START_JS: &str = r"
     }
     if (!live) return 'ERR:no live session';
     var ms = live.getMsgService();
-    var R = { sid: sidName, session: live, ms: ms, recv: [], recvBytes: 0,
+    var rich = null;
+    try { if (typeof live.getRichMediaService === 'function') rich = live.getRichMediaService(); } catch (_) {}
+    var mediaCap = function (owner, name) { return !!(owner && typeof owner[name] === 'function'); };
+    var mediaCapabilities = {
+      session_rich_service: typeof live.getRichMediaService === 'function',
+      msg_send_file: mediaCap(ms, 'sendFile'),
+      msg_upload_file: mediaCap(ms, 'uploadFile'),
+      rich_upload_file: mediaCap(rich, 'uploadFile'),
+      rich_send_file: mediaCap(rich, 'sendFile'),
+      rich_get_path: mediaCap(rich, 'getRichMediaFilePathForGuild')
+    };
+    var R = { sid: sidName, session: live, ms: ms, mediaCapabilities: mediaCapabilities, recv: [], recvBytes: 0,
       rejected: 0, overflow: 0, imageShapes: [], segmentShapes: [],
       listenerId: null, sendResults: {}, sends: {} };
     var traceText = typeof caligoSendTrace !== 'undefined' && caligoSendTrace === true;
@@ -1127,6 +1138,7 @@ pub const D8_POLL_JS: &str = r"
     var out = {schema:1, sid:R.sid, items:R.recv, rejected:R.rejected, overflow:R.overflow,
       sendResults:offeredResults, imageShapes:R.imageShapes || [], segmentShapes:R.segmentShapes || [],
       mediaDiagnostics:R.mediaDiagnostics || [],
+      mediaCapabilities:R.mediaCapabilities || {},
       textSendTrace:R.textSendTrace || [], textSendTraceGeneration:R.textTraceGeneration || 0,
       textSendTraceOverflow:R.textTraceOverflow === true};
     var resultKeysForLease = Object.keys(offeredResults);
@@ -1528,6 +1540,13 @@ fn poll_listener_script(source: &str) -> Result<String, V8Error> {
         if SEGMENT_REPORTS.fetch_update(std::sync::atomic::Ordering::Relaxed,
             std::sync::atomic::Ordering::Relaxed, |n| (n < 32).then_some(n + 1)).is_ok() {
             crate::qq_entry::append_stage_simple("receive_segment_shape", true, &detail);
+        }
+    }
+    if let Some(detail) = crate::receive_diagnostics::sanitize_media_capabilities(&output) {
+        static CAP_REPORTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if CAP_REPORTS.fetch_update(std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed, |n| (n < 4).then_some(n + 1)).is_ok() {
+            crate::qq_entry::append_stage_simple("media_capabilities", true, &detail);
         }
     }
     if let Some(detail) = crate::receive_diagnostics::sanitize_media_download(&output) {

@@ -879,3 +879,23 @@ bridge `5992741B…A2DB`；`wrapper_query_contract` 8/8。
 出站未知段回归：`forward/json/face/video/file/markdown` 均为 `1404` 且不调用文本
 sink；不会静默降级。实际视频/文件/合并转发/卡片/表情需要 native 上传/消息段
 协议证据，当前不以猜测接入；下一步做只读 native 能力取证，再按格式/方向逐项准入。
+
+### 2026-12-05 N6c native 上传能力只读取证（边界）
+
+用户重启后主根 PID `23636`（`2026-12-05T07:25:41.2052095Z`），
+`n6-media-cap-release` 预检 PASS、attach 3.33s、`login_ok=true`；零发送。
+
+```text
+session_rich_service=true
+msg_send_file=false
+msg_upload_file=false
+rich_upload_file=false
+rich_send_file=false
+rich_get_path=false
+```
+
+结论：当前 wrapper 的 `MsgService`/`RichMediaService` 没有以这些名字暴露
+`sendFile`/`uploadFile`；不能凭符号猜接入。视频/文件/合并转发/卡片/表情的
+实际收发仍未实现，现有路径保持显式 `1404`，不假成功。下一步只读枚举
+`RichMediaService` 的公开方法名（有界前缀）或另找受证 native 路线，再决定是否
+实现；本会话不扩大猜测面。

@@ -216,6 +216,28 @@ pub(crate) fn sanitize_media_download(input: &str) -> Option<String> {
     (!output.is_empty()).then(|| json!({"download_stages":output}).to_string())
 }
 
+pub(crate) fn sanitize_media_capabilities(input: &str) -> Option<String> {
+    if input.len() > 524_288 {
+        return None;
+    }
+    let batch: Value = serde_json::from_str(input).ok()?;
+    let caps = batch.get("mediaCapabilities")?.as_object()?;
+    let mut out = serde_json::Map::new();
+    for field in [
+        "session_rich_service",
+        "msg_send_file",
+        "msg_upload_file",
+        "rich_upload_file",
+        "rich_send_file",
+        "rich_get_path",
+    ] {
+        if let Some(value) = caps.get(field).and_then(Value::as_bool) {
+            out.insert(field.to_string(), Value::Bool(value));
+        }
+    }
+    (!out.is_empty()).then(|| json!({"media_capabilities":out}).to_string())
+}
+
 pub(crate) fn sanitize_image_shapes(input: &str) -> Option<String> {
     if input.len() > 524_288 {
         return None;
