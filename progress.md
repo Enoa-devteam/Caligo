@@ -2,6 +2,8 @@
 
 ## Current State
 
+2026-12-05 feat-008 N6c 入站语音转码现场（通过）：私有 media-config 加载后，入站 7,202 B 私聊语音回调 `.amr` 路径实际为 SILK；修正 PTT 路径登记与 canonical realpath 后，`get_record` 返回 `silk` 7,202 B（腾讯 SILK 头）、`wav` 187,278 B（RIFF/WAVE）、`ogg` 14,968 B（OggS），无重发/假成功；`wrapper_query_contract` 8/8。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
+
 2026-12-05 feat-008 N6c 语音转码现场（部分）：私有 media-config 已加载；回调路径已登记（absolute/normalized/md5/amr、under_ptt/registered=true），但 `get_record silk/wav/ogg` 仍 1440，回调阶段 `validation_failed`，无字节；尚未到达转码。下一步加 size/md5/header 有界输出形状，确认 .amr 缓存格式。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
 
 2026-12-05 feat-008 N6b 图片上传/资源寿命首切片（离线+独立 daemon HTTP）：新增 `upload_image`/`delete_image_upload`，资源按账号隔离、8 个/1 MiB/10 min TTL，send 的 image `file` 接受 `caligo-upload:...`；未知/过期/删除后显式 `1404`。独立 daemon 现场 upload→send（无会话 `1404`）→delete→send（`1404 上传资源不存在或已失效`）通过；`n6-upload-release` EXE `D0E7ACAA…1C60`、bridge `C53F7C51…A8A1`。真实 QQ 现场（PID 46820）上传成功但图片发送初报 native code 3；诊断为图片缓存父目录 realpath 差异，修复后 PID 3868 私聊 3089665724、PID 39120 群 629933025 均以 `caligo-upload` id 发送 4,592 B/320×160 PNG 成功（`message_id=3/2`，`get_msg` 图片段与 store native ID/md5/尺寸一致）；私聊已确认视觉渲染，群渲染待确认；删除后同 id 返回 `1404`。`fileUuid` 已作为可选 `ImageInfo.file_uuid` 持久化，并在 `get_msg.image.data.file_id` 暴露；跨 QQ 重启后 `get_msg` 仍返回该 ID，但 `get_image` 同 token 返回 `1440 图片资源不可用或已失效`、无字节，说明旧 native 图片资源已不可取，`fileUuid` 不提供独立回源。bridge 语义读回失败映射为 404，core 图片查询 InvalidResponse 显式化为不可用；无假成功/重试。native 主动删除与有效期时长仍未取证；default 532 / research 592。提交 `cf353df`，PR #22 已更新；`feat-008` 保持 in-progress。

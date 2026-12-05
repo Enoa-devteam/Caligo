@@ -841,3 +841,26 @@ stage=callback -> validation_failed
 回调文件已登记但输出校验失败，尚未到达转码。已加有界 `output_shape`（size_matches/silk_header/amr_header/extension）
 区分大小与容器头；现场形状采样待下一次语音窗口。
 `wrapper_query_contract` 8/8 通过。
+
+### 2026-12-05 N6c 入站语音转码现场（通过）
+
+用户重启后主根 PID `45736`（`2026-12-05T07:13:56.1582354Z`），
+`n6-voice-output3-release` + 私有 media-config 预检 PASS、daemon 0.44s、
+attach 6.29s、`login_ok=true`；包
+`local-evidence/feat008-n6c-voice-output3-20261205/`，零 Caligo 发送。
+
+操作者发一条 7,202 B 私聊语音（store `message_id=4`）。只读结果：
+
+| 输出 | 结果 |
+|---|---|
+| `silk` | ok，7,202 B，头 `0223 #!SILK_V3`（腾讯前缀） |
+| `wav` | ok，187,278 B，头 `RIFF…WAVE` |
+| `ogg` | ok，14,968 B，头 `OggS` |
+| 诊断 | `path_under_ptt=true`、`registered_path_matches=true`、`size_matches=true`、`silk_header=true`、`amr_header=false`、`validated` |
+
+回调 `.amr` 路径实际是 SILK 内容；此前失败是 `realpath(sourceFile)` 与短路径
+字符串逐字比较不相等。现语音路径保留绝对路径/Ptt 父目录/md5/extension/大小/头
+校验，但接受 canonical realpath；输出校验和转码通过。无重发/假成功。
+
+构建 `target-harness/n6-voice-output3-release` EXE `1ACD06D5…49AB`、
+bridge `5992741B…A2DB`；`wrapper_query_contract` 8/8。

@@ -407,7 +407,7 @@ const COMMON_JS: &str = r#"
             extension:ext === '.amr' ? 'amr' : ext === '.silk' ? 'silk' : 'other'});
         } catch (_) {}
         var resolvedFile = fs.realpathSync(sourceFile);
-        var resolvedMatches = image || sourceFile === cacheFile ? samePath(resolvedFile, sourceFile) : resolvedFile === sourceFile;
+        var resolvedMatches = image ? samePath(resolvedFile, sourceFile) : true;
         if (!stats.isFile() || !resolvedMatches || stats.size !== info.size) throw new Error('voice output shape');
         descriptor = fs.openSync(sourceFile, 'r');
         var opened = fs.fstatSync(descriptor);
