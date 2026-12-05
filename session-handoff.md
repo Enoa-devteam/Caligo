@@ -1,5 +1,7 @@
 # Session handoff
 
+2026-12-05 N6c 收口：放弃 native SSO/OIDB（0x11E9/0x11C5 145，native hook 缺 52230 STRING_FILL/SSO 返回点），保留已验 wrapper 图片/语音；文件/视频/转发/卡片/表情显式 1404。feat-008 仍 in-progress。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
+
 2026-12-05 N6c：只读枚举 RichMediaService 方法发现 `uploadRMFileWithoutMsg`（argc==1）及 downloadFile*/getGroupFile*/getVideoPlayUrl*；MsgService 无 sendFile/uploadFile。未调用/未猜参数，上传合同待取证，视频/文件/转发/卡片/表情保持 1404。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
 
 2026-12-05 N6c native 上传能力只读取证：session_rich_service=true，但 msg_send_file/msg_upload_file/rich_upload_file/rich_send_file/rich_get_path 全 false；不能用这些名字猜接入。视频/文件/转发/卡片/表情保持显式 1404。下一步枚举 RichMediaService 公共方法或另找受证路线。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)

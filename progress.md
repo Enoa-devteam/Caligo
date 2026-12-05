@@ -2,6 +2,8 @@
 
 ## Current State
 
+2026-12-05 feat-008 N6c 收口：放弃 native SSO/OIDB 上传，保留已验 wrapper 图片/语音路径；文件/视频/转发/卡片/表情统一显式 1404，不假成功。临时探针已回退，feat-008 保持 in-progress。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
+
 2026-12-05 feat-008 N6c OIDB NTV2 传输阻塞：0x11E9/0x11C5 手搓包和 `getSsoBufferOfOidbReq` 的 Uint8Array 以 Buffer/base64/hex 交给 `sendSsoCmdReqByContend` 均为 145「请求包解析失败」。临时探针已回退；下一步需 native sendPacket hook，文件/视频仍显式 1404。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
 
 2026-12-05 feat-008 N6c 受控上传探针：`uploadRMFileWithoutMsg({bizType:1,filePath:probe.txt,peerUid:B,transferId:random,useNTV2:"1"})` 返回 `undefined`，无 Promise、无消息、无异常；上传结果未取证（非成功/非明确拒绝）。临时探针已回退，文件/视频继续显式 1404。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)

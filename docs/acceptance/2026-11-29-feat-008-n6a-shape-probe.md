@@ -980,3 +980,16 @@ returned=undefined
 下一步需按固定参考实现 native `sendPacket` hook（`napi2native`）或找到
 `getSsoCmdOfOidbReq` 对应的发送 API；在拿到 `uKey`/失败码前，文件/视频/转发/
 卡片/表情继续保持显式 `1404`。
+
+### 2026-12-05 N6c 收口决策：放弃 native SSO
+
+用户决定放弃原生 SSO/OIDB 上传，保留已验的 wrapper 路径：
+
+- 图片/语音继续走已验的 wrapper 发送与下载；
+- 文件、视频、合并转发、卡片、表情不在本代次实现，统一显式 `1404`；
+- 不把 `uploadRMFileWithoutMsg` 的 undefined、OIDB 的 `145` 或未加载的 native hook
+  当作上传成功；
+- 临时 SSO 探针已回退，源码树不含这些调用。
+
+因此 N6c 的“图片/语音之外的媒体”仍不支持，但满足“不支持能力显式拒绝、不丢段假成功”；
+feat-008 保持 `in-progress`，不把未验项外推为已完成。
