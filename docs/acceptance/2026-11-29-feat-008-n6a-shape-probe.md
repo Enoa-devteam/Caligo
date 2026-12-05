@@ -556,3 +556,23 @@ D8 现在把 `atType=1` 的文本元素按目标类型接纳，并将目标规�
   `result=0 + 空 msgList`，而是读回消息身份/形状不再匹配。该失败仍无字节、
   不重试；下一步需补有界读回诊断，再决定是否把该路径显式映射为资源不可用。
   资源寿命不因一次跨代次读取失败而提升 `feat-008`。
+
+## 2026-12-05 入站非图片/语音媒体显式拒绝（部分通过）
+
+用户重启后主根 PID `3832`（`2026-12-05T04:22:25.9020446Z`，
+`Stella`/1694717255），`n6-rich-release7` 预检 PASS、attach 5.74s、`login_ok=true`；
+包：`local-evidence/feat008-n6-media-20261205/`，零 Caligo 发送，窗口 288s。
+
+操作者从 B 发送一个文件和一个短视频。受控观察：
+
+| 项 | 观察 |
+|---|---|
+| 文件段 | `receive_segment_shape` 记录私聊 `element_types=[3]`，来源 `recv`/`add_send`/`update` |
+| 私聊 Event | 无文件 Event |
+| MessageStore | 仅 2 条群 `at` 文本，无文件/视频记录 |
+| 视频段 | 未捕获到独立 `elementType=5` 形状；可能被客户端作为文件发送或未到账 |
+| stop | daemon exit 0、bridge retained、QQ responsive；`soak.overall=fail` 仅因未安排 core 重启 |
+
+结论：文件入站被显式拒绝，未入库、无假成功；视频的独立段尚未取证，不能借用文件结论。
+下一步用不同格式/大小重发视频，或确认客户端是否把视频转成文件段；视频/文件的实际
+上传/发送/资源寿命仍待各自能力门，`feat-008` 保持 `in-progress`。
