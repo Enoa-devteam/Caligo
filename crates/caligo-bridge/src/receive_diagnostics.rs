@@ -133,6 +133,7 @@ pub(crate) fn sanitize_media_download(input: &str) -> Option<String> {
             "validation_failed",
             "readback",
             "readback_matched",
+            "image_receipt",
         ]
         .contains(&stage)
         {
@@ -143,6 +144,15 @@ pub(crate) fn sanitize_media_download(input: &str) -> Option<String> {
             if let Some(result) = entry.get("result").and_then(Value::as_str) {
                 if ["accepted", "rejected", "unknown"].contains(&result) {
                     row["result"] = json!(result);
+                }
+            }
+        }
+        if stage == "image_receipt" {
+            for field in ["file_uuid", "file_sub_id", "file_name", "source_path", "thumb_size", "original", "summary"] {
+                if let Some(value) = entry.get(field).and_then(Value::as_str) {
+                    if ["missing", "empty", "nonempty", "string", "number", "boolean", "object"].contains(&value) {
+                        row[field] = json!(value);
+                    }
                 }
             }
         }
@@ -452,7 +462,8 @@ mod tests {
             {"media":"voice","stage":"promise","result":"accepted","message":"SECRET"},
             {"media":"voice","stage":"SECRET"}, {"media":"SECRET","stage":"callback"},
             {"media":"voice","stage":"validation_failed","error":"SECRET"},
-            {"media":"voice","stage":"readback_matched","peerUid":"SECRET"}
+            {"media":"voice","stage":"readback_matched","peerUid":"SECRET"},
+            {"media":"image","stage":"image_receipt","file_uuid":"nonempty","file_sub_id":"empty","file_name":"SECRET","source_path":"string","thumb_size":"number","original":"boolean","summary":"missing"}
         ]})
         .to_string();
         let output = sanitize_media_download(&input).unwrap();
@@ -464,7 +475,8 @@ mod tests {
                 {"media":"image","stage":"callback"},
                 {"media":"voice","stage":"promise","result":"accepted"},
                 {"media":"voice","stage":"validation_failed"},
-                {"media":"voice","stage":"readback_matched"}
+                {"media":"voice","stage":"readback_matched"},
+                {"media":"image","stage":"image_receipt","file_uuid":"nonempty","file_sub_id":"empty","source_path":"string","thumb_size":"number","original":"boolean","summary":"missing"}
             ]})
         );
         let many = json!({"mediaDiagnostics":vec![json!({"media":"voice","stage":"dispatch"});100]}).to_string();

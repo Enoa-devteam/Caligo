@@ -703,3 +703,26 @@ D8 现在把 `atType=1` 的文本元素按目标类型接纳，并将目标规�
 结合私聊 `message_id=3`，canonical 父目录修复对私聊/群图片发送均生效；N6b 的
 “上传资源 → 以引用发送 → 持久图片 ID”在私聊与群两个方向均有现场证据。
 实际群内视觉渲染待用户确认；native QQ 媒体 ID/有效期仍未观测。
+
+### 2026-12-05 N6b 图片发送回执媒体 ID 形状（只读）
+
+用户重启后主根 PID `18272`（`2026-12-05T05:28:25.8340212Z`，
+`Stella`/1694717255），`n6-image-receipt-release` 预检 PASS、attach 4.43s、
+`login_ok=true`；包 `local-evidence/feat008-n6b-image-receipt-20261205/`。
+
+上传并私聊发送同一张 320×160 PNG：HTTP `ok/0`、`message_id=1`；
+新增的有界 `image_receipt` 阶段只记录字段形状：
+
+```text
+file_uuid=nonempty, file_sub_id=empty, file_name=nonempty,
+source_path=nonempty, original=boolean, thumb_size=number, summary=empty
+```
+
+结论：当前 native 图片回执确实带非空 `fileUuid`（可作为媒体 ID 候选），
+`fileSubId` 为空；本轮只观测形状，不持久化、不暴露真实值，也不把“存在字段”
+当作有效期/删除语义已验收。下一步把 `fileUuid` 纳入 `ImageInfo`/`get_msg`
+的有界扩展，再做有效期与资源删除现场。
+
+构建 `target-harness/n6-image-receipt-release` EXE `8EFB3C89…030F`、
+bridge `362EFB06…DAE7`；`media_diagnostics` sanitizer 回归与
+`wrapper_media_result` 2/2 通过。

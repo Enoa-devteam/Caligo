@@ -904,6 +904,23 @@ pub const D8_START_JS: &str = r"
                     (!(pending.voice || pending.image) || (record.peerUin === pending.peerUin &&
                       record.elements[0].elementId === pending.addElementId));
                   var owned;
+                  if (matched && pending.image && Array.isArray(R.mediaDiagnostics) &&
+                      R.mediaDiagnostics.length < 8 && record.elements && record.elements[0]) {
+                    var receiptPic = record.elements[0].picElement;
+                    if (receiptPic) {
+                      var receiptKind = function (name) {
+                        if (!Object.prototype.hasOwnProperty.call(receiptPic, name)) return 'missing';
+                        var value = receiptPic[name];
+                        if (typeof value === 'string') return value ? 'nonempty' : 'empty';
+                        return typeof value;
+                      };
+                      R.mediaDiagnostics.push({media:'image', stage:'image_receipt',
+                        file_uuid:receiptKind('fileUuid'), file_sub_id:receiptKind('fileSubId'),
+                        file_name:receiptKind('fileName'), source_path:receiptKind('sourcePath'),
+                        thumb_size:receiptKind('thumbFileSize'), original:receiptKind('original'),
+                        summary:receiptKind('summary')});
+                    }
+                  }
                   if (matched && (pending.voice || pending.image)) {
                     owned = {};
                     var fields = ['msgId','msgSeq','msgRandom','msgTime','clientSeq','guildId',
