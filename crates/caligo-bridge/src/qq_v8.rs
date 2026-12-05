@@ -734,6 +734,10 @@ pub const D8_START_JS: &str = r"
             if (!emptyNumericMention(t.atUid) || !emptyNtMention(t.atNtUid) ||
                 !emptyNumericMention(t.atTinyId)) { R.rejected++; return; }
             atUid = ''; atNtUid = ''; atTinyId = '';
+          } else if (atType === 1) {
+            // @all is target-scoped; the wrapper normalizes the original
+            // mention fields to decimal/string forms that are not the target.
+            atUid = 'all'; atNtUid = 'all'; atTinyId = '';
           } else if (!/^[1-9][0-9]{0,19}$/.test(atUid) ||
               !/^u_[A-Za-z0-9_-]{1,128}$/.test(atNtUid) ||
               !(atTinyId === '' || atTinyId === '0' || /^[1-9][0-9]{0,19}$/.test(atTinyId))) {
@@ -749,7 +753,7 @@ pub const D8_START_JS: &str = r"
           msgType:m.msgType, subMsgType:m.subMsgType,
           peerUid:m.peerUid, peerUin:m.peerUin, senderUid:m.senderUid, senderUin:m.senderUin,
           sendStatus:m.sendStatus, elements:elements};
-        if (!verifiedVoice && (src === 'add_send' || src === 'update')) correlateSend(R, m, src);
+        if (!verifiedVoice && (src === 'add_send' || src === 'update' || src === 'recv')) correlateSend(R, m, src);
         var item = {source:src, observed_at_unix_ms:Date.now(), record:record};
         var bytes = utf8Bytes(JSON.stringify(item));
         if (bytes > 65536 || R.recv.length >= 128 || R.recvBytes + bytes > 393216) {
@@ -759,9 +763,65 @@ pub const D8_START_JS: &str = r"
         return true;
       } catch (err) { R.rejected++; }
     };
+    var emptyRichMention = function (value) {
+      return value === undefined || value === null || value === '' || value === '0';
+    };
+    var matchesRichText = function (want, got) {
+      if (!got || got.atType !== want.atType) return false;
+      if (want.atType === 0) {
+        return got.content === want.content && emptyRichMention(got.atUid) &&
+          emptyRichMention(got.atNtUid);
+      }
+      if (want.atType === 1) return true; // @all is target-typed, not field-typed.
+      // The native wrapper rewrites a mention's display text to the current
+      // group card; target identity is atUid/atNtUid, not the sent content.
+      return got.atUid === want.atUid && got.atNtUid === want.atNtUid;
+    };
+    var matchesRichElements = function (record, send) {
+      if (!send.rich || !Array.isArray(record.elements) ||
+          record.elements.length !== send.rich.length) return false;
+      for (var i = 0; i < send.rich.length; i++) {
+        var want = send.rich[i], got = record.elements[i];
+        if (!want || !got || got.elementType !== want.elementType) return false;
+        if (want.elementType === 1) {
+          if (!matchesRichText(want.textElement, got.textElement)) return false;
+        } else if (want.elementType === 7) {
+          if (!got.replyElement ||
+              got.replyElement.replayMsgId !== want.replyElement.replayMsgId ||
+              got.replyElement.replayMsgSeq !== want.replyElement.replayMsgSeq) return false;
+        } else return false;
+      }
+      return true;
+    };
+    var richMismatchReason = function (record, send) {
+      if (!Array.isArray(record.elements)) return 'rich_no_elements';
+      if (record.elements.length !== send.rich.length) return 'rich_len';
+      for (var i = 0; i < send.rich.length; i++) {
+        var want = send.rich[i], got = record.elements[i];
+        if (!want || !got || got.elementType !== want.elementType) return 'rich_type';
+        if (want.elementType === 1) {
+          if (!got.textElement) return 'rich_text_missing';
+          if (got.textElement.atType !== want.textElement.atType) return 'rich_at_type';
+          if (want.textElement.atType === 0) {
+            if (got.textElement.content !== want.textElement.content) return 'rich_text_content';
+            if (!emptyRichMention(got.textElement.atUid)) return 'rich_at_uid';
+            if (!emptyRichMention(got.textElement.atNtUid)) return 'rich_at_nt_uid';
+          } else if (want.textElement.atType !== 1) {
+            if (got.textElement.atUid !== want.textElement.atUid) return 'rich_at_uid';
+            if (got.textElement.atNtUid !== want.textElement.atNtUid) return 'rich_at_nt_uid';
+          }
+        } else if (want.elementType === 7) {
+          if (!got.replyElement) return 'rich_reply_missing';
+          if (got.replyElement.replayMsgId !== want.replyElement.replayMsgId) return 'rich_reply_id';
+          if (got.replyElement.replayMsgSeq !== want.replyElement.replayMsgSeq) return 'rich_reply_seq';
+        }
+      }
+      return 'rich_match';
+    };
     var matchesSendElement = function (record, send) {
-      if (!record || !Array.isArray(record.elements) || record.elements.length !== 1 ||
-          !record.elements[0]) return false;
+      if (!record || !Array.isArray(record.elements)) return false;
+      if (send.rich) return matchesRichElements(record, send);
+      if (record.elements.length !== 1 || !record.elements[0]) return false;
       var element = record.elements[0];
       if (send.image) {
         var pic=element.picElement;
@@ -784,12 +844,20 @@ pub const D8_START_JS: &str = r"
       var keys = Object.keys(R.sends);
       for (var k = 0; k < keys.length; k++) {
         var key = keys[k], send = R.sends[key];
+        // Value-free first gate label for rich sends; surfaced only on timeout.
+        if (send && send.rich && !send.done && !send.failed && m.senderUin === send.selfUin && !send.corrReason) {
+          if (m.guildId !== send.cookie) send.corrReason = 'corr_cookie';
+          else if (m.chatType !== send.chat) send.corrReason = 'corr_chat';
+          else if (m.peerUid !== send.peer) send.corrReason = 'corr_peer';
+          else if (typeof m.msgId !== 'string' || !m.msgId || m.msgId === '0') send.corrReason = 'corr_msg';
+          else send.corrReason = matchesRichElements(m, send) ? 'corr_ok' : richMismatchReason(m, send);
+        }
         if (!send || send.done || send.failed || m.guildId !== send.cookie || m.chatType !== send.chat ||
             m.peerUid !== send.peer || typeof m.msgId !== 'string' || !m.msgId || m.msgId === '0' ||
             m.senderUin !== send.selfUin || !matchesSendElement(m, send) ||
             ((send.voice || send.image) && (m.peerUin !== send.peerUin ||
               !/^[0-9]{1,128}$/.test(m.msgId) || !/[1-9]/.test(m.msgId)))) continue;
-        if (src === 'add_send') {
+        if (src === 'add_send' || src === 'recv') {
           if (!send.voice && !send.image) {
             if (traceText) observeCallback('matched_add', 'matched', key, send);
             R.noteTextSend('matched_add', send.traceSeq);
@@ -1004,7 +1072,7 @@ pub const D8_POLL_JS: &str = r"
       var key = keys[k], send = R.sends[key];
       if (send && !send.done && !send.timedOut && Date.now() >= send.deadline) {
         send.timedOut = true;
-        R.sendResults[key] = {status:'unknown', reason:'timeout'};
+        R.sendResults[key] = {status:'unknown', reason:send.corrReason || 'timeout'};
       }
       if (send && Date.now() >= send.deadline + 30000) delete R.sends[key];
     }
@@ -3143,6 +3211,45 @@ assert.equal(batch.items.length, 0);assert.equal(batch.rejected, 1);
     }
 
     #[test]
+    fn d8_accepts_at_all_and_normalizes_the_target() {
+        use std::io::Write;
+        let scripts = serde_json::json!({
+            "pilot": listener_script_with_account("10001"),
+            "poll": super::D8_POLL_JS,
+        });
+        let fixture = r#"
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const scripts = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+let listener;
+const service = {sendMsg() {}, addKernelMsgListener(value) { listener = value; return '1'; }};
+const session = {getSessionId: () => '1', getMsgService: () => service};
+const sandbox = vm.createContext({Buffer, process: {_linkedBinding: () => ({
+  NodeIQQNTWrapperSession: {getNTWrapperSession: () => session}
+})}});
+assert.match(vm.runInContext(scripts.pilot, sandbox), /^ARMED/);
+const common = {msgId:'5002',msgSeq:'3',msgRandom:'4',msgTime:'1794567890',guildId:'',
+  peerUid:'30003',peerUin:'30003',senderUid:'u_peer',senderUin:'20002',msgType:2,subMsgType:1};
+const row = {elementType:1,textElement:{content:'@全体成员',atType:1,
+  atUid:'0',atNtUid:'all',atTinyId:'0'}};
+listener.onRecvMsg([{...common,chatType:2,elements:[row]}]);
+const batch = JSON.parse(vm.runInContext(scripts.poll, sandbox));
+assert.equal(batch.items.length, 1);assert.equal(batch.rejected, 0);
+assert.deepEqual(batch.items[0].record.elements[0].textElement,
+  {content:'@全体成员',atType:1,atUid:'all',atNtUid:'all',atTinyId:''});
+"#;
+        let mut child = std::process::Command::new("node")
+            .args(["-e", fixture])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn().unwrap();
+        child.stdin.take().unwrap().write_all(scripts.to_string().as_bytes()).unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    }
+
+    #[test]
     fn d8_account_wrapper_returns_the_listener_result() {
         use std::io::Write;
         let listener = serde_json::to_string(&listener_script_with_account("10001")).unwrap();
@@ -3837,6 +3944,84 @@ pub fn build_image_send_js(
     let args = serde_json::json!({"chatType":chat_type,"account":account,"peerUin":peer_uin,
         "requestId":request_id,"wireSeq":wire_seq,"timeoutMs":timeout_ms,"png":hex,"width":width,"height":height});
     Some(format!("({})({args})",include_str!("qq_image_send.js")))
+}
+
+/// Fixed @/reply submission contract used by scoped durable rich dispatch.
+pub fn build_rich_send_js(
+    chat_type: u32,
+    account: &str,
+    peer_uin: &str,
+    request_id: &str,
+    wire_seq: u32,
+    timeout_ms: u64,
+    segments: &[caligo_model::onebot_traits::SendSegment],
+) -> Option<String> {
+    use caligo_model::onebot_traits::{SendSegment, MAX_RICH_TEXT_BYTES, MAX_SEND_SEGMENTS};
+    if !matches!(chat_type, 1 | 2)
+        || segments.is_empty()
+        || segments.len() > MAX_SEND_SEGMENTS
+    {
+        return None;
+    }
+    let positive = |value: &str| {
+        !value.is_empty()
+            && value.len() <= 128
+            && !value.starts_with('0')
+            && value.bytes().all(|b| b.is_ascii_digit())
+    };
+    let native_uid = |value: &str| {
+        value.len() > 2
+            && value.starts_with("u_")
+            && value[2..]
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    };
+    let mut text_bytes = 0usize;
+    for segment in segments {
+        match segment {
+            SendSegment::Text { text } => text_bytes += text.len(),
+            SendSegment::Mention { qq, uid, name } => {
+                if chat_type != 2 || name.is_empty() {
+                    return None;
+                }
+                if qq == "all" {
+                    if uid != "all" {
+                        return None;
+                    }
+                } else if !positive(qq) || !native_uid(uid) {
+                    return None;
+                }
+            }
+            SendSegment::Reply { target } => {
+                if target.peer_chat_type != chat_type
+                    || target.peer_uin != peer_uin
+                    || !positive(&target.replay_msg_id)
+                    || !positive(&target.replay_msg_seq)
+                    || !positive(&target.sender_uin)
+                    || match chat_type {
+                        1 => !native_uid(&target.peer_uid) || target.reply_msg_client_seq.is_none(),
+                        2 => !positive(&target.peer_uid),
+                        _ => true,
+                    }
+                    || target
+                        .reply_msg_client_seq
+                        .as_deref()
+                        .is_some_and(|seq| seq.is_empty() || seq.len() > 20 || !seq.bytes().all(|b| b.is_ascii_digit()))
+                {
+                    return None;
+                }
+            }
+        }
+    }
+    if text_bytes > MAX_RICH_TEXT_BYTES {
+        return None;
+    }
+    let args = serde_json::json!({
+        "chatType": chat_type, "account": account, "peerUin": peer_uin,
+        "requestId": request_id, "wireSeq": wire_seq, "timeoutMs": timeout_ms,
+        "segments": segments,
+    });
+    Some(format!("({})({args})", include_str!("qq_rich_send.js")))
 }
 
 /// D9 fixed wrapper text send. Correlation stays local; a native ID is returned

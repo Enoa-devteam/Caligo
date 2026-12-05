@@ -166,6 +166,9 @@ fn send_capabilities_are_scoped_and_cleared_on_reconnect() {
             group_voice: false,
             private_image: true,
             group_image: true,
+            private_reply: false,
+            group_reply: false,
+            group_mention: false,
         })
         .unwrap();
     bridge
@@ -190,6 +193,9 @@ fn send_capabilities_are_scoped_and_cleared_on_reconnect() {
             group_voice: false,
             private_image: true,
             group_image: true,
+            private_reply: false,
+            group_reply: false,
+            group_mention: false,
         })
         .unwrap();
     bridge
@@ -224,6 +230,9 @@ fn private_voice_dispatch_requires_current_advertisement_and_is_never_replayed()
     let advertise_voice = |bridge: &mut BridgeClient, scope: QueryScope| {
         bridge.send(&BridgeMsg::SendCapabilities {
             scope, private_text: false, group_text: false, private_voice: true, group_voice: false, private_image: false, group_image: false,
+            private_reply: false,
+            group_reply: false,
+            group_mention: false,
         }).unwrap();
         bridge.send(&BridgeMsg::Health { ingress_pending: 0, native_ops_total: 0 }).unwrap();
         assert!(matches!(bridge.recv().unwrap(), CoreToBridgeMsg::HealthAck {}));
@@ -645,6 +654,9 @@ fn image_dispatch_requires_current_advertisement_and_is_never_replayed() {
                 group_voice: false,
                 private_image: true,
                 group_image: false,
+                private_reply: false,
+                group_reply: false,
+                group_mention: false,
             })
             .unwrap();
         bridge
@@ -729,4 +741,83 @@ fn image_dispatch_requires_current_advertisement_and_is_never_replayed() {
         lab.daemon.onebot_text_status(&request_id, &target),
         Some((caligo_model::ActionState::DeliveryUnknown, None))
     );
+}
+
+#[test]
+fn rich_dispatch_requires_current_reply_and_mention_advertisement() {
+    use caligo_model::onebot_traits::{ReplyReference, SendSegment};
+    let lab = Lab::new();
+    let (mut bridge, scope) = lab.bridge();
+    let mention = SendSegment::Mention {
+        qq: "20002".into(),
+        uid: "u_member".into(),
+        name: "member".into(),
+    };
+    let reply = SendSegment::Reply {
+        target: ReplyReference {
+            replay_msg_id: "9007199254740993".into(),
+            replay_msg_seq: "7".into(),
+            sender_uin: "20002".into(),
+            reply_msg_client_seq: None,
+            peer_chat_type: 2,
+            peer_uid: "30003".into(),
+            peer_uin: "30003".into(),
+        },
+    };
+    let submit = |segments: Vec<SendSegment>| {
+        lab.daemon
+            .submit_rich(caligo_model::SessionKind::Group, "30003", segments, 10_000)
+    };
+    let advertise = |bridge: &mut BridgeClient, scope: QueryScope, reply: bool, mention: bool| {
+        bridge
+            .send(&BridgeMsg::SendCapabilities {
+                scope,
+                private_text: false,
+                group_text: true,
+                private_voice: false,
+                group_voice: false,
+                private_image: false,
+                group_image: false,
+                private_reply: false,
+                group_reply: reply,
+                group_mention: mention,
+            })
+            .unwrap();
+        bridge
+            .send(&BridgeMsg::Health {
+                ingress_pending: 0,
+                native_ops_total: 0,
+            })
+            .unwrap();
+        assert!(matches!(
+            bridge.recv().unwrap(),
+            CoreToBridgeMsg::HealthAck {}
+        ));
+    };
+    assert!(submit(vec![mention.clone()]).is_err());
+    advertise(&mut bridge, scope.clone(), false, false);
+    assert!(submit(vec![mention.clone()]).is_err());
+    advertise(&mut bridge, scope.clone(), true, false);
+    assert!(submit(vec![reply.clone()]).is_ok());
+    let CoreToBridgeMsg::DispatchRich {
+        segments,
+        chat_type,
+        peer_uin,
+        wire_seq,
+        timeout_ms,
+        ..
+    } = bridge.recv().unwrap()
+    else {
+        panic!("expected rich dispatch")
+    };
+    assert_eq!(chat_type, 2);
+    assert_eq!(peer_uin, "30003");
+    assert_eq!(segments, vec![reply.clone()]);
+    assert!(wire_seq > 0 && (1..=10_000).contains(&timeout_ms));
+    advertise(&mut bridge, scope.clone(), true, true);
+    assert!(submit(vec![mention.clone(), SendSegment::Text { text: " hi".into() }]).is_ok());
+    let CoreToBridgeMsg::DispatchRich { segments, .. } = bridge.recv().unwrap() else {
+        panic!("expected rich dispatch")
+    };
+    assert_eq!(segments, vec![mention, SendSegment::Text { text: " hi".into() }]);
 }

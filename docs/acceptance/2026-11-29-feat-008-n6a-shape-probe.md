@@ -280,3 +280,246 @@ bridge `8B7EB2D5FFFE4C0BD7534251A6A715FE2912769A17A167BB269D3D43179DE3F2`；
    来源。发送现场需单独授权，先做单条 reply，再做单条 @。
 3. 现场验证目标、真实渲染、回执关联后再讨论 issue #17 第 1 条；
    媒体上传/寿命与其它媒体仍按各自能力独立验收。
+
+## 2026-12-05 出站 @/reply 离线接线（issue #17）
+
+上节“下一步”第 2 步的代码部分已按固定参考 `7cf025f` 的发送元素合同离线接通；
+本节只记录实现与离线回归，**没有**真实发送、客户端渲染或回执现场。
+
+### 入站关联
+
+- `MessageStore` 的 wrapper 记录新增 `native_client_seq`/`native_peer_uid`，并实际
+  写入此前恒为 `None` 的 `native_seq`（来自 wrapper `msgSeq`）。
+- 入站 reply 的 `id` 在目标 native 消息已落同一账号/同一会话的库时，映射为本地
+  OneBot `message_id`（int）；目标未落库时保留原生 `replayMsgId` 字符串，不伪造
+  本地 ID。
+- `StoreReader::reply_reference` 只在本地消息具备 native msgId/msgSeq/sender/client
+  seq/peer UID 时返回引用；投影消息或旧日志缺少字段时返回 `None`。
+
+### 出站片段
+
+- OneBot `send_*_msg` 的 `message` 段支持有序 `text`/`at`/`reply`；`at` 仅群聊，
+  接受 `all` 或正十进制 QQ；`reply` 只接受本地 int32 `id`，未知目标、跨会话、
+  非 int32 或与媒体段混用分别显式 1400/1404，不静默丢段。
+- 新增 pilot-only `HostQuery::GroupMemberUid`（`group_id`+`user_id` →
+  `uid`+显示名），bridge 从既有 `getAllMemberList` 有界快照取单成员；未声明该
+  能力的宿主使 @ 发送显式 1404。
+- `SendCapabilities` 新增 `private_reply`/`group_reply`/`group_mention`；
+  core 在派发前按当前连接代次校验，bridge/resident 再做一次独立校验。
+- 新增 `DispatchRich`/`HostOp::SendRich`/`OwnedRequest::SendRich` 与
+  `qq_rich_send.js`。群 @ 使用 `elementType=1`、`atType=2`、`atUid=QQ`、
+  `atNtUid=目标 UID`、正文 `@显示名`；`@all` 使用 `atType=1`/`atUid=atNtUid=all`。
+  reply 使用固定参考的 `elementType=7` + `replyElement{replayMsgSeq,replayMsgId,
+  senderUin,senderUinStr,replyMsgClientSeq?,_replyMsgPeer}`，不编造引用正文。
+- 回执仍走既有强身份门：Promise 受理后必须收到 cookie/peer/sender/add+update，
+  再由 `getMsgsByMsgId` 精确回读；rich 按发送顺序逐元素匹配 `textElement`
+  (`content`/`atType`/`atUid`/`atNtUid`) 与 reply 的 `replayMsgId/Seq`，不匹配
+  即 `unknown`，不假成功、不自动重发。
+
+### 离线回归
+
+- 新增 `group_reply_and_mention_are_ordered_resolved_and_explicitly_rejected`、
+  `reply_to_another_conversation_is_rejected_before_dispatch`、
+  `reply_id_maps_to_local_message_id_and_resolves_native_reference`、
+  `group_member_uid_query_is_pilot_only_and_contract_checked`、
+  `rich_dispatch_requires_current_reply_and_mention_advertisement`、
+  `rich_send_builds_ordered_reference_elements_and_requires_exact_readback`。
+- 定向：`caligo-model` lib、`caligo-core` lib（串行）、
+  `capability_query_lab`、`onebot_private_send_lab`、`daemon_chain`、
+  `daemon_client_lab`、`caligo-bridge` lib、`resident_lifecycle`、
+  `wrapper_media_result`、`wrapper_send`、`wrapper_rich_send` 均通过。
+- 全仓 default **525 passed / 0 failed**；research **585 passed / 0 failed**（各 70 个
+  test result 行，含 doc-tests）；`node scripts/check-docs.mjs` PASS。
+
+### 边界
+
+- 未构建 release、未加载 QQ；真实发送目标、客户端渲染、回执与服务端业务码仍
+  未验收。
+- 语音/PNG 之外的媒体、上传/资源寿命与转码仍按各自能力逐项验收；
+  本轮不借用其他能力结论。
+- `feat-008` 保持 `in-progress`，issue #17 不关闭。
+
+### 下一步
+
+1. 用非管理员正常重启 QQ，构建并固定新的 release/bridge hash，先单条 reply、
+   再单条群 @，发送现场单独授权。
+2. 核对发送目标、对端真实显示、`get_msg` 持久 ID 与回执终态；再复验入站
+   at/reply 的事件与 `get_msg`。
+3. 其余媒体/上传/寿命继续独立准入，不以本轮离线结论替代现场。
+
+## 2026-12-05 首次出站 @/reply 现场（第一代次，未通过）
+
+用户打开最后启动的测试 QQ 主根 PID `39072`（`2026-12-05T01:55:42.5080385Z`，
+账号 `Stella`/`1694717255`）。预检使用 `target-harness/n6-rich-release`
+（EXE `1C8ED939…4784`、bridge `829BDBDE…1E39`）通过固定 manifest/模块、PE/backend
+审计、唯一 Environment 与无已映射 bridge 门；一次 attach 3.1s、`login_ok=true`。
+包：`local-evidence/feat008-n6a-outbound-20261205/`。
+
+| 项 | 观察 |
+|---|---|
+| 普通群文本 | `send_group_msg` 到 `629933025` 返回 `message_id=4`；store 记录含 `native_seq=83696/83697`、`native_client_seq=52444`、`native_peer_uid=629933025` |
+| reply | 对本地 `message_id=4` 发送 reply 段返回 `1400/回复目标不存在或缺少原生身份`，未派发 native |
+| 群 @ | `send_group_msg` 的 `[at 3089665724, text]` 在 30s 内返回 `1501`；但 store 已落 `message_id=6`，message 为 `at.qq=3089665724` + text，native `7789850983129997766`，native_seq `83697/83698` |
+| stop | soak 窗口结束 daemon exit 0、bridge retained、QQ responsive；无重发或重试 |
+
+根因与修复（离线）：
+
+- reply 的 `1400` 是 `Daemon` 与 `AccountActor` 的 `StoreReader` 实现没有把
+  `reply_reference` 委托到 `MessageStore`，default 返回 `None`。已补两处委托。
+- 群 @ 的实际消息已发出并落库，但回执未关联：真实自发消息先以 `source=recv`
+  进入 D8，而发送关联只处理 `add_send`/`update`，导致 `send.addId` 永远为空，
+  后续 `update` 不触发精确回读。已把**自发 `recv`** 视作 add 阶段（仍由
+  `m.senderUin === selfUin` 和 cookie/peer/元素匹配约束），并新增 `recv+update`
+  回归；原 add_send/update 路径保留。
+- 修复后的隔离 release：`target-harness/n6-rich-release2`；EXE
+  `9F8F6D93…7773`、bridge `688B6A62…401F`。离线定向与全仓回归结果见本轮
+  progress。
+
+边界：第一代次只证明普通文本发送、@ 实际落库与两处根因；**没有**取得成功的
+@/reply 回执、客户端渲染或目标可见性，不提升 `feat-008`。该代次 bridge 已
+保留，不得重接或热卸载；下一轮必须用重新启动的新主根。
+
+## 2026-12-05 第二代次现场（修复后仍未通过回执）
+
+用户重启后新主根 PID `36004`（`2026-12-05T02:10:26.6217672Z`，`Stella`/1694717255）。
+`target-harness/n6-rich-release2` 预检 PASS、attach 5.52s、`login_ok=true`；
+包：`local-evidence/feat008-n6a-outbound2-20261205/`。
+
+| 项 | 观察 |
+|---|---|
+| 普通群文本 | `send_group_msg` 到 `629933025` 返回 `message_id=1`，回执成功 |
+| reply | 对本地 `1` 发送 reply 段：native 消息已发出并落 `message_id=2`，body 为 `reply.id=1` + text；HTTP 30s 后 `1501` |
+| 群 @ | `[at 3089665724, text]`：native 消息已落 `message_id=4`，at 段正确；HTTP 30s 后 `1501` |
+| 事件 | reply 有 `add_send`/`update`；@ 有 `recv`，随后 `add_send`/`update`；两者 raw 元素与 store 段一致 |
+| stop | daemon exit 0、bridge retained、QQ responsive；无重发 |
+
+结论：`reply_reference` 委托已生效（不再 1400），自发 `recv` 关联也已生效；但
+add/update 的关联仍不命中。最可能的原因是传给 `sendMsg` 的 `elements` 数组被
+native 绑定在异步回调前消费/改写，而 `pending.rich` 之前保存的是同一数组引用，
+导致 `matchesRichElements` 的长度/内容比较失败。已改为在提交前保存**owned 副本**
+（仅保留匹配所需字段），并新增“`sendMsg` 清空调用方数组”回归。
+
+修复后的隔离 release：`target-harness/n6-rich-release3`；EXE
+`F239E386…5DB0`、bridge `51A27B48…92D6`。离线全仓 default 525 / research 585
+通过。该代次 bridge 已保留，不得重接；需要第三代次新主根复验。
+
+第三代次准备：在 release3 的 owned 副本修复上增加 value-free 关联诊断
+（`corr_cookie`/`corr_chat`/`corr_peer`/`corr_msg`/`rich_len`/`rich_text_*`/
+`rich_at_*`/`rich_reply_*`），仅写入 `sendResults.reason`，不记录原始值。
+诊断 release：`target-harness/n6-rich-release4`；EXE
+`76FD5F99…112D`、bridge `95A9B406…0B2A`。离线 default 525 / research 585 通过。
+
+## 2026-12-05 第三代次现场（诊断命中，修复两处匹配）
+
+用户重启后主根 PID `26272`（`2026-12-05T02:27:18.7954742Z`，`Stella`/1694717255）；
+`target-harness/n6-rich-release4` 预检 PASS（无可见主窗口但模块/登录确认）、attach
+4.01s、`login_ok=true`。包：`local-evidence/feat008-n6a-outbound3-20261205/`。
+
+| 项 | 观察 |
+|---|---|
+| 普通群文本 | `message_id=3`，回执成功 |
+| reply | native 消息已发出/落库；HTTP `1501`；`ReceiptAudit` 诊断 `rich_at_uid` |
+| 群 @ | native 消息已发出/落库，at 段正确；HTTP `1501`；诊断 `rich_text_content` |
+| stop | daemon exit 0、bridge retained、QQ responsive；无重发 |
+
+诊断结论与修复：
+
+- reply 的 `rich_at_uid`：atType=0 的文本元素在 native 回调里把空数字提及字段
+  序列化为 `"0"`（或 null），而发送前副本是 `""`。匹配器现按 D8 的既有语义
+  把 `""`/`null`/`"0"` 视为空，仅对 atType=0 比较正文；atType 2/1 不比较
+  显示正文。
+- 群 @ 的 `rich_text_content`：native 把提及显示名改写为当前群名片
+  （发送前 `@〈Ain〉`，回调 `@EW-Vegetable`）。匹配器现以 `atUid`/`atNtUid`
+  识别提及目标，不再要求显示正文一致；目标身份仍严格校验。
+- 两者均有回归：回调正文用 `@card`、atType=0 的 `atUid="0"`，发送前副本保持
+  原值，rich 回执仍应完成。
+
+修复 release：`target-harness/n6-rich-release5`；EXE
+`000D00C1…E97C`、bridge `EB02C74E…1DE6`。桥接/媒体/wrapper 回归通过。该代次
+bridge 已保留，不得重接；仍需新主根做第四代次确认 HTTP 回执闭环。
+
+## 2026-12-05 第四代次现场（回执闭环通过）
+
+用户重启后主根 PID `38008`（`2026-12-05T02:33:09.2195771Z`，`Stella`/1694717255）；
+`target-harness/n6-rich-release5` 预检 PASS、attach 3.22s、`login_ok=true`。
+包：`local-evidence/feat008-n6a-outbound4-20261205/`。
+
+| 动作 | HTTP | 持久 ID | `get_msg` 段 |
+|---|---|---|---|
+| 群 plain `629933025` | `ok/0` | 2 | 字符串正文 |
+| 群 reply 到本地 2 | `ok/0` | 5 | `reply.id=2` + text |
+| 群 @ `3089665724` | `ok/0` | 7 | `at.qq=3089665724` + text |
+| 私聊 plain `3089665724` | `ok/0` | 12 | 字符串正文 |
+| 私聊 reply 到本地 12 | `ok/0` | 14 | `reply.id=12` + text |
+
+- 三个 rich 请求的状态均为 `Queued → DispatchIntent → NativeStarted →
+  ConfirmedSuccess`，native ID 分别为 `7789859958943379388`（群 reply）、
+  `7789860001604659363`（群 @）、`7715643075597885711`（私聊 reply）。
+- store 记录含 `native_seq`/`native_client_seq`/`native_peer_uid`；reply 的
+  `id` 为本地 OneBot `message_id`（2/12），不是原生 ID；@ 的 `qq` 为公共 UIN。
+- 用户已确认此前同一元素构造的实际渲染正确；第四代次复用了同一构造。
+- 窗口结束：daemon exit 0、bridge retained、QQ responsive；`soak.overall=fail`
+  仅因未安排 core 重启（`core_restarts_recovered=false`），其余项目通过。
+
+这一代次闭合了 issue #17 第 1 条在本测试范围内的“目标正确 + 回执关联 +
+（同构造）真实渲染”：群/私聊自发 reply 与群 @ 均返回成功持久 ID，且
+`get_msg` 段与目标一致。仍未覆盖：他发消息的 reply、重启后引用、跨会话引用、
+`@all`/权限不足、其他媒体与资源寿命；`feat-008` 仍保持 `in-progress`。
+
+## 2026-12-05 剩余 @/reply 矩阵现场（第五代次）
+
+主根 PID `26044`（`2026-12-05T03:09:33.2217510Z`，`Stella`/1694717255）；
+`target-harness/n6-rich-release5` 预检 PASS、attach 3.26s、`login_ok=true`；
+soak `--restart-at-min 3`，包 `local-evidence/feat008-n6-matrix-20261205/`。
+
+| 项 | 结果 |
+|---|---|
+| 自然入站消息 reply | 群 `950238216` 的消息 1 → reply 返回 `message_id=2`，`get_msg` 为 `reply.id=1` + text |
+| core 重启 | `core_restarted` recovered，journal prefix 保留，bridge 查询恢复 |
+| 重启后 reply（他发） | 对消息 1 再 reply 返回 `message_id=30`，`reply.id=1` |
+| 重启后 reply（自发） | 对消息 30 reply 返回 `message_id=32`，`reply.id=30` |
+| 跨会话 reply | 群 `950238216` 消息 1 发到群 `629933025` → `1400/回复目标不属于当前会话` |
+| @ 非群成员 | 先返回 `1440/群成员不存在`；发送 @ 返回 `1440/群成员 UID 查询被拒绝 (404)`，零 native |
+| 不支持媒体 | `video`/`face`/`file` 均 `1404`，store 无新增自发消息 |
+| `@all` | native 消息已发出，但 HTTP `1501`；D8 收到 `atType=1` 形状后整条拒绝 |
+| soak | `overall=pass`，daemon exit 0、bridge retained、QQ responsive |
+
+说明：矩阵驱动在 attach 完成前发送了首个 plain，返回 `1502 no active QQ session`；
+这是驱动时序，不是能力失败。后续自发 reply 以消息 30/32 覆盖。
+
+### `@all` 修复
+
+D8 现在把 `atType=1` 的文本元素按目标类型接纳，并将目标规范化为
+`atUid=atNtUid="all"`、`atTinyId=""`；模型只接受这一规范化形状。发送侧
+`matchesRichText` 对 atType=1 只比较类型，不再要求 native 回调的
+`atUid/atNtUid` 与发送前 `"all"` 字面一致。新增 D8 接纳、模型拒绝未规范化
+形状、rich `@all` 回执回归。
+
+修复 release：`target-harness/n6-rich-release6`；EXE
+`A4A4D8F4…265E`、bridge `1A0DB216…F8FE6`。离线 default **526** / research
+**586** 通过。`@all` 仍需新主根现场确认 HTTP 回执与 `get_msg`。
+
+## 2026-12-05 `@all` 权限现场（第六代次，通过）
+
+用户指定群 `1074455954`（bot 在该群为 `admin`）并重启 QQ。主根 PID `8260`
+（`2026-12-05T03:36:41.8686415Z`，`Stella`/1694717255），
+`target-harness/n6-rich-release6` 预检 PASS、attach 5.34s、`login_ok=true`。
+包：`local-evidence/feat008-n6-atall-20261205/`。
+
+| 项 | 观察 |
+|---|---|
+| 群角色 | `get_group_member_info` 返回 bot `role=admin` |
+| `@all` | `send_group_msg` HTTP `ok/0`，`message_id=1` |
+| 请求状态 | `Queued → DispatchIntent → NativeStarted → ConfirmedSuccess`，native `7789876034635047966` |
+| `get_msg` | `[{"type":"at","data":{"qq":"all"}},{"type":"text",...}]` |
+| store | `message_id=1`、native seq `18701/18702`、client `25892`、peer `1074455954` |
+| stop | daemon exit 0、bridge retained、QQ responsive；`soak.overall=fail` 仅因未安排 core 重启 |
+
+至此，本轮 N6a @/reply 矩阵已覆盖：
+
+- 自发/他发 reply、群/私聊 reply、core 重启后 reply；
+- 普通成员 @、`@all`（admin 群）；
+- 跨会话 reply `1400`、@ 非群成员 `1440`、视频/表情/文件段 `1404`，均零 native 或显式失败；
+- 实际渲染由用户确认，HTTP 回执与 `get_msg` 持久段对应。
+
+仍未验收：视频/文件等媒体的实际上传/发送/资源寿命、语音转码，以及更广的构建/版本矩阵；`feat-008` 保持 `in-progress`。

@@ -30,6 +30,7 @@ use crate::transport::{
     connect_client, generate_token, token_hex, PipeConnection, PipeServer, TransportError,
 };
 use caligo_model::capability::{positive_decimal, HostQuery, LoginInfo, QueryOutcome, QueryScope};
+use caligo_model::onebot_traits::{SendSegment, MAX_RICH_TEXT_BYTES, MAX_SEND_SEGMENTS};
 use caligo_model::{
     Direction, EventSource, MsgEvent, NativeMessageId, SendTextRequest, SessionIdentity,
 };
@@ -439,6 +440,16 @@ impl Daemon {
         self.current_send_scope().is_some_and(|scope| self.query_broker.supports_image(&scope,chat_type))
     }
 
+    pub fn supports_reply(&self, chat_type: u32) -> bool {
+        self.current_send_scope()
+            .is_some_and(|scope| self.query_broker.supports_reply(&scope, chat_type))
+    }
+
+    pub fn supports_mention(&self, chat_type: u32) -> bool {
+        self.current_send_scope()
+            .is_some_and(|scope| self.query_broker.supports_mention(&scope, chat_type))
+    }
+
     fn current_send_scope(&self) -> Option<QueryScope> {
         let Ok(actor) = self.actor.lock() else {
             return None;
@@ -675,6 +686,131 @@ impl Daemon {
             chat_type: if group { 2 } else { 1 },
             peer_uin: peer_uin.into(),
             png,
+        };
+        self.dispatch_out
+            .lock()
+            .map_err(|_| "dispatch queue lock poisoned")?
+            .push(dispatch);
+        self.bridge_wake.store(true, Ordering::Relaxed);
+        Ok(request_id)
+    }
+
+    /// Submit one ordered text/mention/reply message through the durable send
+    /// ledger. Reply targets were resolved from MessageStore action-side.
+    pub fn submit_rich(
+        &self,
+        kind: caligo_model::SessionKind,
+        peer_uin: &str,
+        segments: Vec<SendSegment>,
+        deadline_ms: u64,
+    ) -> Result<String, String> {
+        let group = kind == caligo_model::SessionKind::Group;
+        let chat_type = if group { 2 } else { 1 };
+        if !positive_decimal(peer_uin)
+            || (!group && peer_uin == self.config.account)
+            || !(1..=30_000).contains(&deadline_ms)
+            || segments.is_empty()
+            || segments.len() > MAX_SEND_SEGMENTS
+        {
+            return Err("invalid rich request".into());
+        }
+        let decimal = |value: &str| {
+            !value.is_empty() && value.len() <= 20 && value.bytes().all(|b| b.is_ascii_digit())
+        };
+        let mut text_bytes = 0usize;
+        let mut has_reply = false;
+        let mut has_mention = false;
+        for segment in &segments {
+            match segment {
+                SendSegment::Text { text } => text_bytes += text.len(),
+                SendSegment::Mention { qq, uid, name } => {
+                    let resolved = !name.is_empty()
+                        && if qq == "all" {
+                            uid == "all"
+                        } else {
+                            uid.len() > 2
+                                && uid.starts_with("u_")
+                                && uid[2..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                        };
+                    if !group || !resolved || (qq != "all" && !positive_decimal(qq)) {
+                        return Err("invalid or unresolved mention request".into());
+                    }
+                    has_mention = true;
+                }
+                SendSegment::Reply { target } => {
+                    if target.peer_chat_type != chat_type
+                        || target.peer_uin != peer_uin
+                        || !positive_decimal(&target.replay_msg_id)
+                        || !positive_decimal(&target.replay_msg_seq)
+                        || !positive_decimal(&target.sender_uin)
+                        || target
+                            .reply_msg_client_seq
+                            .as_deref()
+                            .is_some_and(|seq| !decimal(seq))
+                        || (chat_type == 1 && target.reply_msg_client_seq.is_none())
+                    {
+                        return Err("invalid reply request".into());
+                    }
+                    has_reply = true;
+                }
+            }
+        }
+        if text_bytes > MAX_RICH_TEXT_BYTES {
+            return Err("rich text exceeds limit".into());
+        }
+        let mut actor = self.actor.lock().map_err(|_| "account actor lock poisoned")?;
+        let (Some(session), Some(connection)) = (actor.session(), actor.connection()) else {
+            return Err("no active QQ session".into());
+        };
+        let scope = QueryScope {
+            account: session.account.0.clone(),
+            host_nonce: session.host.host_nonce,
+            session_generation: session.session_generation,
+            connection_epoch: connection.connection_epoch,
+        };
+        if (has_reply && !self.query_broker.supports_reply(&scope, chat_type))
+            || (has_mention && !self.query_broker.supports_mention(&scope, chat_type))
+        {
+            return Err("current bridge did not advertise this @/reply send".into());
+        }
+        let sequence = self
+            .api_request_seq
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| next.checked_add(1))
+            .map_err(|_| "request ID sequence exhausted")?;
+        let request_id = format!("rich-{:016x}-{sequence}", self.core_nonce);
+        let target = caligo_model::SessionKey::new(&scope.account, kind, peer_uin);
+        use sha2::{Digest, Sha256};
+        let encoded = serde_json::to_vec(&segments).map_err(|_| "rich request encoding failed")?;
+        let digest = format!("rich:{:x}", Sha256::digest(&encoded));
+        let payload_hash = SendTextRequest::compute_payload_hash(
+            scope.session_generation,
+            &target,
+            &digest,
+            deadline_ms,
+        );
+        let request = SendTextRequest {
+            request_id: request_id.clone(),
+            session_identity: session.clone(),
+            target,
+            text: digest,
+            payload_hash,
+            deadline_ms,
+        };
+        actor
+            .submit_send(request)
+            .map_err(|error| format!("rich request rejected: {error:?}"))?;
+        let wire_seq = actor
+            .dispatch_begin(&request_id)
+            .map_err(|error| format!("rich dispatch preparation failed: {error:?}"))?;
+        let timeout_ms = actor.remaining_timeout_ms(&request_id).unwrap_or_default();
+        let dispatch = CoreToBridgeMsg::DispatchRich {
+            scope,
+            request_id: request_id.clone(),
+            wire_seq,
+            timeout_ms,
+            chat_type,
+            peer_uin: peer_uin.into(),
+            segments,
         };
         self.dispatch_out
             .lock()
@@ -1075,6 +1211,38 @@ impl Daemon {
                     }
                     *timeout_ms = remaining;
                 }
+                if let CoreToBridgeMsg::DispatchRich {
+                    scope,
+                    request_id,
+                    timeout_ms,
+                    chat_type,
+                    segments,
+                    ..
+                } = &mut m
+                {
+                    if scope.connection_epoch == epoch {
+                        let mut actor = self.actor.lock().unwrap();
+                        let remaining = actor.remaining_timeout_ms(request_id).unwrap_or_default();
+                        let has_reply = segments
+                            .iter()
+                            .any(|segment| matches!(segment, SendSegment::Reply { .. }));
+                        let has_mention = segments
+                            .iter()
+                            .any(|segment| matches!(segment, SendSegment::Mention { .. }));
+                        let supported = (!has_reply
+                            || self.query_broker.supports_reply(scope, *chat_type))
+                            && (!has_mention
+                                || self.query_broker.supports_mention(scope, *chat_type));
+                        if remaining == 0 || !supported {
+                            let _ = actor.bridge_result(request_id, NativeResult::Failure {
+                                reason: "@/reply expired or capability revoked before dispatch"
+                                    .into(),
+                            });
+                            continue;
+                        }
+                        *timeout_ms = remaining;
+                    }
+                }
                 if let CoreToBridgeMsg::Query {
                     request_id,
                     scope,
@@ -1118,6 +1286,9 @@ impl Daemon {
                         group_voice,
                         private_image,
                         group_image,
+                        private_reply,
+                        group_reply,
+                        group_mention,
                     } => {
                         // A wrong-scope advertisement is ignored and cannot grant authority.
                         let _ = self.query_broker.advertise_send(
@@ -1129,6 +1300,9 @@ impl Daemon {
                             group_voice,
                             private_image,
                             group_image,
+                            private_reply,
+                            group_reply,
+                            group_mention,
                         );
                     }
                     BridgeMsg::QueryResult {
@@ -1588,6 +1762,10 @@ impl StoreReader for Daemon {
             .lock()
             .map(|a| a.group_peers())
             .unwrap_or_default()
+    }
+
+    fn reply_reference(&self, message_id: i32) -> Option<caligo_model::onebot_traits::ReplyReference> {
+        self.actor.lock().ok()?.reply_reference(message_id)
     }
 }
 

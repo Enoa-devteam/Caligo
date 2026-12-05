@@ -11,6 +11,7 @@
 //! frame/EventPayload/Role 与 v2 共用；发送结果与 Dispatch DTO 在 v3 独立。
 
 use crate::capability::{HostQuery, QueryCapability, QueryOutcome, QueryScope};
+use crate::onebot_traits::SendSegment;
 use serde::{Deserialize, Serialize};
 
 /// Read-only query contract, advertised separately after the v3 Hello binding.
@@ -77,6 +78,18 @@ pub enum CoreToBridgeMsg {
         chat_type: u32,
         peer_uin: String,
         png: Vec<u8>,
+    },
+    /// Ordered text/mention/reply segments. Reply targets are already
+    /// resolved to native identities by core; no MessageStore handle crosses
+    /// the bridge protocol.
+    DispatchRich {
+        scope: QueryScope,
+        request_id: String,
+        wire_seq: u32,
+        timeout_ms: u64,
+        chat_type: u32,
+        peer_uin: String,
+        segments: Vec<SendSegment>,
     },
     Query {
         request_id: String,
@@ -158,6 +171,12 @@ pub enum BridgeMsg {
         private_image: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         group_image: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        private_reply: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        group_reply: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        group_mention: bool,
     },
     QueryResult {
         request_id: String,
@@ -303,6 +322,9 @@ mod tests {
             group_voice: false,
             private_image: false,
             group_image: false,
+            private_reply: false,
+            group_reply: false,
+            group_mention: false,
         };
         assert_eq!(
             serde_json::from_slice::<BridgeMsg>(&serde_json::to_vec(&send_capabilities).unwrap())
@@ -314,11 +336,39 @@ mod tests {
         assert!(legacy["d"].get("private_voice").is_none());
         assert!(legacy["d"].get("private_image").is_none());
         assert!(legacy["d"].get("group_image").is_none());
+        assert!(legacy["d"].get("private_reply").is_none());
+        assert!(legacy["d"].get("group_reply").is_none());
+        assert!(legacy["d"].get("group_mention").is_none());
         assert!(matches!(serde_json::from_value::<BridgeMsg>(legacy.clone()).unwrap(),
             BridgeMsg::SendCapabilities {private_image:false,group_image:false,..}));
         let image = CoreToBridgeMsg::DispatchImage {scope:scope.clone(),request_id:"image-lab".into(),
             wire_seq:9,timeout_ms:1000,chat_type:2,peer_uin:"30003".into(),png:vec![1,2,3]};
         assert_eq!(serde_json::from_value::<CoreToBridgeMsg>(serde_json::to_value(&image).unwrap()).unwrap(),image);
+        let rich = CoreToBridgeMsg::DispatchRich {
+            scope: scope.clone(),
+            request_id: "rich-lab".into(),
+            wire_seq: 10,
+            timeout_ms: 1000,
+            chat_type: 2,
+            peer_uin: "30003".into(),
+            segments: vec![
+                SendSegment::Reply { target: crate::onebot_traits::ReplyReference {
+                    replay_msg_id: "9007199254740993".into(),
+                    replay_msg_seq: "7".into(),
+                    sender_uin: "20002".into(),
+                    reply_msg_client_seq: None,
+                    peer_chat_type: 2,
+                    peer_uid: "30003".into(),
+                    peer_uin: "30003".into(),
+                }},
+                SendSegment::Mention { qq: "20002".into(), uid: "u_member".into(), name: "member".into() },
+                SendSegment::Text { text: " hi".into() },
+            ],
+        };
+        assert_eq!(
+            serde_json::from_value::<CoreToBridgeMsg>(serde_json::to_value(&rich).unwrap()).unwrap(),
+            rich
+        );
         let mut group = legacy;
         group["d"]["group_voice"] = serde_json::json!(true);
         assert!(matches!(

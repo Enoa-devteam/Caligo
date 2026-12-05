@@ -405,7 +405,7 @@ impl HostAdapter for SharedMockHost {
                 inner.listener = None;
                 Ok(HostOpResult::ListenerRemoved)
             }
-            HostOp::SendVoice { .. } | HostOp::SendImage { .. } => panic!("fixture does not send voice"),
+            HostOp::SendVoice { .. } | HostOp::SendImage { .. } | HostOp::SendRich { .. } => panic!("fixture does not send media"),
             HostOp::Probe => Ok(HostOpResult::ProbeDone),
             HostOp::SendText { text, .. } if text == "accepted-without-id" => {
                 Ok(HostOpResult::Sent { native_id: None })
@@ -446,7 +446,7 @@ impl HostAdapter for CorrelationHost {
         Ok(match op {
             HostOp::ListenerAdd => HostOpResult::ListenerDeferred,
             HostOp::ListenerRemove { .. } => HostOpResult::ListenerRemoved,
-            HostOp::SendVoice { .. } | HostOp::SendImage { .. } => panic!("fixture does not send voice"),
+            HostOp::SendVoice { .. } | HostOp::SendImage { .. } | HostOp::SendRich { .. } => panic!("fixture does not send media"),
             HostOp::Probe => HostOpResult::ProbeDone,
             HostOp::SendText { request_id, .. } => {
                 *self.pending.lock().unwrap() = Some(request_id);
@@ -498,7 +498,7 @@ impl HostAdapter for LateReceiptHost {
         Ok(match op {
             HostOp::ListenerAdd => HostOpResult::ListenerDeferred,
             HostOp::ListenerRemove { .. } => HostOpResult::ListenerRemoved,
-            HostOp::SendVoice { .. } | HostOp::SendImage { .. } => panic!("fixture does not send voice"),
+            HostOp::SendVoice { .. } | HostOp::SendImage { .. } | HostOp::SendRich { .. } => panic!("fixture does not send media"),
             HostOp::Probe => HostOpResult::ProbeDone,
             HostOp::SendText { .. } => HostOpResult::SendFired {
                 mid: "MID-late".into(),
@@ -1318,7 +1318,7 @@ impl HostAdapter for ReentrantHost {
         use caligo_bridge::host_adapter::HostError;
         let r = self.resident.get().expect("resident slot set");
         match op {
-            HostOp::SendVoice { .. } | HostOp::SendImage { .. } => panic!("fixture does not send voice"),
+            HostOp::SendVoice { .. } | HostOp::SendImage { .. } | HostOp::SendRich { .. } => panic!("fixture does not send media"),
             HostOp::SendText { .. } => {
                 // 重入点 1:token()(core 锁);重入点 2:deliver_callback(core 锁)。
                 let tok = r.token();
@@ -1453,7 +1453,7 @@ fn send_pending_classified_unknown_on_close() {
             Ok(match op {
                 HostOp::ListenerAdd => HostOpResult::ListenerAdded { token: 1 },
                 HostOp::ListenerRemove { .. } => HostOpResult::ListenerRemoved,
-                HostOp::SendVoice { .. } | HostOp::SendImage { .. } => panic!("fixture does not send voice"),
+                HostOp::SendVoice { .. } | HostOp::SendImage { .. } | HostOp::SendRich { .. } => panic!("fixture does not send media"),
                 HostOp::Probe => HostOpResult::ProbeDone,
                 HostOp::SendText { .. } => HostOpResult::SendFired {
                     mid: "MID-1".into(),

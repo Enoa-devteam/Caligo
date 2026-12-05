@@ -95,6 +95,9 @@ fn advertise(bridge: &mut BridgeClient, scope: QueryScope, private_voice: bool) 
             group_voice: false,
             private_image: false,
             group_image: false,
+            private_reply: false,
+            group_reply: false,
+            group_mention: false,
         })
         .unwrap();
     bridge
@@ -424,6 +427,9 @@ fn group_record_requires_group_capability_and_exact_group_projection() {
         scope: scope.clone(), private_text: false, group_text: false, private_voice: false, group_voice: true,
 
             private_image: false, group_image: false,
+            private_reply: false,
+            group_reply: false,
+            group_mention: false,
         }).unwrap();
     bridge.send(&BridgeMsg::Health { ingress_pending: 0, native_ops_total: 0 }).unwrap();
     assert!(matches!(bridge.recv().unwrap(), CoreToBridgeMsg::HealthAck {}));
@@ -528,6 +534,9 @@ fn png_send_requires_scoped_capability_and_persisted_private_or_group_readback()
                     } else {
                         chat_type == 1
                     },
+                    private_reply: false,
+                    group_reply: false,
+                    group_mention: false,
                 })
                 .unwrap();
             bridge

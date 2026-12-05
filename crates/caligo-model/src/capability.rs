@@ -20,6 +20,7 @@ pub enum QueryCapability {
     GroupList,
     GroupInfo,
     GroupMembers,
+    GroupMemberUid,
     UinToUid,
     UidToUin,
     MessagesById,
@@ -39,6 +40,7 @@ impl QueryCapability {
         Self::GroupList,
         Self::GroupInfo,
         Self::GroupMembers,
+        Self::GroupMemberUid,
         Self::UinToUid,
         Self::UidToUin,
         Self::MessagesById,
@@ -78,6 +80,12 @@ pub enum HostQuery {
     GroupMembers {
         group_id: String,
         force_refresh: bool,
+    },
+    /// One group member's native UID plus display name, resolved from the
+    /// bounded member snapshot. Only the UID/name cross IPC for @ sending.
+    GroupMemberUid {
+        group_id: String,
+        user_id: String,
     },
     UinToUid {
         uin: String,
@@ -171,6 +179,7 @@ impl HostQuery {
             Self::GroupList => QueryCapability::GroupList,
             Self::GroupInfo { .. } => QueryCapability::GroupInfo,
             Self::GroupMembers { .. } => QueryCapability::GroupMembers,
+            Self::GroupMemberUid { .. } => QueryCapability::GroupMemberUid,
             Self::UinToUid { .. } => QueryCapability::UinToUid,
             Self::UidToUin { .. } => QueryCapability::UidToUin,
             Self::MessagesById { .. } => QueryCapability::MessagesById,
@@ -185,6 +194,9 @@ impl HostQuery {
     pub fn validate(&self) -> Result<(), &'static str> {
         match self {
             Self::GroupInfo { group_id } | Self::GroupMembers { group_id, .. } if !positive_decimal(group_id) => Err("invalid group id"),
+            Self::GroupMemberUid { group_id, user_id }
+                if !positive_decimal(group_id) || !positive_decimal(user_id) =>
+                Err("invalid group member identity"),
             Self::UinToUid { uin } if !positive_decimal(uin) => Err("invalid UIN"),
             Self::UidToUin { uid } if !native_uid(uid) => Err("invalid UID"),
             Self::VoiceInfo {
@@ -289,6 +301,15 @@ pub struct GroupInfo {
 pub struct GroupMembers {
     pub group_id: String,
     pub members: Vec<GroupMember>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroupMemberUid {
+    pub group_id: String,
+    pub user_id: String,
+    pub uid: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -476,6 +497,7 @@ pub enum QueryData {
     GroupList(Vec<GroupInfo>),
     GroupInfo(GroupInfo),
     GroupMembers(GroupMembers),
+    GroupMemberUid(GroupMemberUid),
     Uid(String),
     Uin(String),
     Messages(Vec<crate::wrapper_message::WrapperMessage>),
@@ -527,6 +549,18 @@ impl QueryData {
             }
             (HostQuery::UinToUid { .. }, Self::Uid(uid)) => native_uid(uid),
             (HostQuery::GroupMembers { group_id, .. }, Self::GroupMembers(list)) => list.matches(group_id),
+            (
+                HostQuery::GroupMemberUid {
+                    group_id,
+                    user_id,
+                },
+                Self::GroupMemberUid(info),
+            ) => {
+                &info.group_id == group_id
+                    && &info.user_id == user_id
+                    && native_uid(&info.uid)
+                    && info.name.len() <= 4096
+            }
             (HostQuery::UidToUin { .. }, Self::Uin(uin)) => positive_decimal(uin),
             (HostQuery::ImageInfo { .. }, Self::ImageInfo(info)) => {
                 info.matches(query, MAX_IMAGE_BYTES) && (info.pic_type == 1001 || info.sender_uin == scope.account)

@@ -21,9 +21,15 @@ pub enum ChatType {
 
 /// OneBot segments from an admitted wrapper message. The mention display text
 /// is not repeated after the `at` segment when it starts with `@`; any text
-/// after the first whitespace is retained. Reply ids are the native replay id
-/// until a local message-ID mapping is available.
-fn wrapper_segments_value(segments: &[caligo_model::wrapper_message::WrapperSegment]) -> Value {
+/// after the first whitespace is retained. A reply ID is mapped to the local
+/// OneBot message ID when that native message is already persisted in the same
+/// conversation; otherwise the native replay ID is kept truthful.
+fn wrapper_segments_value(
+    store: &MessageStore,
+    segments: &[caligo_model::wrapper_message::WrapperSegment],
+    chat_type: &ChatType,
+    peer_id: &str,
+) -> Value {
     use caligo_model::wrapper_message::WrapperSegment;
     let mut out = Vec::new();
     for segment in segments {
@@ -41,7 +47,17 @@ fn wrapper_segments_value(segments: &[caligo_model::wrapper_message::WrapperSegm
                 }
             }
             WrapperSegment::Reply { replay_msg_id, .. } => {
-                out.push(serde_json::json!({"type":"reply","data":{"id":replay_msg_id}}));
+                let identity = MessageIdentity {
+                    account_id: store.account_id,
+                    chat_type: chat_type.clone(),
+                    peer_id: peer_id.to_owned(),
+                    native_id: replay_msg_id.clone(),
+                };
+                let id = match store.by_identity.get(&identity) {
+                    Some(local) => Value::from(*local),
+                    None => Value::String(replay_msg_id.clone()),
+                };
+                out.push(serde_json::json!({"type":"reply","data":{"id":id}}));
             }
         }
     }
@@ -56,6 +72,36 @@ pub(crate) fn mention_remainder(content: &str) -> &str {
         Some((index, _)) => &rest[index..],
         None => "",
     }
+}
+
+fn reply_reference_valid(reference: &caligo_model::onebot_traits::ReplyReference) -> bool {
+    let positive = |value: &str| {
+        !value.is_empty()
+            && value.len() <= 128
+            && !value.starts_with('0')
+            && value.bytes().all(|b| b.is_ascii_digit())
+    };
+    let decimal = |value: &str| {
+        !value.is_empty() && value.len() <= 20 && value.bytes().all(|b| b.is_ascii_digit())
+    };
+    positive(&reference.replay_msg_id)
+        && positive(&reference.replay_msg_seq)
+        && positive(&reference.sender_uin)
+        && positive(&reference.peer_uin)
+        && reference
+            .reply_msg_client_seq
+            .as_deref()
+            .is_none_or(decimal)
+        && (reference.peer_chat_type != 1 || reference.reply_msg_client_seq.is_some())
+        && match reference.peer_chat_type {
+            1 => reference.peer_uid.len() > 2
+                && reference.peer_uid.starts_with("u_")
+                && reference.peer_uid[2..]
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+            2 => positive(&reference.peer_uid),
+            _ => false,
+        }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -77,6 +123,13 @@ pub struct StoredMessage {
     pub time: i32,
     #[serde(default)]
     pub native_seq: Option<u64>,
+    /// Native client sequence observed on the wrapper record. Private replies
+    /// use it; group replies treat zero/absent as a group quote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_client_seq: Option<String>,
+    /// Native peer UID (`u_...` for private) for the reply target peer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_peer_uid: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<VoiceInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -224,6 +277,8 @@ impl MessageStore {
             message,
             time,
             native_seq,
+            native_client_seq: None,
+            native_peer_uid: None,
             voice: None,
             image: None,
         })
@@ -399,10 +454,13 @@ impl MessageStore {
         }
         let identity = MessageIdentity {
             account_id,
-            chat_type: expected_kind,
+            chat_type: expected_kind.clone(),
             peer_id: peer_id.to_string(),
             native_id: record.msg_id.clone(),
         };
+        let native_seq = record.msg_seq.parse::<u64>().ok();
+        let native_client_seq = record.client_seq.clone().filter(|seq| !seq.is_empty());
+        let native_peer_uid = Some(record.peer_uid.clone());
         let mut sender = serde_json::Map::new();
         sender.insert("user_id".into(), Value::from(sender_id));
         let rich_body = segments.iter().any(|segment| {
@@ -413,7 +471,7 @@ impl MessageStore {
             )
         });
         let body = if rich_body {
-            wrapper_segments_value(&segments)
+            wrapper_segments_value(self, &segments, &expected_kind, &peer_id.to_string())
         } else {
             Value::String(text)
         };
@@ -435,6 +493,9 @@ impl MessageStore {
             revised.sender = Value::Object(sender);
             revised.message = body;
             revised.time = time;
+            revised.native_seq = native_seq;
+            revised.native_client_seq = native_client_seq.clone();
+            revised.native_peer_uid = native_peer_uid.clone();
             if self.by_id.get(&id) != Some(&revised) {
                 self.append_entry(2, &revised)?;
                 self.by_id.insert(id, revised);
@@ -452,7 +513,9 @@ impl MessageStore {
                 sender: Value::Object(sender),
                 message: serde_json::json!([{"type":"record","data":{"file":token}}]),
                 time,
-                native_seq: None,
+                native_seq,
+                native_client_seq,
+                native_peer_uid,
                 image: None,
                 voice: Some(VoiceInfo {
                     peer_uid: record.peer_uid.clone(),
@@ -468,11 +531,24 @@ impl MessageStore {
             return self.insert_message(StoredMessage {
                 message_id:id, identity, real_id:id, sender:Value::Object(sender),
                 message:serde_json::json!([{"type":"image","data":{"file":token}}]),
-                time, native_seq:None, voice:None, image:Some(image.clone()),
+                time, native_seq, native_client_seq, native_peer_uid,
+                voice:None, image:Some(image.clone()),
             }).map(Some);
         }
-        self.insert_confirmed(identity, id, Value::Object(sender), body, time, None)
-            .map(Some)
+        self.insert_message(StoredMessage {
+            message_id: id,
+            identity,
+            real_id: id,
+            sender: Value::Object(sender),
+            message: body,
+            time,
+            native_seq,
+            native_client_seq,
+            native_peer_uid,
+            voice: None,
+            image: None,
+        })
+        .map(Some)
     }
 
     fn append_entry(&self, version: u32, message: &StoredMessage) -> Result<(), String> {
@@ -630,6 +706,30 @@ impl StoreReader for MessageStore {
             }
         }
         set.into_iter().collect()
+    }
+
+    fn reply_reference(&self, message_id: i32) -> Option<caligo_model::onebot_traits::ReplyReference> {
+        let message = self.by_id.get(&message_id)?;
+        let replay_msg_seq = message.native_seq?.to_string();
+        let sender_uin = message.sender.get("user_id")?.as_u64()?.to_string();
+        let peer_uid = message.native_peer_uid.clone()?;
+        let peer_chat_type = match message.identity.chat_type {
+            ChatType::Private => 1,
+            ChatType::Group => 2,
+        };
+        if message.identity.native_id.is_empty() {
+            return None;
+        }
+        let reference = caligo_model::onebot_traits::ReplyReference {
+            replay_msg_id: message.identity.native_id.clone(),
+            replay_msg_seq,
+            sender_uin,
+            reply_msg_client_seq: message.native_client_seq.clone(),
+            peer_chat_type,
+            peer_uid,
+            peer_uin: message.identity.peer_id.clone(),
+        };
+        reply_reference_valid(&reference).then_some(reference)
     }
 
     fn get_msg(&self, message_id: i32) -> Option<StoredMessageView> {
@@ -938,6 +1038,130 @@ mod tests {
         assert_eq!(store.projection_for_event(&event).unwrap().real_id, id);
         let view = store.get_msg(id).unwrap();
         assert_eq!(view.message, store.get(id).unwrap().message);
+    }
+
+    #[test]
+    fn reply_id_maps_to_local_message_id_and_resolves_native_reference() {
+        use caligo_model::wrapper_message::{
+            WrapperBinding, WrapperElement, WrapperMessage, WrapperMessageEnvelope, WrapperReply,
+            WrapperSource, WrapperText,
+        };
+        let mut store = MessageStore::in_memory(10001, None, None, 1);
+        let binding = WrapperBinding {
+            account: "10001".into(),
+            session_generation: 1,
+            host_nonce: 9,
+            wrapper_session: "nt_fixture".into(),
+        };
+        let text = |content: &str| WrapperText {
+            content: content.into(),
+            at_type: 0,
+            at_uid: String::new(),
+            at_nt_uid: String::new(),
+            at_tiny_id: String::new(),
+        };
+        let event = |native_id: &str, seq: &str, client_seq: Option<&str>, elements: Vec<WrapperElement>, text_body: &str| {
+            let envelope = WrapperMessageEnvelope {
+                binding: binding.clone(),
+                wrapper_session: "nt_fixture".into(),
+                source: WrapperSource::Recv,
+                observed_at_unix_ms: 10,
+                record: WrapperMessage {
+                    msg_id: native_id.into(),
+                    msg_seq: seq.into(),
+                    msg_random: "9".into(),
+                    msg_time: "1794567891".into(),
+                    client_seq: client_seq.map(str::to_owned),
+                    guild_id: String::new(),
+                    chat_type: 2,
+                    msg_type: 2,
+                    sub_msg_type: 0,
+                    peer_uid: "30003".into(),
+                    peer_uin: "30003".into(),
+                    sender_uid: "u_member".into(),
+                    sender_uin: "20002".into(),
+                    send_status: None,
+                    elements,
+                },
+            };
+            MsgEvent {
+                event_seq: 0,
+                session_generation: 1,
+                session: caligo_model::SessionKey::new("10001", SessionKind::Group, "30003"),
+                direction: caligo_model::Direction::Incoming,
+                sender: "20002".into(),
+                native_id: caligo_model::NativeMessageId(native_id.into()),
+                text: text_body.into(),
+                platform_time: Some(1_794_567_891),
+                wrapper_message: Some(envelope),
+                onebot_projection: None,
+                observed_at_unix_ms: 10,
+                source: EventSource::Recv,
+            }
+        };
+        let target_id = store
+            .insert_event(&event(
+                "9007199254740993",
+                "7",
+                Some("0"),
+                vec![WrapperElement {
+                    element_type: 1,
+                    text_element: Some(text("target")),
+                    voice: None,
+                    image: None,
+                    reply: None,
+                }],
+                "target",
+            ))
+            .unwrap()
+            .unwrap();
+        assert_eq!(target_id, 1);
+        let reference = store.reply_reference(target_id).unwrap();
+        assert_eq!(reference.replay_msg_id, "9007199254740993");
+        assert_eq!(reference.replay_msg_seq, "7");
+        assert_eq!(reference.sender_uin, "20002");
+        assert_eq!(reference.reply_msg_client_seq.as_deref(), Some("0"));
+        assert_eq!(reference.peer_chat_type, 2);
+        assert_eq!(reference.peer_uid, "30003");
+        assert_eq!(reference.peer_uin, "30003");
+
+        let reply_id = store
+            .insert_event(&event(
+                "9007199254740994",
+                "8",
+                None,
+                vec![
+                    WrapperElement {
+                        element_type: 7,
+                        text_element: None,
+                        voice: None,
+                        image: None,
+                        reply: Some(WrapperReply {
+                            replay_msg_id: "9007199254740993".into(),
+                            replay_msg_seq: "7".into(),
+                            source_msg_text: String::new(),
+                        }),
+                    },
+                    WrapperElement {
+                        element_type: 1,
+                        text_element: Some(text("quoted")),
+                        voice: None,
+                        image: None,
+                        reply: None,
+                    },
+                ],
+                "quoted",
+            ))
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply_id, 2);
+        assert_eq!(
+            store.get(reply_id).unwrap().message,
+            serde_json::json!([
+                {"type":"reply","data":{"id":1}},
+                {"type":"text","data":{"text":"quoted"}}
+            ])
+        );
     }
 
     #[test]

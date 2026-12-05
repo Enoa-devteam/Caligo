@@ -5,7 +5,8 @@ use crate::media_tool::{ContainerFormat, MediaError, MediaTool, StopToken, MAX_R
 use base64::{engine::general_purpose::STANDARD, Engine};
 use caligo_model::capability::{positive_decimal, GroupInfo, HostQuery, QueryData, QueryOutcome, VoiceDownload, VoiceInfo, MAX_VOICE_DOWNLOAD_BYTES};
 use caligo_model::onebot_traits::{
-    extract_text, SendDisposition, SendPayload, SendSink, SendTarget,
+    SendDisposition, SendPayload, SendSegment, SendSink, SendTarget, MAX_RICH_TEXT_BYTES,
+    MAX_SEND_SEGMENTS,
 };
 pub use caligo_model::onebot_traits::{StoreReader, StoredMessageView};
 use serde::{Deserialize, Serialize};
@@ -152,7 +153,14 @@ impl ActionInputSchema {
             ]
         });
         if matches!(self, Self::GroupMessage | Self::PrivateMessage | Self::Message) {
-            message["description"] = Value::from("Literal text, text segments, one Tencent SILK v3 record, or one ordinary PNG image in Base64");
+            message["description"] = Value::from("Literal text, text segments, one mention/reply segment set, one Tencent SILK v3 record, or one ordinary PNG image in Base64");
+            message["anyOf"].as_array_mut().unwrap().push(serde_json::json!({
+                "type":"array", "minItems":1, "maxItems":64, "items":{
+                    "type":"object", "required":["type","data"],
+                    "properties":{"type":{"enum":["at","reply"]},
+                        "data":{"type":"object"}}
+                }
+            }));
             message["anyOf"].as_array_mut().unwrap().push(serde_json::json!({
                 "type":"array", "minItems":1, "maxItems":1, "items":{
                     "type":"object", "required":["type","data"],
@@ -165,7 +173,7 @@ impl ActionInputSchema {
             }));
         }
         if matches!(self, Self::GroupMessage | Self::PrivateMessage | Self::Message) {
-            let mut image = message["anyOf"][2].clone();
+            let mut image = message["anyOf"][3].clone();
             image["items"]["properties"]["type"]["const"] = Value::from("image");
             image["items"]["properties"]["data"]["properties"]["file"]["maxLength"] =
                 Value::from(9 + 4*caligo_model::png::MAX_SEND_BYTES.div_ceil(3));
@@ -405,16 +413,126 @@ fn get_u64(params: &Value, key: &str) -> Result<u64, ActionResponse> {
         .ok_or_else(|| ActionResponse::failed(RET_BAD_PARAMS, &format!("{key} 必填"), Value::Null))
 }
 
-fn get_message_text(params: &Value) -> Result<String, ActionResponse> {
-    match params.get("message").map(extract_text) {
-        Some(Ok(t)) => Ok(t),
-        Some(Err(e)) => Err(ActionResponse::failed(RET_BAD_PARAMS, &e, Value::Null)),
-        None => Err(ActionResponse::failed(
-            RET_BAD_PARAMS,
-            "message 必填",
-            Value::Null,
-        )),
+enum ParsedSend {
+    Plain(String),
+    Rich(Vec<SendSegment>),
+}
+
+/// Parse text/at/reply into either the legacy plain-text path or the ordered
+/// rich path. Media is handled by the caller. Unknown or inapplicable segments
+/// fail explicitly instead of being silently dropped.
+fn parse_send(
+    params: &Value,
+    target: &SendTarget,
+    store: &dyn StoreReader,
+) -> Result<ParsedSend, (i32, String)> {
+    let message = params
+        .get("message")
+        .ok_or((RET_BAD_PARAMS, "message 必填".to_string()))?;
+    if let Value::String(text) = message {
+        return Ok(ParsedSend::Plain(text.clone()));
     }
+    let items = message
+        .as_array()
+        .ok_or((RET_BAD_PARAMS, "message 须为字符串或段数组".to_string()))?;
+    if items.is_empty() {
+        return Err((RET_BAD_PARAMS, "message 为空".to_string()));
+    }
+    if items.len() > MAX_SEND_SEGMENTS {
+        return Err((RET_BAD_PARAMS, "message 段数超过上限".to_string()));
+    }
+    let mut plain = String::new();
+    let mut segments = Vec::new();
+    let mut rich_mode = false;
+    let mut text_bytes = 0usize;
+    for item in items {
+        let ty = item
+            .get("type")
+            .and_then(Value::as_str)
+            .ok_or((RET_BAD_PARAMS, "message 段缺少 type".to_string()))?;
+        let data = item
+            .get("data")
+            .ok_or((RET_BAD_PARAMS, "message 段缺少 data".to_string()))?;
+        match ty {
+            "text" => {
+                let text = data
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .ok_or((RET_BAD_PARAMS, "text.data.text 必须是字符串".to_string()))?;
+                text_bytes += text.len();
+                if text_bytes > MAX_RICH_TEXT_BYTES {
+                    return Err((RET_BAD_PARAMS, "message 文本超过上限".to_string()));
+                }
+                plain.push_str(text);
+                if !text.is_empty() {
+                    segments.push(SendSegment::Text { text: text.to_string() });
+                }
+            }
+            "at" => {
+                if matches!(target, SendTarget::Private { .. }) {
+                    return Err((RET_UNSUPPORTED, "@ 段仅支持群聊".to_string()));
+                }
+                let qq = match data.get("qq") {
+                    Some(Value::String(value)) => value.clone(),
+                    Some(Value::Number(value)) => value.to_string(),
+                    _ => return Err((RET_BAD_PARAMS, "at.data.qq 必须是字符串或整数".to_string())),
+                };
+                if qq != "all" && !positive_decimal(&qq) {
+                    return Err((RET_BAD_PARAMS, "at.data.qq 必须是 all 或正整数".to_string()));
+                }
+                rich_mode = true;
+                segments.push(SendSegment::Mention { qq, uid: String::new(), name: String::new() });
+            }
+            "reply" => {
+                let id = match data.get("id") {
+                    Some(Value::Number(value)) => value.as_i64(),
+                    Some(Value::String(value)) => value.parse::<i64>().ok(),
+                    _ => None,
+                }
+                .and_then(|value| i32::try_from(value).ok())
+                .ok_or((RET_BAD_PARAMS, "reply.data.id 必须是 int32 消息 ID".to_string()))?;
+                let reference = store.reply_reference(id).ok_or((
+                    RET_BAD_PARAMS,
+                    "回复目标不存在或缺少原生身份，禁止编造引用".to_string(),
+                ))?;
+                let same_chat = match target {
+                    SendTarget::Group { group_id } => {
+                        reference.peer_chat_type == 2 && reference.peer_uin == group_id.to_string()
+                    }
+                    SendTarget::Private { user_id } => {
+                        reference.peer_chat_type == 1 && reference.peer_uin == user_id.to_string()
+                    }
+                };
+                if !same_chat {
+                    return Err((RET_BAD_PARAMS, "回复目标不属于当前会话".to_string()));
+                }
+                rich_mode = true;
+                segments.push(SendSegment::Reply { target: reference });
+            }
+            "image" | "record" => {
+                return Err((
+                    RET_BAD_PARAMS,
+                    "媒体段必须单独发送，不能与文本或其它段混用".to_string(),
+                ))
+            }
+            other => {
+                return Err((
+                    RET_UNSUPPORTED,
+                    format!("未支持消息段 {other}(显式拒绝不静默)"),
+                ))
+            }
+        }
+    }
+    if !rich_mode {
+        if plain.is_empty() {
+            return Err((RET_BAD_PARAMS, "message 为空".to_string()));
+        }
+        return Ok(ParsedSend::Plain(plain));
+    }
+    if segments.is_empty() {
+        return Err((RET_BAD_PARAMS, "message 为空".to_string()));
+    }
+    Ok(ParsedSend::Rich(segments))
 }
 
 fn dispatch_send(
@@ -444,10 +562,67 @@ fn dispatch_send(
     }
 }
 
+fn resolve_mentions(
+    segments: &mut [SendSegment],
+    target: &SendTarget,
+    queries: &dyn QueryBackend,
+) -> Result<(), (i32, String)> {
+    let SendTarget::Group { group_id } = target else {
+        return Ok(());
+    };
+    for segment in segments {
+        let SendSegment::Mention { qq, uid, name } = segment else {
+            continue;
+        };
+        if qq == "all" {
+            *uid = "all".into();
+            *name = "全体成员".into();
+            continue;
+        }
+        let outcome = queries.query_host(
+            HostQuery::GroupMemberUid {
+                group_id: group_id.to_string(),
+                user_id: qq.clone(),
+            },
+            QUERY_TIMEOUT,
+        );
+        match outcome {
+            QueryOutcome::Success(QueryData::GroupMemberUid(info))
+                if info.group_id == group_id.to_string()
+                    && info.user_id == *qq
+                    && info.uid.len() > 2
+                    && info.uid.starts_with("u_") =>
+            {
+                *uid = info.uid;
+                *name = if info.name.is_empty() { qq.clone() } else { info.name };
+            }
+            QueryOutcome::Unsupported => {
+                return Err((RET_UNSUPPORTED, "宿主未支持群成员 UID 查询，@ 不可用".into()))
+            }
+            QueryOutcome::NotReady | QueryOutcome::Timeout | QueryOutcome::Disconnected => {
+                return Err((RET_NOT_READY, "群成员 UID 查询未完成".into()))
+            }
+            QueryOutcome::PermissionDenied => {
+                return Err((RET_PERMISSION_DENIED, "宿主拒绝群成员 UID 查询".into()))
+            }
+            QueryOutcome::Rejected { code, reason } => {
+                return Err((
+                    RET_BAD_REQUEST,
+                    format!("群成员 UID 查询被拒绝 (code={code}): {reason}"),
+                ))
+            }
+            _ => return Err((RET_BAD_REQUEST, "群成员 UID 响应不符合合同".into())),
+        }
+    }
+    Ok(())
+}
+
 fn send_payload(
     target_kind: SendTargetKind,
     params: &Value,
     sink: &mut dyn SendSink,
+    store: &dyn StoreReader,
+    queries: &dyn QueryBackend,
     echo: Value,
     allow_async: bool,
 ) -> ActionResponse {
@@ -537,14 +712,18 @@ fn send_payload(
             return dispatch_send(echo, outcome, allow_async);
         }
     }
-    let text = match get_message_text(params) {
-        Ok(text) => text,
-        Err(mut response) => {
-            response.echo = echo;
-            return response;
+    match parse_send(params, &target, store) {
+        Ok(ParsedSend::Plain(text)) => {
+            dispatch_send(echo, sink.send(&SendPayload { target, text }), allow_async)
         }
-    };
-    dispatch_send(echo, sink.send(&SendPayload { target, text }), allow_async)
+        Ok(ParsedSend::Rich(mut segments)) => {
+            if let Err((retcode, wording)) = resolve_mentions(&mut segments, &target, queries) {
+                return ActionResponse::failed(retcode, &wording, echo);
+            }
+            dispatch_send(echo, sink.send_rich(target, segments), allow_async)
+        }
+        Err((retcode, wording)) => ActionResponse::failed(retcode, &wording, echo),
+    }
 }
 
 /// Whether an action name belongs to the implemented public API surface.
@@ -803,7 +982,7 @@ pub fn handle_action_with_queries(
         ActionHandlerKind::Send {
             target,
             allow_async,
-        } => send_payload(target, params, sink, echo, allow_async),
+        } => send_payload(target, params, sink, store, queries, echo, allow_async),
         ActionHandlerKind::GetMessage => {
             let Some(mid) = params
                 .get("message_id")
@@ -1078,6 +1257,9 @@ mod tests {
                     age:0,level:"0".into(),qq_level:0,join_time:"0".into(),last_sent_time:"0".into(),
                     role:caligo_model::capability::MemberRole::Member,title:"".into(),is_robot:false,shut_up_timestamp:0,
                 }]}),
+                HostQuery::GroupMemberUid { group_id, user_id } => QueryData::GroupMemberUid(caligo_model::capability::GroupMemberUid {
+                    group_id, user_id, uid: "u_member".into(), name: "member".into(),
+                }),
                 HostQuery::GroupInfo { group_id } => QueryData::GroupInfo(GroupInfo {
                     group_id,
                     group_name: "Lab group".into(),
@@ -1197,6 +1379,153 @@ mod tests {
                 }
             }
         }
+    }
+
+    struct RichStore;
+    impl StoreReader for RichStore {
+        fn get_msg(&self, _: i32) -> Option<StoredMessageView> {
+            None
+        }
+        fn login_info(&self) -> Option<(u64, String)> {
+            Some((10001, "caligo".into()))
+        }
+        fn online_status(&self) -> Option<bool> {
+            Some(true)
+        }
+        fn reply_reference(&self, message_id: i32) -> Option<caligo_model::onebot_traits::ReplyReference> {
+            (message_id == 42).then(|| caligo_model::onebot_traits::ReplyReference {
+                replay_msg_id: "9007199254740993".into(),
+                replay_msg_seq: "7".into(),
+                sender_uin: "20002".into(),
+                reply_msg_client_seq: None,
+                peer_chat_type: 2,
+                peer_uid: "30003".into(),
+                peer_uin: "30003".into(),
+            })
+        }
+    }
+
+    #[derive(Default)]
+    struct RichSink {
+        rich: Vec<Vec<SendSegment>>,
+    }
+    impl SendSink for RichSink {
+        fn send(&mut self, _: &SendPayload) -> Result<SendDisposition, String> {
+            panic!("plain text must not be used for rich segments")
+        }
+        fn send_rich(
+            &mut self,
+            _: SendTarget,
+            segments: Vec<SendSegment>,
+        ) -> Result<SendDisposition, String> {
+            self.rich.push(segments);
+            Ok(SendDisposition::Confirmed { message_id: 7 })
+        }
+    }
+
+    #[test]
+    fn group_reply_and_mention_are_ordered_resolved_and_explicitly_rejected() {
+        let mut sink = RichSink::default();
+        let response = handle_action_with_queries(
+            "send_group_msg",
+            &serde_json::json!({"group_id":30003,"message":[
+                {"type":"reply","data":{"id":42}},
+                {"type":"at","data":{"qq":"20002"}},
+                {"type":"text","data":{"text":" hi"}}
+            ]}),
+            Value::Null,
+            &mut sink,
+            &RichStore,
+            &FakeQueries,
+        );
+        assert_eq!(response.retcode, 0, "{response:?}");
+        assert_eq!(sink.rich.len(), 1);
+        assert_eq!(sink.rich[0].len(), 3);
+        assert_eq!(
+            sink.rich[0][0],
+            SendSegment::Reply {
+                target: caligo_model::onebot_traits::ReplyReference {
+                    replay_msg_id: "9007199254740993".into(),
+                    replay_msg_seq: "7".into(),
+                    sender_uin: "20002".into(),
+                    reply_msg_client_seq: None,
+                    peer_chat_type: 2,
+                    peer_uid: "30003".into(),
+                    peer_uin: "30003".into(),
+                }
+            }
+        );
+        assert_eq!(
+            sink.rich[0][1],
+            SendSegment::Mention { qq: "20002".into(), uid: "u_member".into(), name: "member".into() }
+        );
+        assert_eq!(sink.rich[0][2], SendSegment::Text { text: " hi".into() });
+
+        let mut sink = RichSink::default();
+        let response = handle_action_with_queries(
+            "send_private_msg",
+            &serde_json::json!({"user_id":20002,"message":[{"type":"at","data":{"qq":"20002"}}]}),
+            Value::Null,
+            &mut sink,
+            &RichStore,
+            &FakeQueries,
+        );
+        assert_eq!(response.retcode, RET_UNSUPPORTED);
+        assert!(sink.rich.is_empty());
+
+        let response = handle_action_with_queries(
+            "send_group_msg",
+            &serde_json::json!({"group_id":30003,"message":[{"type":"reply","data":{"id":99}}]}),
+            Value::Null,
+            &mut sink,
+            &RichStore,
+            &FakeQueries,
+        );
+        assert_eq!(response.retcode, RET_BAD_PARAMS);
+        assert!(sink.rich.is_empty());
+
+        let response = handle_action_with_queries(
+            "send_group_msg",
+            &serde_json::json!({"group_id":30003,"message":[{"type":"face","data":{"id":1}}]}),
+            Value::Null,
+            &mut sink,
+            &RichStore,
+            &FakeQueries,
+        );
+        assert_eq!(response.retcode, RET_UNSUPPORTED);
+        assert!(sink.rich.is_empty());
+    }
+
+    #[test]
+    fn reply_to_another_conversation_is_rejected_before_dispatch() {
+        struct OtherStore;
+        impl StoreReader for OtherStore {
+            fn get_msg(&self, _: i32) -> Option<StoredMessageView> { None }
+            fn login_info(&self) -> Option<(u64, String)> { None }
+            fn online_status(&self) -> Option<bool> { None }
+            fn reply_reference(&self, _: i32) -> Option<caligo_model::onebot_traits::ReplyReference> {
+                Some(caligo_model::onebot_traits::ReplyReference {
+                    replay_msg_id: "9007199254740993".into(),
+                    replay_msg_seq: "7".into(),
+                    sender_uin: "20002".into(),
+                    reply_msg_client_seq: None,
+                    peer_chat_type: 2,
+                    peer_uid: "40004".into(),
+                    peer_uin: "40004".into(),
+                })
+            }
+        }
+        let mut sink = RichSink::default();
+        let response = handle_action_with_queries(
+            "send_group_msg",
+            &serde_json::json!({"group_id":30003,"message":[{"type":"reply","data":{"id":42}}]}),
+            Value::Null,
+            &mut sink,
+            &OtherStore,
+            &FakeQueries,
+        );
+        assert_eq!(response.retcode, RET_BAD_PARAMS);
+        assert!(sink.rich.is_empty());
     }
 
     #[test]

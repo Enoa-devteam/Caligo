@@ -81,12 +81,21 @@ pub enum OwnedRequest {
         chat_type: u32,
         png: Vec<u8>,
     },
+    SendRich {
+        request_id: String,
+        wire_seq: u32,
+        deadline: std::time::Instant,
+        scope: QueryScope,
+        peer_uin: String,
+        chat_type: u32,
+        segments: Vec<caligo_model::onebot_traits::SendSegment>,
+    },
 }
 
 impl OwnedRequest {
     fn send_id(&self) -> Option<&String> {
         match self {
-            Self::SendText { request_id, .. } | Self::SendVoice { request_id, .. } | Self::SendImage { request_id, .. } => {
+            Self::SendText { request_id, .. } | Self::SendVoice { request_id, .. } | Self::SendImage { request_id, .. } | Self::SendRich { request_id, .. } => {
                 Some(request_id)
             }
             Self::Probe { .. } => None,
@@ -444,6 +453,14 @@ impl<A: HostAdapter> Resident<A> {
         self.adapter.lock().unwrap().supports_image(chat_type)
     }
 
+    pub fn supports_reply(&self, chat_type: u32) -> bool {
+        self.adapter.lock().unwrap().supports_reply(chat_type)
+    }
+
+    pub fn supports_mention(&self, chat_type: u32) -> bool {
+        self.adapter.lock().unwrap().supports_mention(chat_type)
+    }
+
     pub fn set_bridge_scope(&self, scope: Option<QueryScope>) {
         let _adapter = self.adapter.lock().unwrap();
         // Revocation must survive a rebind before the owner gets to drain.
@@ -530,6 +547,13 @@ impl<A: HostAdapter> Resident<A> {
     pub fn submit(&self, req: OwnedRequest) -> SubmitVerdict {
         if let OwnedRequest::SendImage { png, .. } = &req {
             if caligo_model::png::dimensions(png).is_none() { return SubmitVerdict::Invalid; }
+        }
+        if let OwnedRequest::SendRich { segments, .. } = &req {
+            if segments.is_empty()
+                || segments.len() > caligo_model::onebot_traits::MAX_SEND_SEGMENTS
+            {
+                return SubmitVerdict::Invalid;
+            }
         }
         let mut c = self.core.lock().unwrap();
         c.counters.submitted_total += 1;
@@ -656,6 +680,16 @@ impl<A: HostAdapter> Resident<A> {
                             png: png.clone(),
                         }
                     }
+                    OwnedRequest::SendRich { request_id, wire_seq, deadline, peer_uin, chat_type, segments, .. } => {
+                        HostOp::SendRich {
+                            request_id: request_id.clone(),
+                            wire_seq: *wire_seq,
+                            timeout_ms: deadline.saturating_duration_since(std::time::Instant::now()).as_millis() as u64,
+                            peer_uin: peer_uin.clone(),
+                            chat_type: *chat_type,
+                            segments: segments.clone(),
+                        }
+                    }
                 };
                 (req, op)
             }; // core 锁释放:native 调用期间回调可重入。
@@ -680,7 +714,8 @@ impl<A: HostAdapter> Resident<A> {
                     break;
                 }
                 if let OwnedRequest::SendVoice { deadline, scope, chat_type, .. }
-                    | OwnedRequest::SendImage { deadline, scope, chat_type, .. } = &req {
+                    | OwnedRequest::SendImage { deadline, scope, chat_type, .. }
+                    | OwnedRequest::SendRich { deadline, scope, chat_type, .. } = &req {
                     let core = self.core.lock().unwrap();
                     let current = core.state == ResidentState::Ready && core.bridge_scope.as_ref() == Some(scope);
                     drop(core);
@@ -688,6 +723,34 @@ impl<A: HostAdapter> Resident<A> {
                         matches!(chat_type, 1 | 2) && adapter.supports_image(*chat_type) && caligo_model::png::dimensions(png).is_some()
                             && caligo_model::capability::positive_decimal(peer_uin)
                             && (*chat_type == 2 || peer_uin != &scope.account)
+                    } else if let OwnedRequest::SendRich { segments, peer_uin, .. } = &req {
+                        let has_reply = segments.iter().any(|segment| matches!(segment, caligo_model::onebot_traits::SendSegment::Reply { .. }));
+                        let has_mention = segments.iter().any(|segment| matches!(segment, caligo_model::onebot_traits::SendSegment::Mention { .. }));
+                        let total_text: usize = segments.iter().map(|segment| match segment {
+                            caligo_model::onebot_traits::SendSegment::Text { text } => text.len(),
+                            _ => 0,
+                        }).sum();
+                        !segments.is_empty()
+                            && segments.len() <= caligo_model::onebot_traits::MAX_SEND_SEGMENTS
+                            && total_text <= caligo_model::onebot_traits::MAX_RICH_TEXT_BYTES
+                            && matches!(chat_type, 1 | 2)
+                            && caligo_model::capability::positive_decimal(peer_uin)
+                            && (*chat_type == 2 || peer_uin != &scope.account)
+                            && (!has_reply || adapter.supports_reply(*chat_type))
+                            && (!has_mention || adapter.supports_mention(*chat_type))
+                            && segments.iter().all(|segment| match segment {
+                                caligo_model::onebot_traits::SendSegment::Text { .. } => true,
+                                caligo_model::onebot_traits::SendSegment::Mention { qq, uid, name } =>
+                                    *chat_type == 2
+                                        && !name.is_empty()
+                                        && (qq == "all" && uid == "all"
+                                            || caligo_model::capability::positive_decimal(qq)
+                                                && uid.len() > 2
+                                                && uid.starts_with("u_")),
+                                caligo_model::onebot_traits::SendSegment::Reply { target } =>
+                                    target.peer_chat_type == *chat_type && target.peer_uin == *peer_uin
+                                        && (*chat_type != 1 || target.reply_msg_client_seq.is_some()),
+                            })
                     } else { match chat_type {
                         1 => adapter.supports_private_voice(),
                         2 => adapter.supports_group_voice(),

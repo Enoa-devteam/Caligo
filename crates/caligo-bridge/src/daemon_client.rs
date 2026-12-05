@@ -917,6 +917,9 @@ fn capability_messages<A: crate::host_adapter::HostAdapter>(
             group_voice: resident.supports_group_voice(),
             private_image: resident.supports_image(1),
             group_image: resident.supports_image(2),
+            private_reply: resident.supports_reply(1),
+            group_reply: resident.supports_reply(2),
+            group_mention: resident.supports_mention(2),
         },
     ]
 }
@@ -1212,6 +1215,38 @@ fn session_loop<A: crate::host_adapter::HostAdapter>(
                 }) == crate::resident::SubmitVerdict::Accepted { wake(); }
                 else if send_json(conn,&BridgeMsg::SendResult {request_id, notice_id: 0,
                     outcome:OutcomePayload::Failure {reason:"image dispatch rejected before submission".into()},
+                }).is_err() {return SessionEnd::Broken;}
+            }
+            Ok(CoreToBridgeMsg::DispatchRich { scope,request_id,wire_seq,timeout_ms,chat_type,peer_uin,segments }) => {
+                c.dispatches += 1;
+                let has_reply = segments.iter().any(|segment| matches!(segment, caligo_model::onebot_traits::SendSegment::Reply { .. }));
+                let has_mention = segments.iter().any(|segment| matches!(segment, caligo_model::onebot_traits::SendSegment::Mention { .. }));
+                let valid = scope == query_scope && wire_seq > 0 && (1..=30_000).contains(&timeout_ms)
+                    && matches!(chat_type, 1 | 2) && caligo_model::capability::positive_decimal(&peer_uin)
+                    && (chat_type == 2 || peer_uin != cfg.account)
+                    && !segments.is_empty()
+                    && segments.len() <= caligo_model::onebot_traits::MAX_SEND_SEGMENTS
+                    && (!has_reply || resident.supports_reply(chat_type))
+                    && (!has_mention || resident.supports_mention(chat_type))
+                    && segments.iter().all(|segment| match segment {
+                        caligo_model::onebot_traits::SendSegment::Text { .. } => true,
+                        caligo_model::onebot_traits::SendSegment::Mention { qq, uid, name } =>
+                            chat_type == 2
+                                && !name.is_empty()
+                                && (qq == "all" && uid == "all"
+                                    || caligo_model::capability::positive_decimal(qq)
+                                        && uid.len() > 2
+                                        && uid.starts_with("u_")),
+                        caligo_model::onebot_traits::SendSegment::Reply { target } =>
+                            target.peer_chat_type == chat_type && target.peer_uin == peer_uin
+                                && (chat_type != 1 || target.reply_msg_client_seq.is_some()),
+                    });
+                if valid && resident.submit(crate::resident::OwnedRequest::SendRich {
+                    request_id:request_id.clone(),wire_seq,scope,peer_uin,chat_type,segments,
+                    deadline:Instant::now()+Duration::from_millis(timeout_ms),
+                }) == crate::resident::SubmitVerdict::Accepted { wake(); }
+                else if send_json(conn,&BridgeMsg::SendResult {request_id, notice_id: 0,
+                    outcome:OutcomePayload::Failure {reason:"rich dispatch rejected before submission".into()},
                 }).is_err() {return SessionEnd::Broken;}
             }
             Ok(message @ (CoreToBridgeMsg::DispatchPrivateVoice { .. } | CoreToBridgeMsg::DispatchGroupVoice { .. })) => {
@@ -1551,7 +1586,7 @@ mod tests {
             );
             let [
                 BridgeMsg::QueryCapabilities { revision, scope: query_scope, capabilities },
-                BridgeMsg::SendCapabilities { scope: send_scope, private_text, group_text, private_voice: false, group_voice: false, private_image: false, group_image: false },
+                BridgeMsg::SendCapabilities { scope: send_scope, private_text, group_text, private_voice: false, group_voice: false, private_image: false, group_image: false, .. },
             ] = capability_messages(&resident, &expected_scope) else {
                 panic!("query and send capability announcements missing");
             };

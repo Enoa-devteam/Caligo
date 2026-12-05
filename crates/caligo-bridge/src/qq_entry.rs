@@ -1308,6 +1308,47 @@ impl crate::host_adapter::HostAdapter for QqOwnerAdapter {
                     Err(_) => Err(HostError::EnvInvalid),
                 }
             }
+            HostOp::SendRich {
+                request_id,
+                wire_seq,
+                timeout_ms,
+                peer_uin,
+                chat_type,
+                segments,
+            } => {
+                if !self.voice_profile {
+                    return Err(HostError::NoProvenRoute);
+                }
+                let script = crate::qq_v8::build_rich_send_js(
+                    chat_type,
+                    &self.account,
+                    &peer_uin,
+                    &request_id,
+                    wire_seq,
+                    timeout_ms,
+                    &segments,
+                )
+                .ok_or(HostError::Native { code: 3 })?;
+                match crate::qq_v8::run_fixed_query_script(&script) {
+                    Ok(out) => {
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&out) {
+                            if v.get("fired").and_then(|x| x.as_bool()) == Some(true)
+                                && v.get("mid").and_then(|x| x.as_str()) == Some(&request_id)
+                            {
+                                return Ok(HostOpResult::SendFired { mid: request_id });
+                            }
+                            if v.get("err").and_then(|x| x.as_str()).is_some() {
+                                return Err(HostError::Native { code: 3 });
+                            }
+                        }
+                        Err(HostError::EnvInvalid)
+                    }
+                    Err(crate::qq_v8::V8Error::NoCurrentContext) => {
+                        Err(HostError::NoCurrentContext)
+                    }
+                    Err(_) => Err(HostError::EnvInvalid),
+                }
+            }
         }
     }
 
@@ -1328,6 +1369,10 @@ impl crate::host_adapter::HostAdapter for QqOwnerAdapter {
     }
 
     fn supports_image(&self, chat_type: u32) -> bool { self.voice_profile && matches!(chat_type,1|2) }
+
+    fn supports_reply(&self, chat_type: u32) -> bool { self.voice_profile && matches!(chat_type,1|2) }
+
+    fn supports_mention(&self, chat_type: u32) -> bool { self.voice_profile && chat_type == 2 }
 
     fn supports_group_voice(&self) -> bool {
         self.voice_profile

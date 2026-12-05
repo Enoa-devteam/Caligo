@@ -25,13 +25,14 @@ pub const SUPPORTED_CAPABILITIES: &[QueryCapability] = &[
     QueryCapability::ImageInfo,
     QueryCapability::ImageDownload,
     QueryCapability::GroupMembers,
+    QueryCapability::GroupMemberUid,
     QueryCapability::LoginInfo,
     QueryCapability::SelfProfile,
 ];
 
 pub fn supported_capabilities() -> &'static [QueryCapability] {
     // Newly admitted operations form a suffix bound to the exact pilot profile.
-    &SUPPORTED_CAPABILITIES[..SUPPORTED_CAPABILITIES.len() - 8]
+    &SUPPORTED_CAPABILITIES[..SUPPORTED_CAPABILITIES.len() - 9]
 }
 
 pub fn is_supported(query: &HostQuery) -> bool {
@@ -91,6 +92,7 @@ fn kind(query: &HostQuery) -> &'static str {
         HostQuery::GroupList => "group_list",
         HostQuery::GroupInfo { .. } => "group_info",
         HostQuery::GroupMembers { .. } => "group_members",
+        HostQuery::GroupMemberUid { .. } => "group_member_uid",
         HostQuery::UinToUid { .. } => "uin_to_uid",
         HostQuery::UidToUin { .. } => "uid_to_uin",
         HostQuery::MessagesById { .. } => "messages_by_id",
@@ -117,6 +119,11 @@ fn query_args(query: &HostQuery) -> String {
         ),
         HostQuery::GroupInfo { group_id } => format!("{{groupCode:{}}}", json_string(group_id)),
         HostQuery::GroupMembers { group_id, force_refresh } => format!("{{groupCode:{},forceRefresh:{force_refresh}}}",json_string(group_id)),
+        HostQuery::GroupMemberUid { group_id, user_id } => format!(
+            "{{groupCode:{},uin:{}}}",
+            json_string(group_id),
+            json_string(user_id)
+        ),
         HostQuery::VoiceInfo {
             peer_uid,
             message_id,
@@ -643,6 +650,30 @@ pub fn build_profile_query_start_js(
       settle(group.getGroupList.call(group, true), p, function(result) { observe(p, 'group_list_result', result, ['result']); if (result && result.result !== undefined && result.result !== 0) fail(p, 'group list result'); });
       return reply('pending');
     }
+    if (queryKind === 'group_member_uid') {
+      var uidService = R.session.getGroupService && R.session.getGroupService();
+      if (!uidService || typeof uidService.getAllMemberList !== 'function') return terminal(p, 'unsupported');
+      settle(uidService.getAllMemberList.call(uidService, args.groupCode, true), p, function(value) {
+        observe(p, 'member_result', value, ['errCode','result']);
+        if (!value || !Number.isInteger(value.errCode)) throw new Error('member response shape');
+        if (value.errCode !== 0) { p.status='rejected';p.code=value.errCode;p.reason='native member query rejected';return; }
+        var result=value.result;
+        if (!result || result.finish !== true || !(result.infos instanceof Map) || !Array.isArray(result.ids) ||
+            result.infos.size > 2048 || result.ids.length !== result.infos.size) throw new Error('incomplete member snapshot');
+        var found=null;
+        result.ids.forEach(function(id) {
+          if (!id || typeof id.uid !== 'string' || !/^u_[A-Za-z0-9_-]{1,128}$/.test(id.uid)) throw new Error('invalid member key');
+          var m=result.infos.get(id.uid);
+          if (!m || m.uid !== id.uid || typeof m.uin !== 'string' || !/^[1-9][0-9]{0,19}$/.test(m.uin)) throw new Error('invalid member identity');
+          if (m.uin === args.uin) found = m;
+        });
+        if (!found) { p.status='rejected';p.code=404;p.reason='group member not found';return; }
+        var name = typeof found.nick === 'string' && Buffer.byteLength(found.nick,'utf8') <= 4096 ? found.nick : '';
+        if (!name && typeof found.cardName === 'string' && Buffer.byteLength(found.cardName,'utf8') <= 4096) name = found.cardName;
+        finish(p,{kind:'group_member_uid',data:{group_id:args.groupCode,user_id:args.uin,uid:found.uid,name:name}});
+      });
+      return reply('pending');
+    }
     if (queryKind === 'group_members') {
       var memberService = R.session.getGroupService && R.session.getGroupService();
       if (!memberService || typeof memberService.getAllMemberList !== 'function') return terminal(p, 'unsupported');
@@ -928,5 +959,40 @@ mod tests {
             .to_owned()]));
         std::fs::remove_file(&wrapper).unwrap();
         std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn group_member_uid_query_is_pilot_only_and_contract_checked() {
+        let scope = QueryScope {
+            account: "10001".into(),
+            host_nonce: 1,
+            session_generation: 2,
+            connection_epoch: 3,
+        };
+        let query = HostQuery::GroupMemberUid {
+            group_id: "30003".into(),
+            user_id: "20002".into(),
+        };
+        assert!(!is_supported(&query));
+        assert!(SUPPORTED_CAPABILITIES.contains(&QueryCapability::GroupMemberUid));
+        let good = decode_query_poll(
+            &query,
+            &scope,
+            r#"{"status":"success","data":{"kind":"group_member_uid","data":{"group_id":"30003","user_id":"20002","uid":"u_member","name":"member"}}}"#,
+        )
+        .unwrap();
+        assert!(matches!(good, Some(QueryOutcome::Success(QueryData::GroupMemberUid(_)))));
+        let wrong_group = decode_query_poll(
+            &query,
+            &scope,
+            r#"{"status":"success","data":{"kind":"group_member_uid","data":{"group_id":"40004","user_id":"20002","uid":"u_member","name":"member"}}}"#,
+        );
+        assert!(wrong_group.is_err());
+        let bad_uid = decode_query_poll(
+            &query,
+            &scope,
+            r#"{"status":"success","data":{"kind":"group_member_uid","data":{"group_id":"30003","user_id":"20002","uid":"not-a-uid","name":"member"}}}"#,
+        );
+        assert!(bad_uid.is_err());
     }
 }
