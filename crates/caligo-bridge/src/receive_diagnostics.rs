@@ -235,6 +235,16 @@ pub(crate) fn sanitize_media_capabilities(input: &str) -> Option<String> {
             out.insert(field.to_string(), Value::Bool(value));
         }
     }
+    for field in ["rich_methods", "msg_methods"] {
+        if let Some(values) = caps.get(field).and_then(Value::as_array) {
+            let labels: Vec<Value> = values.iter().take(64).filter_map(|value| {
+                let name = value.as_str()?;
+                (name.len() <= 64 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+                    .then(|| json!(name))
+            }).collect();
+            if !labels.is_empty() { out.insert(field.to_string(), Value::Array(labels)); }
+        }
+    }
     (!out.is_empty()).then(|| json!({"media_capabilities":out}).to_string())
 }
 

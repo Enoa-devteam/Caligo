@@ -899,3 +899,19 @@ rich_get_path=false
 实际收发仍未实现，现有路径保持显式 `1404`，不假成功。下一步只读枚举
 `RichMediaService` 的公开方法名（有界前缀）或另找受证 native 路线，再决定是否
 实现；本会话不扩大猜测面。
+
+### 2026-12-05 N6c RichMedia 方法名取证（找到上传入口候选）
+
+主根 PID `6548`（`2026-12-05T07:29:28.4753335Z`），`n6-media-methods-release`
+只读 attach，零发送。`media_capabilities` 方法名（有界）显示:
+
+- `RichMediaService` 有 `uploadRMFileWithoutMsg`（native 断言 `argc==1`）、
+  `downloadFile*`、`getGroupFile*`、`getRichMediaFileDir`、`getVideoPlayUrl*`、
+  `getPttTmpPath` 等；
+- `MsgService` 有 `sendMsg`、`getMsgs*`、`getOnlineFileMsgs` 等，但没有
+  `sendFile`/`uploadFile`；此前按猜测名字探测均为 false。
+
+结论：文件/视频的可疑上传入口是 `RichMediaService.uploadRMFileWithoutMsg`，
+但只有 1 个参数、参数 schema 未取证；不调用、不猜字段。视频/文件/转发/卡片/
+表情实际收发继续保持显式 `1404`。下一步用固定参考或受控参数形状取证该方法的
+输入合同，再决定是否实现。

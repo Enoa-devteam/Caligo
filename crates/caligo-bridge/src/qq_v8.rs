@@ -395,7 +395,27 @@ pub const D8_START_JS: &str = r"
     var rich = null;
     try { if (typeof live.getRichMediaService === 'function') rich = live.getRichMediaService(); } catch (_) {}
     var mediaCap = function (owner, name) { return !!(owner && typeof owner[name] === 'function'); };
+    var mediaMethods = function (owner) {
+      try {
+        var names = [];
+        if (owner) {
+          names = names.concat(Object.keys(owner));
+          var proto = Object.getPrototypeOf(owner);
+          if (proto) names = names.concat(Object.getOwnPropertyNames(proto));
+        }
+        var seen = {}, out = [];
+        names.forEach(function (name) {
+          if (typeof name !== 'string' || name.length > 64 || !/^[A-Za-z0-9_]+$/.test(name) ||
+              !/^(upload|send|file|media|video|download|get)/i.test(name) || seen[name]) return;
+          if (owner[name] !== undefined && typeof owner[name] !== 'function') return;
+          seen[name] = true; if (out.length < 64) out.push(name);
+        });
+        return out;
+      } catch (_) { return []; }
+    };
     var mediaCapabilities = {
+      rich_methods: mediaMethods(rich),
+      msg_methods: mediaMethods(ms),
       session_rich_service: typeof live.getRichMediaService === 'function',
       msg_send_file: mediaCap(ms, 'sendFile'),
       msg_upload_file: mediaCap(ms, 'uploadFile'),

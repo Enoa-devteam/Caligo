@@ -1,5 +1,7 @@
 # Session handoff
 
+2026-12-05 N6c：只读枚举 RichMediaService 方法发现 `uploadRMFileWithoutMsg`（argc==1）及 downloadFile*/getGroupFile*/getVideoPlayUrl*；MsgService 无 sendFile/uploadFile。未调用/未猜参数，上传合同待取证，视频/文件/转发/卡片/表情保持 1404。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
+
 2026-12-05 N6c native 上传能力只读取证：session_rich_service=true，但 msg_send_file/msg_upload_file/rich_upload_file/rich_send_file/rich_get_path 全 false；不能用这些名字猜接入。视频/文件/转发/卡片/表情保持显式 1404。下一步枚举 RichMediaService 公共方法或另找受证路线。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
 
 2026-12-05 N6c 矩阵：语音 SILK 收发 + `silk/wav/ogg` 转码现场通过；视频/文件入站拒绝、出站 1404；forward/json/face/video/file/markdown 未知段 1404 无文本回退。实际视频/文件/转发/卡片/表情需 native 上传协议取证，暂不猜接入。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
