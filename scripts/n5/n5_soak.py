@@ -322,7 +322,7 @@ class Soak:
         print(json.dumps(record, ensure_ascii=False), flush=True)
 
     def daemon_args(self, account: str):
-        return [
+        args = [
             str(self.state["build"]["caligo_exe"]),
             "daemon",
             "--pipe-prefix",
