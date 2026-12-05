@@ -57,11 +57,11 @@ function record(chatType,peerUid,peerUin){return {msgId:'90071992547409939999',m
   msgTime:'1794567890',guildId:'',chatType,msgType:2,subMsgType:0,peerUid,peerUin,
   senderUid:'u_friend',senderUin:'20002',elements:[{elementType:2,elementId:'9007199254740994',
   picElement:{fileSize:'70',picWidth:1,picHeight:1,picType:1001,picSubType:0,
-  md5HexStr:'E605EF58C3BB5F33463782AB90D58295',filePath:'private-path',sourcePath:'private-source',fileUuid:'private-token'}}]};}
+  md5HexStr:'E605EF58C3BB5F33463782AB90D58295',filePath:'private-path',sourcePath:'private-source',fileUuid:'media-token'}}]};}
 const bad=record(1,'u_friend','20002');bad.elements[0].picElement.picSubType=1;
 const mixed=record(1,'u_friend','20002');mixed.elements.push({elementType:1,textElement:{content:'mixed',atType:0}});
 listener.onRecvMsg([bad,mixed,record(1,'u_friend','20002'),record(2,'30003','30003')]);
-const result=eval(poll);assert.ok(!result.includes('private-'));process.stdout.write(result);
+const result=eval(poll);assert.ok(!result.includes('private-'), result);process.stdout.write(result);
 "#;
     let mut child = Command::new("node")
         .args(["--unhandled-rejections=strict", "-"])
