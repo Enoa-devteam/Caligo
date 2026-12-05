@@ -109,6 +109,8 @@ pub enum ActionHandlerKind {
     GetMessage,
     GetRecord,
     GetImage,
+    UploadImage,
+    DeleteImageUpload,
     GetLoginInfo,
     GetFriendList,
     GetGroupList,
@@ -130,6 +132,8 @@ pub enum ActionInputSchema {
     MessageId,
     Record,
     Image,
+    ImageUpload,
+    ImageUploadId,
     GroupInfo,
     GroupMemberList,
     GroupMemberInfo,
@@ -236,10 +240,25 @@ impl ActionInputSchema {
             }
             Self::Image => {
                 schema["properties"] = serde_json::json!({
-                    "file":{"type":"string","maxLength":64,"description":"Caligo image file token"},
-                    "file_id":{"type":"string","maxLength":64,"description":"Alternate Caligo image file token"}
+                    "file":{"type":"string","maxLength":128,"description":"Caligo image file token or caligo-upload id"},
+                    "file_id":{"type":"string","maxLength":128,"description":"Alternate Caligo image file token or caligo-upload id"}
                 });
                 schema["oneOf"] = serde_json::json!([{"required":["file"]},{"required":["file_id"]}]);
+            }
+            Self::ImageUpload => {
+                schema["properties"] = serde_json::json!({
+                    "file":{"type":"string", "pattern":"^base64://",
+                        "maxLength":9 + 4*caligo_model::png::MAX_SEND_BYTES.div_ceil(3),
+                        "description":"Bounded ordinary PNG in Base64; upload is separate from send"}
+                });
+                schema["required"] = serde_json::json!(["file"]);
+            }
+            Self::ImageUploadId => {
+                schema["properties"] = serde_json::json!({
+                    "upload_id":{"type":"string","maxLength":128,"pattern":"^caligo-upload:",
+                        "description":"Caligo upload resource id"}
+                });
+                schema["required"] = serde_json::json!(["upload_id"]);
             }
         }
         schema
@@ -350,6 +369,20 @@ pub static ACTION_REGISTRY: &[ActionDefinition] = &[
     ActionDefinition {
         name: "get_image", canonical: "get_image", permission: ActionPermission::Read,
         handler: ActionHandlerKind::GetImage, input_schema: ActionInputSchema::Image,
+    },
+    ActionDefinition {
+        name: "upload_image",
+        canonical: "upload_image",
+        permission: ActionPermission::Write,
+        handler: ActionHandlerKind::UploadImage,
+        input_schema: ActionInputSchema::ImageUpload,
+    },
+    ActionDefinition {
+        name: "delete_image_upload",
+        canonical: "delete_image_upload",
+        permission: ActionPermission::Write,
+        handler: ActionHandlerKind::DeleteImageUpload,
+        input_schema: ActionInputSchema::ImageUploadId,
     },
     ActionDefinition {
         name: "get_friend_list",
@@ -686,14 +719,27 @@ fn send_payload(
     };
     if let Some([item]) = params.get("message").and_then(Value::as_array).map(Vec::as_slice) {
         if item.get("type").and_then(Value::as_str) == Some("image") {
-            let Some(png)=item.get("data").and_then(|data|data.get("file")).and_then(Value::as_str)
-                .and_then(|file|file.strip_prefix("base64://"))
-                .filter(|encoded|encoded.len() <= 4*caligo_model::png::MAX_SEND_BYTES.div_ceil(3))
-                .and_then(|encoded|STANDARD.decode(encoded).ok())
-                .filter(|bytes|caligo_model::png::dimensions(bytes).is_some()) else {
-                return ActionResponse::failed(RET_BAD_PARAMS,"图片 file 须为有界普通 PNG Base64",echo);
+            let Some(file) = item.get("data").and_then(|data| data.get("file")).and_then(Value::as_str) else {
+                return ActionResponse::failed(RET_BAD_PARAMS, "图片 file 须为 base64:// 或 caligo-upload 标识", echo);
             };
-            return dispatch_send(echo,sink.send_image(target,png),allow_async);
+            if let Some(encoded) = file.strip_prefix("base64://") {
+                let Some(png) = Some(encoded)
+                    .filter(|encoded| encoded.len() <= 4 * caligo_model::png::MAX_SEND_BYTES.div_ceil(3))
+                    .and_then(|encoded| STANDARD.decode(encoded).ok())
+                    .filter(|bytes| caligo_model::png::dimensions(bytes).is_some())
+                else {
+                    return ActionResponse::failed(RET_BAD_PARAMS, "图片 file 须为有界普通 PNG Base64", echo);
+                };
+                return dispatch_send(echo, sink.send_image(target, png), allow_async);
+            }
+            if caligo_model::capability::image_upload_id(file) {
+                let png = match sink.resolve_image_upload(file) {
+                    Ok(png) => png,
+                    Err(reason) => return ActionResponse::failed(RET_UNSUPPORTED, &reason, echo),
+                };
+                return dispatch_send(echo, sink.send_image(target, png), allow_async);
+            }
+            return ActionResponse::failed(RET_BAD_PARAMS, "图片 file 须为 base64:// 或 caligo-upload 标识", echo);
         }
         if item.get("type").and_then(Value::as_str) == Some("record") {
             let Some(silk) = item.get("data").and_then(|data| data.get("file"))
@@ -945,6 +991,41 @@ fn get_image(params: &Value, store: &dyn StoreReader, queries: &dyn QueryBackend
     query_response_with_voice(query,queries,echo,None,Some(&info))
 }
 
+fn upload_image(params: &Value, sink: &mut dyn SendSink, echo: Value) -> ActionResponse {
+    let Some(file) = params.get("file").and_then(Value::as_str) else {
+        return ActionResponse::failed(RET_BAD_PARAMS, "上传 file 必须是 base64:// PNG", echo);
+    };
+    let Some(encoded) = file.strip_prefix("base64://") else {
+        return ActionResponse::failed(RET_BAD_PARAMS, "上传 file 必须是 base64:// PNG", echo);
+    };
+    if encoded.len() > 4 * caligo_model::png::MAX_SEND_BYTES.div_ceil(3) {
+        return ActionResponse::failed(RET_BAD_PARAMS, "上传 PNG 超出大小上限", echo);
+    }
+    let Some(png) = STANDARD.decode(encoded).ok() else {
+        return ActionResponse::failed(RET_BAD_PARAMS, "上传 PNG Base64 无效", echo);
+    };
+    if caligo_model::png::dimensions(&png).is_none() {
+        return ActionResponse::failed(RET_BAD_PARAMS, "上传内容不是有界普通 PNG", echo);
+    }
+    match sink.upload_image(png) {
+        Ok(upload) => ActionResponse::ok(serde_json::to_value(upload).unwrap_or(Value::Null), echo),
+        Err(reason) => ActionResponse::failed(RET_BAD_REQUEST, &reason, echo),
+    }
+}
+
+fn delete_image_upload(params: &Value, sink: &mut dyn SendSink, echo: Value) -> ActionResponse {
+    let Some(upload_id) = params.get("upload_id").and_then(Value::as_str) else {
+        return ActionResponse::failed(RET_BAD_PARAMS, "upload_id 必须是 caligo-upload 标识", echo);
+    };
+    if !caligo_model::capability::image_upload_id(upload_id) {
+        return ActionResponse::failed(RET_BAD_PARAMS, "upload_id 必须是 caligo-upload 标识", echo);
+    }
+    match sink.delete_image_upload(upload_id) {
+        Ok(()) => ActionResponse::ok(serde_json::json!({}), echo),
+        Err(reason) => ActionResponse::failed(RET_UNSUPPORTED, &reason, echo),
+    }
+}
+
 /// Compatibility entry for callers without a host query backend. Directory
 /// actions remain explicitly unsupported; legacy login readers retain their data.
 pub fn handle_action(
@@ -1015,6 +1096,8 @@ pub fn handle_action_with_queries(
         }
         ActionHandlerKind::GetRecord => get_record(params, store, queries, echo),
         ActionHandlerKind::GetImage => get_image(params, store, queries, echo),
+        ActionHandlerKind::UploadImage => upload_image(params, sink, echo),
+        ActionHandlerKind::DeleteImageUpload => delete_image_upload(params, sink, echo),
         ActionHandlerKind::GetFriendList => query_response(HostQuery::FriendList, queries, echo),
         ActionHandlerKind::GetGroupList => query_response(HostQuery::GroupList, queries, echo),
         ActionHandlerKind::GetGroupInfo => {
@@ -1197,6 +1280,8 @@ mod tests {
                 "get_msg",
                 "get_record",
                 "get_image",
+                "upload_image",
+                "delete_image_upload",
                 "get_login_info",
                 "get_friend_list",
                 "get_group_list",
@@ -1236,6 +1321,18 @@ mod tests {
             self.0.push(payload.clone());
             Ok(SendDisposition::Confirmed { message_id: 42 })
         }
+        fn upload_image(&mut self, png: Vec<u8>) -> Result<caligo_model::capability::ImageUpload, String> {
+            Ok(caligo_model::capability::ImageUpload {
+                upload_id: "caligo-upload:10001:0123456789abcdef0123456789abcdef".into(),
+                size: png.len() as u32,
+                sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+                width: 1,
+                height: 1,
+                created_at_unix_ms: 1,
+                expires_at_unix_ms: 2,
+            })
+        }
+        fn delete_image_upload(&mut self, _upload_id: &str) -> Result<(), String> { Ok(()) }
     }
 
     struct FakeQueries;
@@ -1296,6 +1393,8 @@ mod tests {
                 ActionInputSchema::MessageId => serde_json::json!({"message_id":42}),
                 ActionInputSchema::Record => serde_json::json!({"file":"caligo-voice:10001:42"}),
                 ActionInputSchema::Image => serde_json::json!({"file":"caligo-image:10001:42"}),
+                ActionInputSchema::ImageUpload => serde_json::json!({"file":"base64://iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMQVDL+DwACFAFmBODefwAAAABJRU5ErkJggg=="}),
+                ActionInputSchema::ImageUploadId => serde_json::json!({"upload_id":"caligo-upload:10001:0123456789abcdef0123456789abcdef"}),
                 ActionInputSchema::GroupInfo | ActionInputSchema::GroupMemberList => serde_json::json!({"group_id":7,"no_cache":true}),
                 ActionInputSchema::GroupMemberInfo => serde_json::json!({"group_id":7,"user_id":8}),
                 ActionInputSchema::Empty => serde_json::json!({}),
@@ -1334,6 +1433,10 @@ mod tests {
                     assert_eq!(response.data["real_id"], 398263);
                 }
                 ActionHandlerKind::GetImage => { assert_eq!(response.data["file_name"],"image.png"); },
+                ActionHandlerKind::UploadImage => {
+                    assert_eq!(response.data["upload_id"], "caligo-upload:10001:0123456789abcdef0123456789abcdef");
+                }
+                ActionHandlerKind::DeleteImageUpload => assert_eq!(response.data, serde_json::json!({})),
                 ActionHandlerKind::GetRecord => {
                     assert_eq!(response.data["base64"], "AiMhU0lMS19WMw==");
                 }
@@ -1621,6 +1724,20 @@ mod tests {
             let schema = &metadata["input_schema"];
             assert_eq!(schema["type"], "object");
             let expected_schema = match entry.handler {
+                ActionHandlerKind::UploadImage => {
+                    assert_eq!(entry.permission, ActionPermission::Write);
+                    assert_eq!(metadata["permission"], "write");
+                    assert_eq!(schema["required"], serde_json::json!(["file"]));
+                    assert_eq!(schema["properties"]["file"]["type"], "string");
+                    ActionInputSchema::ImageUpload
+                }
+                ActionHandlerKind::DeleteImageUpload => {
+                    assert_eq!(entry.permission, ActionPermission::Write);
+                    assert_eq!(metadata["permission"], "write");
+                    assert_eq!(schema["required"], serde_json::json!(["upload_id"]));
+                    assert_eq!(schema["properties"]["upload_id"]["type"], "string");
+                    ActionInputSchema::ImageUploadId
+                }
                 ActionHandlerKind::Send { target, .. } => {
                     assert_eq!(entry.permission, ActionPermission::Write);
                     assert_eq!(metadata["permission"], "write");
@@ -1900,6 +2017,96 @@ mod tests {
                 assert!(sink.0.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn image_upload_is_separate_from_send_and_deletable() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        #[derive(Default)]
+        struct UploadSink {
+            png: Option<Vec<u8>>,
+            sent: Option<Vec<u8>>,
+        }
+        impl SendSink for UploadSink {
+            fn send(&mut self, _payload: &SendPayload) -> Result<SendDisposition, String> {
+                Err("text send unused".into())
+            }
+            fn send_image(&mut self, _target: SendTarget, png: Vec<u8>) -> Result<SendDisposition, String> {
+                self.sent = Some(png);
+                Ok(SendDisposition::Confirmed { message_id: 42 })
+            }
+            fn upload_image(&mut self, png: Vec<u8>) -> Result<caligo_model::capability::ImageUpload, String> {
+                self.png = Some(png.clone());
+                Ok(caligo_model::capability::ImageUpload {
+                    upload_id: "caligo-upload:10001:0123456789abcdef0123456789abcdef".into(),
+                    size: png.len() as u32,
+                    sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+                    width: 1,
+                    height: 1,
+                    created_at_unix_ms: 1,
+                    expires_at_unix_ms: 2,
+                })
+            }
+            fn resolve_image_upload(&mut self, upload_id: &str) -> Result<Vec<u8>, String> {
+                if upload_id == "caligo-upload:10001:0123456789abcdef0123456789abcdef" {
+                    self.png.clone().ok_or_else(|| "上传资源不存在或已失效".into())
+                } else {
+                    Err("上传资源不存在或已失效".into())
+                }
+            }
+            fn delete_image_upload(&mut self, upload_id: &str) -> Result<(), String> {
+                if upload_id == "caligo-upload:10001:0123456789abcdef0123456789abcdef" {
+                    self.png = None;
+                    Ok(())
+                } else {
+                    Err("上传资源不存在或已失效".into())
+                }
+            }
+        }
+        let png = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMQVDL+DwACFAFmBODefwAAAABJRU5ErkJggg==").unwrap();
+        let mut sink = UploadSink::default();
+        let upload = handle_action(
+            "upload_image",
+            &serde_json::json!({"file":format!("base64://{}",STANDARD.encode(&png))}),
+            Value::Null,
+            &mut sink,
+            &FakeStore,
+        );
+        assert_eq!(upload.retcode, 0, "{upload:?}");
+        let upload_id = upload.data["upload_id"].as_str().unwrap().to_string();
+        assert_eq!(sink.png.as_ref().unwrap(), &png);
+        let sent = handle_action(
+            "send_private_msg",
+            &serde_json::json!({"user_id":8,"message":[{"type":"image","data":{"file":upload_id}}]}),
+            Value::Null,
+            &mut sink,
+            &FakeStore,
+        );
+        assert_eq!(sent.retcode, 0, "{sent:?}");
+        assert_eq!(sink.sent.as_ref().unwrap(), &png);
+        assert_eq!(
+            handle_action("delete_image_upload", &serde_json::json!({"upload_id":upload_id}), Value::Null, &mut sink, &FakeStore).retcode,
+            0
+        );
+        assert!(sink.png.is_none());
+        assert_eq!(
+            handle_action(
+                "send_private_msg",
+                &serde_json::json!({"user_id":8,"message":[{"type":"image","data":{"file":upload_id}}]}),
+                Value::Null,
+                &mut sink,
+                &FakeStore,
+            ).retcode,
+            RET_UNSUPPORTED
+        );
+        assert_eq!(
+            handle_action("upload_image", &serde_json::json!({"file":"base64://not-png"}), Value::Null, &mut sink, &FakeStore).retcode,
+            RET_BAD_PARAMS
+        );
+        assert_eq!(
+            handle_action("delete_image_upload", &serde_json::json!({"upload_id":"nope"}), Value::Null, &mut sink, &FakeStore).retcode,
+            RET_BAD_PARAMS
+        );
     }
 
     #[test]

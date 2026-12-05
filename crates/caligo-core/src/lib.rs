@@ -10,6 +10,7 @@ pub mod account_manager;
 pub mod capability_broker;
 pub mod commands;
 pub mod daemon;
+pub mod image_upload;
 pub mod ipc;
 pub mod journal;
 pub mod management_http;

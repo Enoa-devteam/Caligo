@@ -491,6 +491,157 @@ fn group_record_requires_group_capability_and_exact_group_projection() {
 }
 
 #[test]
+fn image_upload_action_uses_the_daemon_store_without_a_bridge() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let png = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMQVDL+DwACFAFmBODefwAAAABJRU5ErkJggg==").unwrap();
+    let lab = Lab::new();
+    let handler = action_handler(lab.daemon.clone());
+    let upload = handler(
+        "upload_image",
+        &json!({"file":format!("base64://{}",STANDARD.encode(&png))}),
+        json!("upload"),
+    );
+    assert_eq!(upload.retcode, 0, "{upload:?}");
+    let upload_id = upload.data["upload_id"].as_str().unwrap().to_string();
+    assert_eq!(upload.data["size"], png.len());
+    assert_eq!(lab.daemon.resolve_image_upload(&upload_id).unwrap(), png);
+    let deleted = handler(
+        "delete_image_upload",
+        &json!({"upload_id":upload_id}),
+        json!("delete"),
+    );
+    assert_eq!(deleted.retcode, 0, "{deleted:?}");
+    assert!(lab.daemon.resolve_image_upload(&upload_id).is_err());
+    let missing = handler(
+        "send_private_msg",
+        &json!({"user_id":8,"message":[{"type":"image","data":{"file":upload_id}}]}),
+        json!("missing"),
+    );
+    assert_eq!(missing.retcode, RET_UNSUPPORTED);
+}
+
+#[test]
+fn uploaded_png_id_sends_once_and_persists_the_public_image_id() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use caligo_model::capability::ImageInfo;
+    let png = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMQVDL+DwACFAFmBODefwAAAABJRU5ErkJggg==").unwrap();
+    let lab = Lab::new();
+    let (mut bridge, scope) = lab.connect();
+    let handler = action_handler(lab.daemon.clone());
+    for enabled in [false, true] {
+        bridge
+            .send(&BridgeMsg::SendCapabilities {
+                scope: scope.clone(),
+                private_text: true,
+                group_text: true,
+                private_voice: true,
+                group_voice: true,
+                private_image: enabled,
+                group_image: false,
+                private_reply: false,
+                group_reply: false,
+                group_mention: false,
+            })
+            .unwrap();
+        bridge
+            .send(&BridgeMsg::Health {
+                ingress_pending: 0,
+                native_ops_total: 0,
+            })
+            .unwrap();
+        assert!(matches!(
+            bridge.recv().unwrap(),
+            CoreToBridgeMsg::HealthAck {}
+        ));
+    }
+    let upload = handler(
+        "upload_image",
+        &json!({"file":format!("base64://{}",STANDARD.encode(&png))}),
+        json!("upload"),
+    );
+    assert_eq!(upload.retcode, 0, "{upload:?}");
+    let upload_id = upload.data["upload_id"].as_str().unwrap().to_string();
+    let params = json!({"user_id":20002,"message":[{"type":"image","data":{"file":upload_id}}]});
+    let call = handler.clone();
+    let task = std::thread::spawn(move || call("send_msg", &params, json!("uploaded")));
+    let CoreToBridgeMsg::DispatchImage {
+        request_id,
+        png: bytes,
+        ..
+    } = bridge.recv().unwrap()
+    else {
+        panic!("expected image dispatch")
+    };
+    assert_eq!(bytes, png);
+    bridge
+        .send(&BridgeMsg::NativeStarted {
+            request_id: request_id.clone(),
+        })
+        .unwrap();
+    assert!(matches!(
+        bridge.recv().unwrap(),
+        CoreToBridgeMsg::NativeStartedAck { .. }
+    ));
+    let native_id = "90071992547409931235";
+    bridge
+        .send(&BridgeMsg::SendResult {
+            notice_id: 1,
+            request_id,
+            outcome: OutcomePayload::Success {
+                native_id: native_id.into(),
+            },
+        })
+        .unwrap();
+    assert!(matches!(
+        bridge.recv().unwrap(),
+        CoreToBridgeMsg::SendResultAck { terminal: true, .. }
+    ));
+    assert!(!task.is_finished());
+    let mut readback = event(native_id);
+    readback.text.clear();
+    let wrapper = readback.wrapper_message.as_mut().unwrap();
+    wrapper.record.chat_type = 1;
+    wrapper.record.elements = vec![WrapperElement {
+        element_type: 2,
+        text_element: None,
+        voice: None,
+        reply: None,
+        image: Some(ImageInfo {
+            chat_type: 1,
+            peer_uid: wrapper.record.peer_uid.clone(),
+            sender_uin: "10001".into(),
+            message_id: native_id.into(),
+            element_id: "90071992547409931236".into(),
+            md5: "e605ef58c3bb5f33463782ab90d58295".into(),
+            size: png.len() as u32,
+            width: 1,
+            height: 1,
+            pic_type: 1000,
+        }),
+    }];
+    bridge.send(&BridgeMsg::Event { event: readback }).unwrap();
+    assert!(matches!(
+        bridge.recv().unwrap(),
+        CoreToBridgeMsg::EventAck {
+            suppressed: false,
+            ..
+        }
+    ));
+    let result = task.join().unwrap();
+    assert_eq!(result.retcode, 0, "{result:?}");
+    let id = result.data["message_id"].as_i64().unwrap() as i32;
+    let token = format!("caligo-image:10001:{id}");
+    assert_eq!(
+        handler("get_msg", &json!({"message_id":id}), Value::Null).data["message"],
+        json!([{"type":"image","data":{"file":token}}])
+    );
+    assert_eq!(
+        handler("delete_image_upload", &json!({"upload_id":upload_id}), Value::Null).retcode,
+        0
+    );
+}
+
+#[test]
 fn png_send_requires_scoped_capability_and_persisted_private_or_group_readback() {
     use base64::{engine::general_purpose::STANDARD, Engine};
     use caligo_model::capability::ImageInfo;

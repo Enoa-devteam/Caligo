@@ -596,3 +596,38 @@ D8 现在把 `atType=1` 的文本元素按目标类型接纳，并将目标规�
 结合前一轮文件 `elementType=3`，入站非图片/语音段的“显式拒绝、不入库、不假成功”
 已有文件和视频两类独立证据。视频/文件的实际发送、上传、转码与资源寿命仍未实现，
 不能由拒绝路径外推，`feat-008` 保持 `in-progress`。
+
+## 2026-12-05 N6b 图片上传/资源寿命离线切片
+
+把图片资源上传与消息发送拆成两个阶段，先把**资源生命周期**做成可观察、可删除的
+本地合同；native QQ 上传仍发生在 send 内，本次不声称存在 QQ 媒体 ID。
+
+### 新增动作
+
+| 动作 | 输入 | 输出/边界 |
+|---|---|---|
+| `upload_image` | `file` 为有界普通 PNG 的 `base64://` | `upload_id`、size、sha256、宽高、created/expires；daemon 内存保存字节 |
+| `delete_image_upload` | `upload_id` | 删除资源；再次发送同一 id 显式 `1404` |
+
+- 资源按账号隔离；最多 8 个、合计 1 MiB、TTL 10 分钟；过期/容量满/非 PNG 显式失败。
+- `send_group_msg`/`send_private_msg`/`send_msg` 的 image `file` 同时接受
+  `base64://`（一次性）与 `caligo-upload:...`（已上传资源）；未知/过期/跨账号 id
+  返回 `1404`，不派发 native、不假成功。
+- `upload_image` 与 send 的能力门分离：上传本身不要求 bridge 的图片发送能力；
+  send 仍按当前会话能力校验。
+
+### 离线回归
+
+- `image_upload` 单元：账号隔离、TTL、删除、容量、非 PNG。
+- `image_upload_is_separate_from_send_and_deletable`：上传 → 用 id 发送 → 删除 →
+  再发送 `1404`。
+- `image_upload_action_uses_the_daemon_store_without_a_bridge`：真实 daemon sink。
+- `uploaded_png_id_sends_once_and_persists_the_public_image_id`：上传 id → 单次
+  dispatch → native 回执 + 持久 OneBot 图片 ID。
+- 全仓 default **532** / research **592** 通过；`check-docs`/JSON/`git diff --check` 待提交前执行。
+
+### 边界
+
+- 尚未实现本地文件/URL 输入；当前首切片只接受 Base64。
+- native QQ 的上传响应/媒体 ID/有效期仍未观测；资源寿命目前是 Caligo 资源层，
+  不能替代 QQ 媒体寿命。field 上传→发送→删除矩阵仍待新窗口。

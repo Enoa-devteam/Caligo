@@ -467,6 +467,28 @@ impl ImageInfo {
     }
 }
 
+/// Uploaded Caligo image resource. Bytes stay in the daemon; only this
+/// bounded metadata crosses the action response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImageUpload {
+    pub upload_id: String,
+    pub size: u32,
+    pub sha256: String,
+    pub width: u32,
+    pub height: u32,
+    pub created_at_unix_ms: u64,
+    pub expires_at_unix_ms: u64,
+}
+
+pub const MAX_IMAGE_UPLOADS: usize = 8;
+pub const IMAGE_UPLOAD_TTL_MS: u64 = 10 * 60 * 1000;
+pub const MAX_IMAGE_UPLOAD_TOTAL_BYTES: usize = MAX_IMAGE_UPLOADS * crate::png::MAX_SEND_BYTES;
+
+pub fn image_upload_id(value: &str) -> bool {
+    value.len() <= 128 && value.starts_with("caligo-upload:")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImageDownload {

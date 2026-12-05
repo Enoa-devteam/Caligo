@@ -177,6 +177,18 @@ impl SendSink for DaemonSendSink {
         self.wait_for_receipt(&request_id, &target)
     }
 
+    fn upload_image(&mut self, png: Vec<u8>) -> Result<caligo_model::capability::ImageUpload, String> {
+        self.daemon.upload_image(png)
+    }
+
+    fn resolve_image_upload(&mut self, upload_id: &str) -> Result<Vec<u8>, String> {
+        self.daemon.resolve_image_upload(upload_id)
+    }
+
+    fn delete_image_upload(&mut self, upload_id: &str) -> Result<(), String> {
+        self.daemon.delete_image_upload(upload_id)
+    }
+
     fn send_private_voice(&mut self, user_id: u64, silk: Vec<u8>) -> Result<SendDisposition, String> {
         if !self.daemon.supports_private_voice() {
             return Ok(SendDisposition::Unsupported {

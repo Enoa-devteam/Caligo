@@ -204,6 +204,7 @@ pub struct Daemon {
     query_broker: CapabilityBroker,
     login_cache: Mutex<Option<LoginCacheFile>>,
     login_cache_path: PathBuf,
+    image_uploads: Mutex<crate::image_upload::ImageUploadStore>,
 }
 
 /// Every return path (including wire errors) releases ephemeral query waiters.
@@ -274,6 +275,7 @@ impl Daemon {
             query_broker: CapabilityBroker::default(),
             login_cache: Mutex::new(login_cache),
             login_cache_path,
+            image_uploads: Mutex::new(crate::image_upload::ImageUploadStore::default()),
             config,
         }))
     }
@@ -608,6 +610,29 @@ impl Daemon {
         self.dispatch_out.lock().map_err(|_| "dispatch queue lock poisoned")?.push(dispatch);
         self.bridge_wake.store(true, Ordering::Relaxed);
         Ok(request_id)
+    }
+
+    /// Separate upload phase for the bounded PNG resource store. This does
+    /// not claim a native QQ media id; the native upload remains inside send.
+    pub fn upload_image(&self, png: Vec<u8>) -> Result<caligo_model::capability::ImageUpload, String> {
+        let mut store = self.image_uploads.lock().map_err(|_| "image upload lock poisoned")?;
+        store.insert(&self.config.account, png, unix_ms_now())
+    }
+
+    pub fn resolve_image_upload(&self, upload_id: &str) -> Result<Vec<u8>, String> {
+        let mut store = self.image_uploads.lock().map_err(|_| "image upload lock poisoned")?;
+        store
+            .resolve(&self.config.account, upload_id, unix_ms_now())
+            .ok_or_else(|| "上传资源不存在或已失效".into())
+    }
+
+    pub fn delete_image_upload(&self, upload_id: &str) -> Result<(), String> {
+        let mut store = self.image_uploads.lock().map_err(|_| "image upload lock poisoned")?;
+        if store.delete(&self.config.account, upload_id, unix_ms_now()) {
+            Ok(())
+        } else {
+            Err("上传资源不存在或已失效".into())
+        }
     }
 
     pub fn submit_image(

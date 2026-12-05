@@ -80,6 +80,17 @@ pub trait SendSink {
     fn send_image(&mut self, _target: SendTarget, _png: Vec<u8>) -> Result<SendDisposition, String> {
         Ok(SendDisposition::Unsupported {reason:"当前宿主未支持图片发送".into()})
     }
+    /// Upload a bounded PNG into the daemon resource store. Separate from send;
+    /// the returned id can be referenced by a later image message.
+    fn upload_image(&mut self, _png: Vec<u8>) -> Result<crate::capability::ImageUpload, String> {
+        Err("当前宿主未支持图片上传".into())
+    }
+    fn resolve_image_upload(&mut self, _upload_id: &str) -> Result<Vec<u8>, String> {
+        Err("当前宿主未支持图片上传资源".into())
+    }
+    fn delete_image_upload(&mut self, _upload_id: &str) -> Result<(), String> {
+        Err("当前宿主未支持图片上传资源".into())
+    }
     fn send_private_voice(&mut self, _user_id: u64, _silk: Vec<u8>) -> Result<SendDisposition, String> {
         Ok(SendDisposition::Unsupported {
             reason: "当前宿主未支持私聊语音发送".into(),
