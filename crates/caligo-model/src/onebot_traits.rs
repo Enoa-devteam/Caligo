@@ -1,5 +1,6 @@
 //! OneBot 动作层共用类型(N4 下沉;core 与 bridge 共用,防依赖环)。
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// OneBot send target. Private `user_id` is a UIN and must not be treated as a
@@ -10,12 +11,54 @@ pub enum SendTarget {
     Private { user_id: u64 },
 }
 
+/// One bounded ordered segment accepted by the rich send path. Mention and
+/// reply are separate native elements; text stays byte-for-byte as given.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SendSegment {
+    Text { text: String },
+    /// Group-only. `qq` is `all` or a positive decimal UIN. `uid`/`name` are
+    /// filled by the bounded member query before dispatch; input leaves them
+    /// empty.
+    Mention {
+        qq: String,
+        #[serde(default)]
+        uid: String,
+        #[serde(default)]
+        name: String,
+    },
+    Reply { target: ReplyReference },
+}
+
+/// Native identity of one persisted message that can be quoted. The pinned
+/// reference constructs `replyElement` from these fields; no preview text is
+/// invented when the source body is unknown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReplyReference {
+    pub replay_msg_id: String,
+    pub replay_msg_seq: String,
+    pub sender_uin: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_msg_client_seq: Option<String>,
+    pub peer_chat_type: u32,
+    /// Native peer identity used by the reply element (`u_...` or group UIN).
+    pub peer_uid: String,
+    /// Public OneBot peer (UIN) used only for same-conversation validation.
+    pub peer_uin: String,
+}
+
 /// 发送载荷(已通过参数校验;wire 编码与原生派发由实现方承担)。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SendPayload {
     pub target: SendTarget,
     pub text: String,
 }
+
+/// Bound for one rich message. Kept independent of media byte limits so a
+/// mention/reply message can never exhaust the ledger or native call budget.
+pub const MAX_SEND_SEGMENTS: usize = 64;
+pub const MAX_RICH_TEXT_BYTES: usize = 48 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SendDisposition {
@@ -37,6 +80,17 @@ pub trait SendSink {
     fn send_image(&mut self, _target: SendTarget, _png: Vec<u8>) -> Result<SendDisposition, String> {
         Ok(SendDisposition::Unsupported {reason:"当前宿主未支持图片发送".into()})
     }
+    /// Upload a bounded PNG into the daemon resource store. Separate from send;
+    /// the returned id can be referenced by a later image message.
+    fn upload_image(&mut self, _png: Vec<u8>) -> Result<crate::capability::ImageUpload, String> {
+        Err("当前宿主未支持图片上传".into())
+    }
+    fn resolve_image_upload(&mut self, _upload_id: &str) -> Result<Vec<u8>, String> {
+        Err("当前宿主未支持图片上传资源".into())
+    }
+    fn delete_image_upload(&mut self, _upload_id: &str) -> Result<(), String> {
+        Err("当前宿主未支持图片上传资源".into())
+    }
     fn send_private_voice(&mut self, _user_id: u64, _silk: Vec<u8>) -> Result<SendDisposition, String> {
         Ok(SendDisposition::Unsupported {
             reason: "当前宿主未支持私聊语音发送".into(),
@@ -45,6 +99,17 @@ pub trait SendSink {
     fn send_group_voice(&mut self, _group_id: u64, _silk: Vec<u8>) -> Result<SendDisposition, String> {
         Ok(SendDisposition::Unsupported {
             reason: "当前宿主未支持群语音发送".into(),
+        })
+    }
+    /// Ordered text/mention/reply segments. Callers must reject unsupported
+    /// segment shapes before reaching the sink; the default stays closed.
+    fn send_rich(
+        &mut self,
+        _target: SendTarget,
+        _segments: Vec<SendSegment>,
+    ) -> Result<SendDisposition, String> {
+        Ok(SendDisposition::Unsupported {
+            reason: "当前宿主未支持 @/回复发送".into(),
         })
     }
 }
@@ -86,6 +151,11 @@ pub trait StoreReader {
     /// Empty by default so readers without a message store stay truthful.
     fn group_peers(&self) -> Vec<String> {
         Vec::new()
+    }
+    /// Native identity of a persisted message for an outbound reply. Absent
+    /// when the ID is unknown or its wrapper record lacked the required fields.
+    fn reply_reference(&self, _message_id: i32) -> Option<ReplyReference> {
+        None
     }
 }
 

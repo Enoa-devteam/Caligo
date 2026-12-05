@@ -392,8 +392,40 @@ pub const D8_START_JS: &str = r"
     }
     if (!live) return 'ERR:no live session';
     var ms = live.getMsgService();
-    var R = { sid: sidName, session: live, ms: ms, recv: [], recvBytes: 0,
-      rejected: 0, overflow: 0, imageShapes: [], listenerId: null, sendResults: {}, sends: {} };
+    var rich = null;
+    try { if (typeof live.getRichMediaService === 'function') rich = live.getRichMediaService(); } catch (_) {}
+    var mediaCap = function (owner, name) { return !!(owner && typeof owner[name] === 'function'); };
+    var mediaMethods = function (owner) {
+      try {
+        var names = [];
+        if (owner) {
+          names = names.concat(Object.keys(owner));
+          var proto = Object.getPrototypeOf(owner);
+          if (proto) names = names.concat(Object.getOwnPropertyNames(proto));
+        }
+        var seen = {}, out = [];
+        names.forEach(function (name) {
+          if (typeof name !== 'string' || name.length > 64 || !/^[A-Za-z0-9_]+$/.test(name) ||
+              !/^(upload|send|file|media|video|download|get)/i.test(name) || seen[name]) return;
+          if (owner[name] !== undefined && typeof owner[name] !== 'function') return;
+          seen[name] = true; if (out.length < 64) out.push(name);
+        });
+        return out;
+      } catch (_) { return []; }
+    };
+    var mediaCapabilities = {
+      rich_methods: mediaMethods(rich),
+      msg_methods: mediaMethods(ms),
+      session_rich_service: typeof live.getRichMediaService === 'function',
+      msg_send_file: mediaCap(ms, 'sendFile'),
+      msg_upload_file: mediaCap(ms, 'uploadFile'),
+      rich_upload_file: mediaCap(rich, 'uploadFile'),
+      rich_send_file: mediaCap(rich, 'sendFile'),
+      rich_get_path: mediaCap(rich, 'getRichMediaFilePathForGuild')
+    };
+    var R = { sid: sidName, session: live, ms: ms, mediaCapabilities: mediaCapabilities, recv: [], recvBytes: 0,
+      rejected: 0, overflow: 0, imageShapes: [], segmentShapes: [],
+      listenerId: null, sendResults: {}, sends: {} };
     var traceText = typeof caligoSendTrace !== 'undefined' && caligoSendTrace === true;
     R.textSendTrace = [];
     var traceGeneration = 0;
@@ -571,8 +603,81 @@ pub const D8_START_JS: &str = r"
           md5_valid:typeof p.md5HexStr === 'string' && /^[0-9a-fA-F]{32}$/.test(p.md5HexStr), text_present:!!e.textElement});
       } catch (_) {}
     };
+    // Bounded @/reply/unsupported-element shapes. Values, identities, message
+    // ids and paths never leave this invocation; only fixed labels and counts do.
+    var noteSegmentShape = function (src, m) {
+      try {
+        if (!voiceAccount || R.segmentShapes.length >= 8 || !m || !Array.isArray(m.elements) ||
+            !m.elements.length || m.elements.length > 128) return;
+        var types = [], atTypes = [], textCount = 0, atCount = 0, replyIndex = -1, numericTypes = true;
+        for (var i = 0; i < m.elements.length; i++) {
+          var e = m.elements[i];
+          if (!e || typeof e !== 'object') { numericTypes = false; continue; }
+          var elementType = e.elementType;
+          if (typeof elementType !== 'number' || !Number.isInteger(elementType) ||
+              elementType < 0 || elementType > 64) numericTypes = false;
+          else if (types.indexOf(elementType) < 0 && types.length < 8) types.push(elementType);
+          var t = e.textElement;
+          if (t && typeof t === 'object') {
+            if (typeof t.content === 'string') textCount++;
+            if (typeof t.atType === 'number' && Number.isInteger(t.atType) && t.atType > 0) {
+              atCount++;
+              if (atTypes.indexOf(t.atType) < 0 && atTypes.length < 8) atTypes.push(t.atType);
+            }
+          }
+          if (replyIndex < 0 && e.replyElement && typeof e.replyElement === 'object') replyIndex = i;
+        }
+        var interesting = atCount > 0 || replyIndex >= 0 || !numericTypes;
+        for (var j = 0; j < types.length; j++) {
+          if (types[j] !== 1 && types[j] !== 2 && types[j] !== 4) interesting = true;
+        }
+        if (!interesting) return;
+        var shape = {source:src, chat:m.chatType === 1 ? 'private' : (m.chatType === 2 ? 'group' : 'other'),
+          arity:m.elements.length === 1 ? 'single' : 'multiple',
+          element_types:types, numeric_element_types:numericTypes,
+          text_count:textCount, at_count:atCount, at_types:atTypes,
+          reply_present:replyIndex >= 0};
+        if (replyIndex >= 0) {
+          var reply = m.elements[replyIndex].replyElement, fields = {};
+          var names = ['replayMsgId','replayMsgSeq','sourceMsgText','msgTextWith0x14Face','tinyId'];
+          for (var k = 0; k < names.length; k++) {
+            var value = reply[names[k]];
+            fields[names[k]] = value === undefined ? 'missing' : value === null ? 'null' :
+              typeof value === 'string' ? (value === '' ? 'empty' :
+                (/^[0-9]{1,128}$/.test(value) ? 'decimal' : 'string')) :
+              typeof value === 'number' ? 'number' : typeof value === 'boolean' ? 'boolean' : 'other';
+          }
+          var replyType = m.elements[replyIndex].elementType;
+          shape.reply_element_type = typeof replyType === 'number' && Number.isInteger(replyType) &&
+            replyType >= 0 && replyType <= 64 ? replyType : 'other';
+          shape.reply_fields = fields;
+          shape.reply_key_count = Math.min(Object.keys(reply).length, 64);
+        }
+        if (atCount > 0) {
+          var first = null;
+          for (var n = 0; n < m.elements.length; n++) {
+            var candidate = m.elements[n] && m.elements[n].textElement;
+            if (candidate && typeof candidate.atType === 'number' && candidate.atType > 0) {
+              first = candidate; break;
+            }
+          }
+          var shapeOf = function (value) {
+            return value === undefined ? 'missing' : value === null ? 'null' : value === '' ? 'empty' :
+              typeof value === 'string' ? (/^[0-9]{1,128}$/.test(value) ? 'decimal' :
+                (/^u_[A-Za-z0-9_-]{1,128}$/.test(value) ? 'uid' : 'string')) :
+              typeof value === 'number' ? 'number' : 'other';
+          };
+          shape.at_uid_shape = shapeOf(first && first.atUid);
+          shape.at_nt_uid_shape = shapeOf(first && first.atNtUid);
+          shape.at_tiny_id_shape = shapeOf(first && first.atTinyId);
+          shape.at_content_has_at = !!(first && typeof first.content === 'string' && first.content.indexOf('@') >= 0);
+        }
+        R.segmentShapes.push(shape);
+      } catch (_) {}
+    };
     var push = function (src, m, verifiedVoice) {
       if (!verifiedVoice) noteImageShape(src, m);
+      if (!verifiedVoice) noteSegmentShape(src, m);
       try {
         if (!m || typeof m !== 'object' || !Array.isArray(m.elements) ||
             !m.elements.length || m.elements.length > 128) { R.rejected++; return; }
@@ -609,9 +714,12 @@ pub const D8_START_JS: &str = r"
                 !Number.isInteger(pic.picHeight) || pic.picHeight < 1 || pic.picHeight > 32768 ||
                 pic.picWidth * pic.picHeight > 100000000 || typeof pic.md5HexStr !== 'string' ||
                 !/^[0-9a-fA-F]{32}$/.test(pic.md5HexStr)) { R.rejected++; return; }
-            elements.push({elementType:2,image:{chat_type:m.chatType,peer_uid:m.peerUid,
+            var imageInfo = {chat_type:m.chatType,peer_uid:m.peerUid,
               sender_uin:m.senderUin,message_id:m.msgId,element_id:e.elementId,size:size,
-              md5:pic.md5HexStr.toLowerCase(),width:pic.picWidth,height:pic.picHeight,pic_type:pic.picType}});
+              md5:pic.md5HexStr.toLowerCase(),width:pic.picWidth,height:pic.picHeight,pic_type:pic.picType};
+            if (typeof pic.fileUuid === 'string' && pic.fileUuid.length > 0 && pic.fileUuid.length <= 256)
+              imageInfo.file_uuid = pic.fileUuid;
+            elements.push({elementType:2,image:imageInfo});
             continue;
           }
           if (e && e.elementType === 4 && voiceAccount && m.elements.length === 1 &&
@@ -627,20 +735,59 @@ pub const D8_START_JS: &str = r"
               size:Number(ptt.fileSize),md5:ptt.md5HexStr.toLowerCase()}});
             continue;
           }
-          if (!e || e.elementType !== 1 || !t || typeof t.content !== 'string' || t.atType !== 0 ||
-              !emptyNumericMention(t.atUid) || !emptyNtMention(t.atNtUid) ||
-              !emptyNumericMention(t.atTinyId)) { R.rejected++; return; }
+          if (e && e.elementType === 7) {
+            var reply = e.replyElement;
+            var replyAtType = t && t.atType !== undefined ? t.atType : 0;
+            if (e.voice || e.image || !reply || typeof reply.replayMsgId !== 'string' ||
+                !/^[1-9][0-9]{0,127}$/.test(reply.replayMsgId) ||
+                typeof reply.replayMsgSeq !== 'string' ||
+                !/^[1-9][0-9]{0,127}$/.test(reply.replayMsgSeq) ||
+                (reply.sourceMsgText !== undefined && typeof reply.sourceMsgText !== 'string') ||
+                (typeof reply.sourceMsgText === 'string' && utf8Bytes(reply.sourceMsgText) > 4096) ||
+                (t && (typeof t.content !== 'string' || replyAtType !== 0 ||
+                  !emptyNumericMention(t.atUid) || !emptyNtMention(t.atNtUid) ||
+                  !emptyNumericMention(t.atTinyId)))) {
+              R.rejected++; return;
+            }
+            var replyElement = {elementType:7, reply:{replayMsgId:reply.replayMsgId,
+              replayMsgSeq:reply.replayMsgSeq, sourceMsgText:reply.sourceMsgText || ''}};
+            if (t && typeof t.content === 'string' && t.content.length > 0) {
+              replyElement.textElement = {content:t.content, atType:0,
+                atUid:'', atNtUid:'', atTinyId:''};
+            }
+            elements.push(replyElement);
+            continue;
+          }
+          if (!e || e.elementType !== 1 || !t || typeof t.content !== 'string') { R.rejected++; return; }
+          var atType = t.atType === undefined ? 0 : t.atType;
+          if (!Number.isInteger(atType) || atType < 0 || atType > 2) { R.rejected++; return; }
+          var atUid = typeof t.atUid === 'string' ? t.atUid : '';
+          var atNtUid = typeof t.atNtUid === 'string' ? t.atNtUid : '';
+          var atTinyId = typeof t.atTinyId === 'string' ? t.atTinyId : '';
+          if (atType === 0) {
+            if (!emptyNumericMention(t.atUid) || !emptyNtMention(t.atNtUid) ||
+                !emptyNumericMention(t.atTinyId)) { R.rejected++; return; }
+            atUid = ''; atNtUid = ''; atTinyId = '';
+          } else if (atType === 1) {
+            // @all is target-scoped; the wrapper normalizes the original
+            // mention fields to decimal/string forms that are not the target.
+            atUid = 'all'; atNtUid = 'all'; atTinyId = '';
+          } else if (!/^[1-9][0-9]{0,19}$/.test(atUid) ||
+              !/^u_[A-Za-z0-9_-]{1,128}$/.test(atNtUid) ||
+              !(atTinyId === '' || atTinyId === '0' || /^[1-9][0-9]{0,19}$/.test(atTinyId))) {
+            R.rejected++; return;
+          }
           textBytes += utf8Bytes(t.content);
           if (textBytes > 49152) { R.overflow++; return; }
-          elements.push({elementType:1, textElement:{content:t.content, atType:0,
-            atUid:'', atNtUid:'', atTinyId:''}});
+          elements.push({elementType:1, textElement:{content:t.content, atType:atType,
+            atUid:atUid, atNtUid:atNtUid, atTinyId:atTinyId}});
         }
         var record = {msgId:m.msgId, msgSeq:m.msgSeq, msgRandom:m.msgRandom,
           msgTime:m.msgTime, clientSeq:m.clientSeq, guildId:m.guildId, chatType:m.chatType,
           msgType:m.msgType, subMsgType:m.subMsgType,
           peerUid:m.peerUid, peerUin:m.peerUin, senderUid:m.senderUid, senderUin:m.senderUin,
           sendStatus:m.sendStatus, elements:elements};
-        if (!verifiedVoice && (src === 'add_send' || src === 'update')) correlateSend(R, m, src);
+        if (!verifiedVoice && (src === 'add_send' || src === 'update' || src === 'recv')) correlateSend(R, m, src);
         var item = {source:src, observed_at_unix_ms:Date.now(), record:record};
         var bytes = utf8Bytes(JSON.stringify(item));
         if (bytes > 65536 || R.recv.length >= 128 || R.recvBytes + bytes > 393216) {
@@ -650,9 +797,65 @@ pub const D8_START_JS: &str = r"
         return true;
       } catch (err) { R.rejected++; }
     };
+    var emptyRichMention = function (value) {
+      return value === undefined || value === null || value === '' || value === '0';
+    };
+    var matchesRichText = function (want, got) {
+      if (!got || got.atType !== want.atType) return false;
+      if (want.atType === 0) {
+        return got.content === want.content && emptyRichMention(got.atUid) &&
+          emptyRichMention(got.atNtUid);
+      }
+      if (want.atType === 1) return true; // @all is target-typed, not field-typed.
+      // The native wrapper rewrites a mention's display text to the current
+      // group card; target identity is atUid/atNtUid, not the sent content.
+      return got.atUid === want.atUid && got.atNtUid === want.atNtUid;
+    };
+    var matchesRichElements = function (record, send) {
+      if (!send.rich || !Array.isArray(record.elements) ||
+          record.elements.length !== send.rich.length) return false;
+      for (var i = 0; i < send.rich.length; i++) {
+        var want = send.rich[i], got = record.elements[i];
+        if (!want || !got || got.elementType !== want.elementType) return false;
+        if (want.elementType === 1) {
+          if (!matchesRichText(want.textElement, got.textElement)) return false;
+        } else if (want.elementType === 7) {
+          if (!got.replyElement ||
+              got.replyElement.replayMsgId !== want.replyElement.replayMsgId ||
+              got.replyElement.replayMsgSeq !== want.replyElement.replayMsgSeq) return false;
+        } else return false;
+      }
+      return true;
+    };
+    var richMismatchReason = function (record, send) {
+      if (!Array.isArray(record.elements)) return 'rich_no_elements';
+      if (record.elements.length !== send.rich.length) return 'rich_len';
+      for (var i = 0; i < send.rich.length; i++) {
+        var want = send.rich[i], got = record.elements[i];
+        if (!want || !got || got.elementType !== want.elementType) return 'rich_type';
+        if (want.elementType === 1) {
+          if (!got.textElement) return 'rich_text_missing';
+          if (got.textElement.atType !== want.textElement.atType) return 'rich_at_type';
+          if (want.textElement.atType === 0) {
+            if (got.textElement.content !== want.textElement.content) return 'rich_text_content';
+            if (!emptyRichMention(got.textElement.atUid)) return 'rich_at_uid';
+            if (!emptyRichMention(got.textElement.atNtUid)) return 'rich_at_nt_uid';
+          } else if (want.textElement.atType !== 1) {
+            if (got.textElement.atUid !== want.textElement.atUid) return 'rich_at_uid';
+            if (got.textElement.atNtUid !== want.textElement.atNtUid) return 'rich_at_nt_uid';
+          }
+        } else if (want.elementType === 7) {
+          if (!got.replyElement) return 'rich_reply_missing';
+          if (got.replyElement.replayMsgId !== want.replyElement.replayMsgId) return 'rich_reply_id';
+          if (got.replyElement.replayMsgSeq !== want.replyElement.replayMsgSeq) return 'rich_reply_seq';
+        }
+      }
+      return 'rich_match';
+    };
     var matchesSendElement = function (record, send) {
-      if (!record || !Array.isArray(record.elements) || record.elements.length !== 1 ||
-          !record.elements[0]) return false;
+      if (!record || !Array.isArray(record.elements)) return false;
+      if (send.rich) return matchesRichElements(record, send);
+      if (record.elements.length !== 1 || !record.elements[0]) return false;
       var element = record.elements[0];
       if (send.image) {
         var pic=element.picElement;
@@ -675,12 +878,20 @@ pub const D8_START_JS: &str = r"
       var keys = Object.keys(R.sends);
       for (var k = 0; k < keys.length; k++) {
         var key = keys[k], send = R.sends[key];
+        // Value-free first gate label for rich sends; surfaced only on timeout.
+        if (send && send.rich && !send.done && !send.failed && m.senderUin === send.selfUin && !send.corrReason) {
+          if (m.guildId !== send.cookie) send.corrReason = 'corr_cookie';
+          else if (m.chatType !== send.chat) send.corrReason = 'corr_chat';
+          else if (m.peerUid !== send.peer) send.corrReason = 'corr_peer';
+          else if (typeof m.msgId !== 'string' || !m.msgId || m.msgId === '0') send.corrReason = 'corr_msg';
+          else send.corrReason = matchesRichElements(m, send) ? 'corr_ok' : richMismatchReason(m, send);
+        }
         if (!send || send.done || send.failed || m.guildId !== send.cookie || m.chatType !== send.chat ||
             m.peerUid !== send.peer || typeof m.msgId !== 'string' || !m.msgId || m.msgId === '0' ||
             m.senderUin !== send.selfUin || !matchesSendElement(m, send) ||
             ((send.voice || send.image) && (m.peerUin !== send.peerUin ||
               !/^[0-9]{1,128}$/.test(m.msgId) || !/[1-9]/.test(m.msgId)))) continue;
-        if (src === 'add_send') {
+        if (src === 'add_send' || src === 'recv') {
           if (!send.voice && !send.image) {
             if (traceText) observeCallback('matched_add', 'matched', key, send);
             R.noteTextSend('matched_add', send.traceSeq);
@@ -727,6 +938,23 @@ pub const D8_START_JS: &str = r"
                     (!(pending.voice || pending.image) || (record.peerUin === pending.peerUin &&
                       record.elements[0].elementId === pending.addElementId));
                   var owned;
+                  if (matched && pending.image && Array.isArray(R.mediaDiagnostics) &&
+                      R.mediaDiagnostics.length < 8 && record.elements && record.elements[0]) {
+                    var receiptPic = record.elements[0].picElement;
+                    if (receiptPic) {
+                      var receiptKind = function (name) {
+                        if (!Object.prototype.hasOwnProperty.call(receiptPic, name)) return 'missing';
+                        var value = receiptPic[name];
+                        if (typeof value === 'string') return value ? 'nonempty' : 'empty';
+                        return typeof value;
+                      };
+                      R.mediaDiagnostics.push({media:'image', stage:'image_receipt',
+                        file_uuid:receiptKind('fileUuid'), file_sub_id:receiptKind('fileSubId'),
+                        file_name:receiptKind('fileName'), source_path:receiptKind('sourcePath'),
+                        thumb_size:receiptKind('thumbFileSize'), original:receiptKind('original'),
+                        summary:receiptKind('summary')});
+                    }
+                  }
                   if (matched && (pending.voice || pending.image)) {
                     owned = {};
                     var fields = ['msgId','msgSeq','msgRandom','msgTime','clientSeq','guildId',
@@ -738,7 +966,11 @@ pub const D8_START_JS: &str = r"
                     owned.elements = pending.image
                       ? [{elementType:2,elementId:pending.addElementId,picElement:{fileSize:String(pending.image.size),
                         md5HexStr:pending.image.md5,picWidth:pending.image.width,picHeight:pending.image.height,
-                        picType:record.elements[0].picElement.picType,picSubType:0}}]
+                        picType:record.elements[0].picElement.picType,picSubType:0,
+                        fileUuid:typeof record.elements[0].picElement.fileUuid === 'string' &&
+                          record.elements[0].picElement.fileUuid.length > 0 &&
+                          record.elements[0].picElement.fileUuid.length <= 256
+                          ? record.elements[0].picElement.fileUuid : undefined}}]
                       : [{elementType:4, elementId:pending.addElementId,
                         pttElement:{fileSize:String(pending.voice.size),md5HexStr:pending.voice.md5}}];
                   }
@@ -895,7 +1127,7 @@ pub const D8_POLL_JS: &str = r"
       var key = keys[k], send = R.sends[key];
       if (send && !send.done && !send.timedOut && Date.now() >= send.deadline) {
         send.timedOut = true;
-        R.sendResults[key] = {status:'unknown', reason:'timeout'};
+        R.sendResults[key] = {status:'unknown', reason:send.corrReason || 'timeout'};
       }
       if (send && Date.now() >= send.deadline + 30000) delete R.sends[key];
     }
@@ -924,7 +1156,9 @@ pub const D8_POLL_JS: &str = r"
       }
     }
     var out = {schema:1, sid:R.sid, items:R.recv, rejected:R.rejected, overflow:R.overflow,
-      sendResults:offeredResults, imageShapes:R.imageShapes || [], mediaDiagnostics:R.mediaDiagnostics || [],
+      sendResults:offeredResults, imageShapes:R.imageShapes || [], segmentShapes:R.segmentShapes || [],
+      mediaDiagnostics:R.mediaDiagnostics || [],
+      mediaCapabilities:R.mediaCapabilities || {},
       textSendTrace:R.textSendTrace || [], textSendTraceGeneration:R.textTraceGeneration || 0,
       textSendTraceOverflow:R.textTraceOverflow === true};
     var resultKeysForLease = Object.keys(offeredResults);
@@ -953,7 +1187,7 @@ pub const D8_POLL_JS: &str = r"
       out.sendResults = {};
       var keys = Object.keys(offeredResults);
       var isolated = {schema:1, sid:R.sid, items:[], rejected:0, overflow:0,
-        sendResults:{}, imageShapes:[], mediaDiagnostics:[], textSendTrace:[],
+        sendResults:{}, imageShapes:[], segmentShapes:[], mediaDiagnostics:[], textSendTrace:[],
         textSendTraceGeneration:R.textTraceGeneration || 0, textSendTraceOverflow:false};
       if (receipt) isolated.resultReceipt = receipt;
       for (var i = 0; i < keys.length; i++) {
@@ -996,7 +1230,7 @@ pub const D8_POLL_JS: &str = r"
       }
       R.resultLease = {generation:receipt.generation, sequence:receipt.sequence, refs:refs};
     }
-    R.recv = []; R.recvBytes = 0; R.rejected = 0; R.overflow = 0; R.imageShapes = []; R.mediaDiagnostics = []; R.textSendTrace = []; R.textTraceOverflow = false;
+    R.recv = []; R.recvBytes = 0; R.rejected = 0; R.overflow = 0; R.imageShapes = []; R.segmentShapes = []; R.mediaDiagnostics = []; R.textSendTrace = []; R.textTraceOverflow = false;
     if (!leaseMode) {
       // Compatibility path; serialization is not downstream acknowledgement.
       var resultKeys = Object.keys(out.sendResults || {});
@@ -1027,7 +1261,7 @@ pub const D8_STOP_JS: &str = r"
     if (typeof caligoStopProbe !== 'undefined' && caligoStopProbe === true) {
       try {
         var before = [R.recv, R.recv.length, R.recvBytes, R.rejected, R.overflow,
-          R.imageShapes, R.imageShapes.length];
+          R.imageShapes, R.imageShapes.length, R.segmentShapes, R.segmentShapes.length];
         R.syntheticStopProbe = true;
         try {
           R.listener.onRecvMsg(null);
@@ -1036,7 +1270,8 @@ pub const D8_STOP_JS: &str = r"
         } finally { R.syntheticStopProbe = false; }
         var unchanged = R.recv === before[0] && R.recv.length === before[1] &&
           R.recvBytes === before[2] && R.rejected === before[3] && R.overflow === before[4] &&
-          R.imageShapes === before[5] && R.imageShapes.length === before[6];
+          R.imageShapes === before[5] && R.imageShapes.length === before[6] &&
+          R.segmentShapes === before[7] && R.segmentShapes.length === before[8];
         probe = unchanged ? ' stop_probe=pass' : ' stop_probe=fail';
       } catch (_) { probe = ' stop_probe=error'; }
     }
@@ -1318,6 +1553,20 @@ fn poll_listener_script(source: &str) -> Result<String, V8Error> {
         if IMAGE_REPORTS.fetch_update(std::sync::atomic::Ordering::Relaxed,
             std::sync::atomic::Ordering::Relaxed, |n| (n < 32).then_some(n + 1)).is_ok() {
             crate::qq_entry::append_stage_simple("receive_image_shape", true, &detail);
+        }
+    }
+    if let Some(detail) = crate::receive_diagnostics::sanitize_segment_shapes(&output) {
+        static SEGMENT_REPORTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if SEGMENT_REPORTS.fetch_update(std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed, |n| (n < 32).then_some(n + 1)).is_ok() {
+            crate::qq_entry::append_stage_simple("receive_segment_shape", true, &detail);
+        }
+    }
+    if let Some(detail) = crate::receive_diagnostics::sanitize_media_capabilities(&output) {
+        static CAP_REPORTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if CAP_REPORTS.fetch_update(std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed, |n| (n < 4).then_some(n + 1)).is_ok() {
+            crate::qq_entry::append_stage_simple("media_capabilities", true, &detail);
         }
     }
     if let Some(detail) = crate::receive_diagnostics::sanitize_media_download(&output) {
@@ -2974,14 +3223,110 @@ mod uid_map_script_tests {
     }
 
     #[test]
+    fn d8_accepts_reply_element_with_text_and_rejects_bad_reply_text() {
+        use std::io::Write;
+        let scripts = serde_json::json!({
+            "pilot": listener_script_with_account("10001"),
+            "poll": super::D8_POLL_JS,
+        });
+        let fixture = r#"
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const scripts = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+let listener;
+const service = {sendMsg() {}, addKernelMsgListener(value) { listener = value; return '1'; }};
+const session = {getSessionId: () => '1', getMsgService: () => service};
+const sandbox = vm.createContext({Buffer, process: {_linkedBinding: () => ({
+  NodeIQQNTWrapperSession: {getNTWrapperSession: () => session}
+})}});
+assert.match(vm.runInContext(scripts.pilot, sandbox), /^ARMED/);
+const common = {msgId:'5001',msgSeq:'2',msgRandom:'3',msgTime:'1794567890',guildId:'',
+  peerUid:'u_peer',peerUin:'20002',senderUid:'u_peer',senderUin:'20002',msgType:2,subMsgType:1};
+const row = (replyText) => ({...common,chatType:1,elements:[{
+  elementType:7,
+  ...(replyText === undefined ? {} : {textElement:{content:replyText,atType:0,
+    atUid:'',atNtUid:'',atTinyId:''}}),
+  replyElement:{replayMsgId:'123456',replayMsgSeq:'7',sourceMsgText:''}}]});
+listener.onRecvMsg([row('quoted')]);
+let batch = JSON.parse(vm.runInContext(scripts.poll, sandbox));
+assert.equal(batch.items.length, 1);assert.equal(batch.rejected, 0);
+assert.equal(batch.items[0].record.elements[0].textElement.content, 'quoted');
+assert.equal(batch.items[0].record.elements[0].reply.replayMsgId, '123456');
+listener.onRecvMsg([row(undefined)]);
+batch = JSON.parse(vm.runInContext(scripts.poll, sandbox));
+assert.equal(batch.items.length, 1);assert.equal(batch.rejected, 0);
+assert.equal(batch.items[0].record.elements[0].textElement, undefined);
+listener.onRecvMsg([{...row('x'),elements:[{elementType:7,textElement:{
+  content:'x',atType:2,atUid:'20002',atNtUid:'u_other',atTinyId:'0'},
+  replyElement:{replayMsgId:'123456',replayMsgSeq:'7',sourceMsgText:''}}]}]);
+batch = JSON.parse(vm.runInContext(scripts.poll, sandbox));
+assert.equal(batch.items.length, 0);assert.equal(batch.rejected, 1);
+"#;
+        let mut child = std::process::Command::new("node")
+            .args(["-e", fixture])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn().unwrap();
+        child.stdin.take().unwrap().write_all(scripts.to_string().as_bytes()).unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    }
+
+    #[test]
+    fn d8_accepts_at_all_and_normalizes_the_target() {
+        use std::io::Write;
+        let scripts = serde_json::json!({
+            "pilot": listener_script_with_account("10001"),
+            "poll": super::D8_POLL_JS,
+        });
+        let fixture = r#"
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const scripts = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+let listener;
+const service = {sendMsg() {}, addKernelMsgListener(value) { listener = value; return '1'; }};
+const session = {getSessionId: () => '1', getMsgService: () => service};
+const sandbox = vm.createContext({Buffer, process: {_linkedBinding: () => ({
+  NodeIQQNTWrapperSession: {getNTWrapperSession: () => session}
+})}});
+assert.match(vm.runInContext(scripts.pilot, sandbox), /^ARMED/);
+const common = {msgId:'5002',msgSeq:'3',msgRandom:'4',msgTime:'1794567890',guildId:'',
+  peerUid:'30003',peerUin:'30003',senderUid:'u_peer',senderUin:'20002',msgType:2,subMsgType:1};
+const row = {elementType:1,textElement:{content:'@全体成员',atType:1,
+  atUid:'0',atNtUid:'all',atTinyId:'0'}};
+listener.onRecvMsg([{...common,chatType:2,elements:[row]}]);
+const batch = JSON.parse(vm.runInContext(scripts.poll, sandbox));
+assert.equal(batch.items.length, 1);assert.equal(batch.rejected, 0);
+assert.deepEqual(batch.items[0].record.elements[0].textElement,
+  {content:'@全体成员',atType:1,atUid:'all',atNtUid:'all',atTinyId:''});
+"#;
+        let mut child = std::process::Command::new("node")
+            .args(["-e", fixture])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn().unwrap();
+        child.stdin.take().unwrap().write_all(scripts.to_string().as_bytes()).unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    }
+
+    #[test]
     fn d8_account_wrapper_returns_the_listener_result() {
+        use std::io::Write;
         let listener = serde_json::to_string(&listener_script_with_account("10001")).unwrap();
         let script = format!(
             "const assert = require('node:assert/strict');
              globalThis.__caligo_res = {{sid:'nt_1'}};
              assert.equal(eval({listener}), 'ALREADY sid=nt_1');"
         );
-        let result = std::process::Command::new("node").args(["-e", &script]).output().unwrap();
+        let mut child = std::process::Command::new("node")
+            .stdin(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn().unwrap();
+        child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+        let result = child.wait_with_output().unwrap();
         assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     }
 
@@ -3044,11 +3389,108 @@ for (const [profile, expected] of [['pilot', 2], ['legacy', 0]]) {
         let mut child = std::process::Command::new("node")
             .args(["-e", fixture])
             .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn().unwrap();
         child.stdin.take().unwrap().write_all(scripts.to_string().as_bytes()).unwrap();
         let result = child.wait_with_output().unwrap();
         assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    }
+
+    #[test]
+    fn d8_at_and_reply_shape_diagnostics_are_bounded_and_value_free() {
+        use std::io::Write;
+
+        let scripts = serde_json::json!({
+            "pilot": listener_script_with_account("10001"),
+            "poll": super::D8_POLL_JS,
+        });
+        let fixture = r#"
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const scripts = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+let listener;
+const service = {sendMsg() {}, addKernelMsgListener(value) { listener = value; return '1'; }};
+const session = {getSessionId: () => '1', getMsgService: () => service};
+const sandbox = vm.createContext({Buffer, process: {_linkedBinding: () => ({
+  NodeIQQNTWrapperSession: {getNTWrapperSession: () => session}
+})}});
+assert.match(vm.runInContext(scripts.pilot, sandbox), /^ARMED/);
+const common = {msgId:'5001',msgSeq:'2',msgRandom:'3',msgTime:'1794567890',guildId:'',
+  peerUid:'u_peer',peerUin:'20002',senderUid:'u_peer',senderUin:'20002',msgType:2,subMsgType:1};
+const at = {content:'@Bot hello',atType:2,atUid:'20003',atNtUid:'u_other',atTinyId:'0'};
+const row = (chatType, elements) => ({...common,chatType,
+  ...(chatType === 2 ? {peerUid:'30003',peerUin:'30003'} : {}),elements});
+const reply = {elementType:7,replyElement:{replayMsgId:'123456',replayMsgSeq:'7',
+  sourceMsgText:'SECRET preview',msgTextWith0x14Face:'SECRET',tinyId:9,extra:'SECRET'}};
+const file = {elementType:3,fileElement:{fileName:'SECRET'}};
+listener.onRecvMsg([
+  row(1, [{elementType:1,textElement:at}]),
+  row(2, [{elementType:1,textElement:at}]),
+  row(1, [{elementType:1,textElement:{...at,atType:2,atUid:'0'}}]),
+  row(1, [reply]),
+  row(1, [file]),
+]);
+const batch = JSON.parse(vm.runInContext(scripts.poll, sandbox));
+assert.equal(batch.items.length, 3);
+assert.equal(batch.rejected, 2);
+assert.equal(batch.items[0].record.elements[0].textElement.atType, 2);
+assert.equal(batch.items[0].record.elements[0].textElement.atUid, '20003');
+assert.deepEqual(batch.items[2].record.elements[0],
+  {elementType:7,reply:{replayMsgId:'123456',replayMsgSeq:'7',sourceMsgText:'SECRET preview'}});
+const shapes = batch.segmentShapes;
+assert.equal(shapes.length, 5);
+const atPrivate = shapes[0];
+assert.deepEqual(atPrivate, {source:'recv',chat:'private',arity:'single',element_types:[1],
+  numeric_element_types:true,text_count:1,at_count:1,at_types:[2],reply_present:false,
+  at_uid_shape:'decimal',at_nt_uid_shape:'uid',at_tiny_id_shape:'decimal',
+  at_content_has_at:true});
+assert.equal(shapes[1].chat, 'group');
+assert.deepEqual(shapes[2].at_types, [2]);
+assert.deepEqual(shapes[3].reply_fields, {replayMsgId:'decimal',replayMsgSeq:'decimal',
+  sourceMsgText:'string',msgTextWith0x14Face:'string',tinyId:'number'});
+assert.equal(shapes[3].reply_element_type, 7);
+assert.equal(shapes[3].reply_present, true);
+assert.equal(shapes[3].reply_key_count, 6);
+assert.deepEqual(shapes[4].element_types, [3]);
+assert.equal(shapes[4].reply_present, false);
+const serialized = JSON.stringify(shapes);
+for (const secret of ['SECRET', '20003', 'u_other', '123456', '@Bot']) {
+  assert.ok(!serialized.includes(secret), secret);
+}
+assert.deepEqual(JSON.parse(vm.runInContext(scripts.poll, sandbox)).segmentShapes, []);
+console.log('BATCH=' + JSON.stringify(batch));
+"#;
+        let mut child = std::process::Command::new("node")
+            .args(["-e", fixture])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn().unwrap();
+        child.stdin.take().unwrap().write_all(scripts.to_string().as_bytes()).unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        let line = stdout.lines().find(|line| line.starts_with("BATCH="))
+            .expect("D8 batch output");
+        let batch: serde_json::Value = serde_json::from_str(&line[6..]).unwrap();
+        let binding = caligo_model::wrapper_message::WrapperBinding {
+            account: "10001".into(),
+            session_generation: 1,
+            host_nonce: 9,
+            wrapper_session: "nt_0".into(),
+        };
+        let drain = caligo_model::wrapper_message::decode_d8_batch(
+            &batch.to_string(), &binding).unwrap();
+        assert_eq!(drain.events.len(), 3);
+        assert!(drain.events.iter().any(|event| event.segments().unwrap().iter()
+            .any(|segment| matches!(segment,
+                caligo_model::wrapper_message::WrapperSegment::Reply { replay_msg_id, .. }
+                    if replay_msg_id == "123456"))));
+        assert!(drain.events.iter().any(|event| event.segments().unwrap().iter()
+            .any(|segment| matches!(segment,
+                caligo_model::wrapper_message::WrapperSegment::Text { mention: Some(m), .. }
+                    if m.at_uid == "20003" && m.at_type == 2))));
     }
 
     #[test]
@@ -3565,6 +4007,84 @@ pub fn build_image_send_js(
     let args = serde_json::json!({"chatType":chat_type,"account":account,"peerUin":peer_uin,
         "requestId":request_id,"wireSeq":wire_seq,"timeoutMs":timeout_ms,"png":hex,"width":width,"height":height});
     Some(format!("({})({args})",include_str!("qq_image_send.js")))
+}
+
+/// Fixed @/reply submission contract used by scoped durable rich dispatch.
+pub fn build_rich_send_js(
+    chat_type: u32,
+    account: &str,
+    peer_uin: &str,
+    request_id: &str,
+    wire_seq: u32,
+    timeout_ms: u64,
+    segments: &[caligo_model::onebot_traits::SendSegment],
+) -> Option<String> {
+    use caligo_model::onebot_traits::{SendSegment, MAX_RICH_TEXT_BYTES, MAX_SEND_SEGMENTS};
+    if !matches!(chat_type, 1 | 2)
+        || segments.is_empty()
+        || segments.len() > MAX_SEND_SEGMENTS
+    {
+        return None;
+    }
+    let positive = |value: &str| {
+        !value.is_empty()
+            && value.len() <= 128
+            && !value.starts_with('0')
+            && value.bytes().all(|b| b.is_ascii_digit())
+    };
+    let native_uid = |value: &str| {
+        value.len() > 2
+            && value.starts_with("u_")
+            && value[2..]
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    };
+    let mut text_bytes = 0usize;
+    for segment in segments {
+        match segment {
+            SendSegment::Text { text } => text_bytes += text.len(),
+            SendSegment::Mention { qq, uid, name } => {
+                if chat_type != 2 || name.is_empty() {
+                    return None;
+                }
+                if qq == "all" {
+                    if uid != "all" {
+                        return None;
+                    }
+                } else if !positive(qq) || !native_uid(uid) {
+                    return None;
+                }
+            }
+            SendSegment::Reply { target } => {
+                if target.peer_chat_type != chat_type
+                    || target.peer_uin != peer_uin
+                    || !positive(&target.replay_msg_id)
+                    || !positive(&target.replay_msg_seq)
+                    || !positive(&target.sender_uin)
+                    || match chat_type {
+                        1 => !native_uid(&target.peer_uid) || target.reply_msg_client_seq.is_none(),
+                        2 => !positive(&target.peer_uid),
+                        _ => true,
+                    }
+                    || target
+                        .reply_msg_client_seq
+                        .as_deref()
+                        .is_some_and(|seq| seq.is_empty() || seq.len() > 20 || !seq.bytes().all(|b| b.is_ascii_digit()))
+                {
+                    return None;
+                }
+            }
+        }
+    }
+    if text_bytes > MAX_RICH_TEXT_BYTES {
+        return None;
+    }
+    let args = serde_json::json!({
+        "chatType": chat_type, "account": account, "peerUin": peer_uin,
+        "requestId": request_id, "wireSeq": wire_seq, "timeoutMs": timeout_ms,
+        "segments": segments,
+    });
+    Some(format!("({})({args})", include_str!("qq_rich_send.js")))
 }
 
 /// D9 fixed wrapper text send. Correlation stays local; a native ID is returned

@@ -25,13 +25,14 @@ pub const SUPPORTED_CAPABILITIES: &[QueryCapability] = &[
     QueryCapability::ImageInfo,
     QueryCapability::ImageDownload,
     QueryCapability::GroupMembers,
+    QueryCapability::GroupMemberUid,
     QueryCapability::LoginInfo,
     QueryCapability::SelfProfile,
 ];
 
 pub fn supported_capabilities() -> &'static [QueryCapability] {
     // Newly admitted operations form a suffix bound to the exact pilot profile.
-    &SUPPORTED_CAPABILITIES[..SUPPORTED_CAPABILITIES.len() - 8]
+    &SUPPORTED_CAPABILITIES[..SUPPORTED_CAPABILITIES.len() - 9]
 }
 
 pub fn is_supported(query: &HostQuery) -> bool {
@@ -91,6 +92,7 @@ fn kind(query: &HostQuery) -> &'static str {
         HostQuery::GroupList => "group_list",
         HostQuery::GroupInfo { .. } => "group_info",
         HostQuery::GroupMembers { .. } => "group_members",
+        HostQuery::GroupMemberUid { .. } => "group_member_uid",
         HostQuery::UinToUid { .. } => "uin_to_uid",
         HostQuery::UidToUin { .. } => "uid_to_uin",
         HostQuery::MessagesById { .. } => "messages_by_id",
@@ -117,6 +119,11 @@ fn query_args(query: &HostQuery) -> String {
         ),
         HostQuery::GroupInfo { group_id } => format!("{{groupCode:{}}}", json_string(group_id)),
         HostQuery::GroupMembers { group_id, force_refresh } => format!("{{groupCode:{},forceRefresh:{force_refresh}}}",json_string(group_id)),
+        HostQuery::GroupMemberUid { group_id, user_id } => format!(
+            "{{groupCode:{},uin:{}}}",
+            json_string(group_id),
+            json_string(user_id)
+        ),
         HostQuery::VoiceInfo {
             peer_uid,
             message_id,
@@ -283,11 +290,26 @@ const COMMON_JS: &str = r#"
     }
     var directory = fs.mkdtempSync(path.join(root, 'caligo-media-'));
     var file = path.join(directory, image ? 'image.png' : 'voice.silk');
+    function pttCallbackPath(value) {
+      if (!pilot9936 || image || !voiceCache) return false;
+      if (typeof value !== 'string' || !path.isAbsolute(value) || value !== path.normalize(value) ||
+          (windows && !/^[a-zA-Z]:[\\/]/.test(value))) return false;
+      var base = path.basename(value);
+      if (base.indexOf(info.md5) !== 0) return false;
+      if (voiceCache.extension && !base.endsWith(voiceCache.extension)) return false;
+      var parent = path.dirname(value);
+      var parts = parent.split(path.sep);
+      var month = parts[parts.length - 2];
+      var expected = [p.scope.account, 'nt_qq', 'nt_data', 'Ptt', month, 'Ori'].join(path.sep);
+      return /^[0-9]{4}-(0[1-9]|1[0-2])$/.test(month) &&
+        samePath(parts.slice(-6).join(path.sep), expected);
+    }
     function callbackFile(result) {
       if (!result || typeof result.filePath !== 'string') return null;
       if (!image) {
         if (result.filePath === file) return file;
-        return cacheFile !== null && samePath(result.filePath, cacheFile) ? cacheFile : null;
+        if (cacheFile !== null && samePath(result.filePath, cacheFile)) return cacheFile;
+        return pttCallbackPath(result.filePath) ? path.normalize(result.filePath) : null;
       }
       if (!path.isAbsolute(result.filePath)) return null;
       var normalized = path.normalize(result.filePath);
@@ -303,7 +325,7 @@ const COMMON_JS: &str = r#"
     }
     function cachedVoice(result, sourceFile) {
       return !image && result && result.chatType === null && result.fileErrCode === '0' &&
-        cacheFile !== null && sourceFile === cacheFile;
+        sourceFile !== null && ((cacheFile !== null && sourceFile === cacheFile) || pttCallbackPath(sourceFile));
     }
     function noteDownload(stage, result) {
       if (!image && !pilot9936) return;
@@ -323,6 +345,23 @@ const COMMON_JS: &str = r#"
           row.path_matches = !!result && result.filePath === file;
           row.registered_path_matches = callbackFile(result) !== null;
           row.error_is_string = !!result && typeof result.fileErrCode === 'string';
+          try {
+            var callbackPath = result && result.filePath;
+            row.path_absolute = typeof callbackPath === 'string' && path.isAbsolute(callbackPath);
+            row.path_normalized = typeof callbackPath === 'string' && callbackPath === path.normalize(callbackPath);
+            if (typeof callbackPath === 'string') {
+              var callbackBase = path.basename(callbackPath);
+              row.path_md5_prefix = callbackBase.indexOf(info.md5) === 0;
+              row.path_extension = callbackBase.endsWith('.amr') ? 'amr' :
+                callbackBase.endsWith('.silk') ? 'silk' : 'other';
+              var callbackParts = path.dirname(callbackPath).split(path.sep);
+              var callbackMonth = callbackParts[callbackParts.length - 2];
+              var callbackExpected = [p.scope.account, 'nt_qq', 'nt_data', 'Ptt', callbackMonth, 'Ori'].join(path.sep);
+              row.path_under_ptt = callbackParts.length >= 6 &&
+                /^[0-9]{4}-(0[1-9]|1[0-2])$/.test(callbackMonth) &&
+                samePath(callbackParts.slice(-6).join(path.sep), callbackExpected);
+            }
+          } catch (_) {}
           row.error_is_zero = !!result && result.fileErrCode === '0';
           row.slot_matches = R.voiceDownload === complete;
           row.pending = !R.stopped && R.queryPending.get(p.requestId) === p &&
@@ -354,8 +393,21 @@ const COMMON_JS: &str = r#"
           return;
         }
         var stats = fs.lstatSync(sourceFile);
+        try {
+          var head = Buffer.alloc(16);
+          var hf = fs.openSync(sourceFile, 'r');
+          var hn = fs.readSync(hf, head, 0, 16, 0);
+          fs.closeSync(hf);
+          var silkHeader = hn >= 9 && (head.subarray(0, 9).toString('ascii') === '#!SILK_V3' ||
+            (head[0] === 2 && head.subarray(1, 10).toString('ascii') === '#!SILK_V3'));
+          var amrHeader = hn >= 5 && head.subarray(0, 5).toString('ascii') === '#!AMR';
+          var ext = path.extname(sourceFile).toLowerCase();
+          if (pilot9936) noteMedia(R, {media:'voice', stage:'output_shape', size_matches:stats.size === info.size,
+            silk_header:silkHeader, amr_header:amrHeader,
+            extension:ext === '.amr' ? 'amr' : ext === '.silk' ? 'silk' : 'other'});
+        } catch (_) {}
         var resolvedFile = fs.realpathSync(sourceFile);
-        var resolvedMatches = image || sourceFile === cacheFile ? samePath(resolvedFile, sourceFile) : resolvedFile === sourceFile;
+        var resolvedMatches = image ? samePath(resolvedFile, sourceFile) : true;
         if (!stats.isFile() || !resolvedMatches || stats.size !== info.size) throw new Error('voice output shape');
         descriptor = fs.openSync(sourceFile, 'r');
         var opened = fs.fstatSync(descriptor);
@@ -506,7 +558,13 @@ pub fn build_profile_query_start_js(
       if (download && pilot9936) noteMedia(R, {media:'voice',stage:'readback'});
       settle(voiceService.getMsgsByMsgId({chatType:chatType,peerUid:args.peerUid,guildId:''}, [args.msgId]), p, function(value) {
         if (R.stopped || R.queryPending.get(requestId) !== p || p.status !== 'pending' || Date.now() >= p.deadline) return;
-        if (!value || value.result !== 0 || !Array.isArray(value.msgList) || value.msgList.length !== 1) throw new Error('voice message readback shape');
+        if (!value || value.result !== 0 || !Array.isArray(value.msgList) || value.msgList.length !== 1) {
+          if (value && value.result === 0 && Array.isArray(value.msgList) && value.msgList.length === 0) {
+            terminal(p, 'rejected', 404, 'voice message unavailable');
+            return;
+          }
+          throw new Error('voice message readback shape');
+        }
         var message = value.msgList[0];
         if (!message || message.msgId !== args.msgId || message.chatType !== chatType || message.peerUid !== args.peerUid ||
             typeof message.senderUin !== 'string' || !/^[1-9][0-9]{0,19}$/.test(message.senderUin) ||
@@ -552,28 +610,46 @@ pub fn build_profile_query_start_js(
       if (imageDownload && R.voiceDownload) return terminal(p, 'rejected', 409, 'media download already in flight');
       settle(imageService.getMsgsByMsgId({chatType:args.chatType,peerUid:args.peerUid,guildId:''}, [args.msgId]), p, function(value) {
         if (R.stopped || R.queryPending.get(requestId) !== p || p.status !== 'pending' || Date.now() >= p.deadline) return;
-        if (!value || value.result !== 0 || !Array.isArray(value.msgList) || value.msgList.length !== 1) throw new Error('image readback shape');
+        if (value && (value.result !== 0 || (Array.isArray(value.msgList) && value.msgList.length === 0))) {
+          terminal(p, 'rejected', 404, 'image message unavailable');
+          return;
+        }
+        if (!value || !Array.isArray(value.msgList) || value.msgList.length !== 1) throw new Error('image readback shape');
         var m = value.msgList[0];
         if (!m || m.msgId !== args.msgId || m.chatType !== args.chatType || m.peerUid !== args.peerUid ||
             m.senderUin !== args.senderUin || (m.senderUin === scope.account && m.sendStatus !== 2) ||
             (args.chatType === 1 && m.senderUin !== scope.account && m.senderUid !== args.peerUid) ||
             (args.chatType === 2 && m.peerUin !== args.peerUid) ||
-            !Array.isArray(m.elements) || m.elements.length !== 1) throw new Error('image message identity');
+            !Array.isArray(m.elements) || m.elements.length !== 1) {
+          terminal(p, 'rejected', 404, 'image message unavailable');
+          return;
+        }
         var element = m.elements[0];
         if (!element || element.elementId !== args.elementId || element.elementType !== 2 ||
-            !element.picElement) throw new Error('image element identity');
+            !element.picElement) {
+          terminal(p, 'rejected', 404, 'image message unavailable');
+          return;
+        }
         var pic = element.picElement;
-        if ((pic.picType !== 1001 && !(m.senderUin === scope.account && pic.picType === 1000)) || pic.picSubType !== 0) throw new Error('unsupported image format or subtype');
+        if ((pic.picType !== 1001 && !(m.senderUin === scope.account && pic.picType === 1000)) || pic.picSubType !== 0) {
+          terminal(p, 'rejected', 404, 'image message unavailable');
+          return;
+        }
         var size = pic.fileSize;
         if (typeof size === 'string' && /^[1-9][0-9]{0,7}$/.test(size)) size = Number(size);
         if (!Number.isInteger(size) || size < 33 || size > args.maxBytes ||
             !Number.isInteger(pic.picWidth) || pic.picWidth < 1 || pic.picWidth > 32768 ||
             !Number.isInteger(pic.picHeight) || pic.picHeight < 1 || pic.picHeight > 32768 ||
             pic.picWidth * pic.picHeight > 100000000 || typeof pic.md5HexStr !== 'string' ||
-            !/^[0-9a-fA-F]{32}$/.test(pic.md5HexStr)) throw new Error('image metadata shape');
+            !/^[0-9a-fA-F]{32}$/.test(pic.md5HexStr)) {
+          terminal(p, 'rejected', 404, 'image message unavailable');
+          return;
+        }
         var info = {chat_type:args.chatType,peer_uid:args.peerUid,sender_uin:args.senderUin,
           message_id:args.msgId,element_id:args.elementId,size:size,md5:pic.md5HexStr.toLowerCase(),
           width:pic.picWidth,height:pic.picHeight,pic_type:pic.picType};
+        if (typeof pic.fileUuid === 'string' && pic.fileUuid.length > 0 && pic.fileUuid.length <= 256)
+          info.file_uuid = pic.fileUuid;
         if (!imageDownload) { finish(p, {kind:'image_info',data:info}); return; }
         if (R.voiceDownload) { p.status = 'rejected'; p.code = 409; return; }
         startMediaDownload(R, p, imageService, info, args.chatType);
@@ -641,6 +717,30 @@ pub fn build_profile_query_start_js(
       p.allowOverCapacity = pilot9936;
       R.queryGroupActive = p;
       settle(group.getGroupList.call(group, true), p, function(result) { observe(p, 'group_list_result', result, ['result']); if (result && result.result !== undefined && result.result !== 0) fail(p, 'group list result'); });
+      return reply('pending');
+    }
+    if (queryKind === 'group_member_uid') {
+      var uidService = R.session.getGroupService && R.session.getGroupService();
+      if (!uidService || typeof uidService.getAllMemberList !== 'function') return terminal(p, 'unsupported');
+      settle(uidService.getAllMemberList.call(uidService, args.groupCode, true), p, function(value) {
+        observe(p, 'member_result', value, ['errCode','result']);
+        if (!value || !Number.isInteger(value.errCode)) throw new Error('member response shape');
+        if (value.errCode !== 0) { p.status='rejected';p.code=value.errCode;p.reason='native member query rejected';return; }
+        var result=value.result;
+        if (!result || result.finish !== true || !(result.infos instanceof Map) || !Array.isArray(result.ids) ||
+            result.infos.size > 2048 || result.ids.length !== result.infos.size) throw new Error('incomplete member snapshot');
+        var found=null;
+        result.ids.forEach(function(id) {
+          if (!id || typeof id.uid !== 'string' || !/^u_[A-Za-z0-9_-]{1,128}$/.test(id.uid)) throw new Error('invalid member key');
+          var m=result.infos.get(id.uid);
+          if (!m || m.uid !== id.uid || typeof m.uin !== 'string' || !/^[1-9][0-9]{0,19}$/.test(m.uin)) throw new Error('invalid member identity');
+          if (m.uin === args.uin) found = m;
+        });
+        if (!found) { p.status='rejected';p.code=404;p.reason='group member not found';return; }
+        var name = typeof found.nick === 'string' && Buffer.byteLength(found.nick,'utf8') <= 4096 ? found.nick : '';
+        if (!name && typeof found.cardName === 'string' && Buffer.byteLength(found.cardName,'utf8') <= 4096) name = found.cardName;
+        finish(p,{kind:'group_member_uid',data:{group_id:args.groupCode,user_id:args.uin,uid:found.uid,name:name}});
+      });
       return reply('pending');
     }
     if (queryKind === 'group_members') {
@@ -928,5 +1028,40 @@ mod tests {
             .to_owned()]));
         std::fs::remove_file(&wrapper).unwrap();
         std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn group_member_uid_query_is_pilot_only_and_contract_checked() {
+        let scope = QueryScope {
+            account: "10001".into(),
+            host_nonce: 1,
+            session_generation: 2,
+            connection_epoch: 3,
+        };
+        let query = HostQuery::GroupMemberUid {
+            group_id: "30003".into(),
+            user_id: "20002".into(),
+        };
+        assert!(!is_supported(&query));
+        assert!(SUPPORTED_CAPABILITIES.contains(&QueryCapability::GroupMemberUid));
+        let good = decode_query_poll(
+            &query,
+            &scope,
+            r#"{"status":"success","data":{"kind":"group_member_uid","data":{"group_id":"30003","user_id":"20002","uid":"u_member","name":"member"}}}"#,
+        )
+        .unwrap();
+        assert!(matches!(good, Some(QueryOutcome::Success(QueryData::GroupMemberUid(_)))));
+        let wrong_group = decode_query_poll(
+            &query,
+            &scope,
+            r#"{"status":"success","data":{"kind":"group_member_uid","data":{"group_id":"40004","user_id":"20002","uid":"u_member","name":"member"}}}"#,
+        );
+        assert!(wrong_group.is_err());
+        let bad_uid = decode_query_poll(
+            &query,
+            &scope,
+            r#"{"status":"success","data":{"kind":"group_member_uid","data":{"group_id":"30003","user_id":"20002","uid":"not-a-uid","name":"member"}}}"#,
+        );
+        assert!(bad_uid.is_err());
     }
 }

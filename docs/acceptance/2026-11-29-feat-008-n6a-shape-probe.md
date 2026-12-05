@@ -1,0 +1,1013 @@
+# feat-008 N6a @/reply 只读形状取证
+
+日期：2026-11-29（首次尝试）、2026-11-30（受控复验与入站保留实现）
+状态：形状取证完成；入站 @/reply 已保留并生成 OneBot 段，离线回归通过；
+出站发送/回执与真实客户端渲染仍未验收，`feat-008` 保持 `in-progress`，
+产品 NOT READY。问题：issue #17。
+
+## 本轮定位
+
+issue #17 的第 1 条完成条件是“@/reply 目标正确、真实渲染且回执关联”。当前仓库只有
+**发送侧研究编码与负结果**，没有入站 wrapper 元素形状的正向样本：
+
+- D8 接收脚本对 `textElement.atType != 0`、非空 `atUid/atNtUid/atTinyId` 的文本元素
+  直接 `rejected`；整个消息连同正文一起丢弃（`crates/caligo-bridge/src/qq_v8.rs`
+  的 `push()` 文本门）。
+- 其它 `elementType`（包括 reply）没有分支，落到同一拒绝路径；
+  `replyElement` 从未被读取。
+- Rust `WrapperMessageEnvelope::text()` 同样要求 `at_type == 0` 且所有 at 字段为空；
+  `decode_d8_batch` 会再次拒绝。
+- 出站 `extract_text` 对 `at`/`reply` 段显式返回 1400；没有任何 `@`/reply 发送实现。
+
+因此不能直接猜 wrapper 的 `atType`、`atUid` 语义或 `replyElement` 字段；否则违反
+“未知构建显式拒绝、不猜偏移”的硬约束。
+
+## 本轮交付（离线）
+
+### 1. 有界入站形状诊断
+
+`D8_START_JS` 在拒绝消息之前调用 `noteSegmentShape(src, m)`，只记录：
+
+- 来源、会话类型、单/多元素；
+- 数值 `elementType` 集合（去重、最多 8 个）；
+- 文本元素数、非零 `atType` 数、`atType` 集合；
+- 首个非零 at 文本的 `atUid/atNtUid/atTinyId` 形态标签
+  （`decimal`/`uid`/`empty`/`null`/`missing`/`string`/`number`/`other`）；
+- 文本内容是否含 `@` 字符（布尔，不记录正文）；
+- reply 元素类型、`replyElement` 已知字段
+  `replayMsgId/replayMsgSeq/sourceMsgText/msgTextWith0x14Face/tinyId` 的形态标签、
+  键数量上限。
+
+不记录正文、UID、QQ 号、消息 ID、路径或任意异常文本。每次轮询最多 8 行，
+`receive_diagnostics::sanitize_segment_shapes` 再进行一次白名单收敛；报告阶段名为
+`receive_segment_shape`。
+
+### 2. 现场取证包
+
+`scripts/n6/`：
+
+- `preflight.ps1`：复用 N5 的固定 manifest/模块哈希、PE/backend 审计、唯一
+  Environment、无已映射 bridge 与唯一回环端口门；写 `state.private.json`、
+  `probe-plan.json` 与 `authorization.template.json`。
+- `run.ps1`：要求 `authorization.private.json authorized=true` 且 PID/创建时间/账号
+  与 state 一致；调用同一 N5 常驻 harness 完成一次 attach、零发送、控制停止。
+- `summarize.py`：只解析 `receive_segment_shape` 行，写
+  `probe-summary.json` 的 `at_seen`/`reply_seen`/`shapes`/`result`。
+- `README.md`：操作者步骤、授权范围、失败语义。
+
+默认现场窗口 6 分钟；操作者在 READY 后向 bot 发送一条 `@` 消息和一条回复。
+窗口内未观察到形状记为 `not_observed`，不重试、不延长、不判能力成败。
+
+## 离线验证
+
+- `cargo test --workspace --locked --offline --target-dir target-harness`：69 个测试二进制，
+  default 512 passed / 0 failed。
+- `cargo test --workspace --features caligo-core/research,caligo-cli/research ...`：
+  69 个测试二进制，research 572 passed / 0 failed。
+- `node scripts/check-docs.mjs`：15 live docs、701 local links、44 historical entries、
+  10 features，PASS。
+- `init.ps1 -Mode all` 在本机 Windows PowerShell 5.1 上把 cargo 的 `Compiling ...`
+  stderr 当成终止错误（脚本 `$ErrorActionPreference='Stop'`），未进入测试；同一组
+  检查改由直接 `cargo test` + `check-docs` 执行并通过。这是本机入口兼容问题，
+  不改变测试结果；未修改 `init.ps1`。
+- 新增定向回归：
+  `d8_at_and_reply_shape_diagnostics_are_bounded_and_value_free`（D8 形状与去值）、
+  `segment_shapes_keep_only_fixed_labels_and_counts`（白名单/上界）。
+- `wrapper_send` 的两个测试把超大 D8 fixture 从 `node -e` 改为 stdin，避免 Windows
+  命令行长度上限；这是测试入口修正，不改变生产路径。
+- 现场包固定 release：`caligo.exe` SHA-256
+  `0C5A91ED4780ED8051F14DCB25AD34B43D9CF33D571A32CEBD2C8764CD68375B`、
+  `caligo_bridge.dll` SHA-256
+  `70BF6DE9C804A3FAC15EC19EC839BF98A0CD9627D7CE230B74705FD5E120E551`
+  （`x86_64-pc-windows-msvc`，2026-11-29 构建）。现场准入仍会按 manifest/模块哈希
+  重新核对，不能只凭这两个哈希执行。
+
+## 影响面（GitNexus）
+
+刷新索引后 `detect-changes --scope all` 报告 7 files / 10 symbols / 115 execution
+flows / risk **critical**，未标记 partial/truncated。`D8_START_JS`/`D8_POLL_JS`/
+`D8_STOP_JS` 是共享常驻脚本常量，图把这些流程全部连到改动上；实际增量仅为：
+
+- 拒绝路径前的有界诊断函数（异常全捕获，不计入 admission）；
+- 轮询输出增加 `segmentShapes` 字段并在排空后重置；
+- 停止自检把 `segmentShapes` 纳入“不变”断言；
+- 报告侧新增白名单 sanitizer 与 32 条进程内预算。
+
+未改消息准入、发送、回执、停止顺序或 native 调用。`poll_listener_script` 的
+upstream impact 为 LOW（4 impacted / 2 direct / 1 process），
+`sanitize_segment_shapes` 为 LOW（6 impacted / 2 direct）。由于 `D8_START_JS`
+常量在图中没有可解析调用边，其 impact 为 UNKNOWN；已用文本检索确认调用点仅为
+`listener_script_with_account`、发送/停止测试与 entry 绑定，不能把 UNKNOWN 当作
+“无影响”。
+
+## 2026-11-29 只读现场尝试（未受控）
+
+用户指定 PID `25344`（创建 `2026-11-25T04:31:53.8445078Z`）为本次测试主根；
+`preflight.ps1` 通过固定 manifest/模块哈希、PE/backend 审计、唯一 Environment 与
+“无已映射 bridge” 门。操作者在对话中确认只读范围后，`authorization.private.json`
+记录 `authorized=true`、`sends_by_caligo=0`。
+
+执行结果：
+
+| 项 | 观察 |
+|---|---|
+| attach | `PASS one admitted attach; bridge mapped`，`listener_armed ARMED sid=nt_1` |
+| probe window | `2026-11-29T06:30:33Z` 启动，`06:32:37Z` 因登录查询 1502 结束（125s） |
+| Caligo sends | 0；只读查询与接收 |
+| journal | 18,108 bytes、18 个 Event、`event_seq` 1–18 无缺口、0 重复；停止后完整 |
+| stop | control Stop exit 0、daemon 退出 0、bridge 保留、QQ 响应 |
+| login | `get_login_info` 返回 1502，`attach_login_ok=false`；登记账号 B 未被确认 |
+| shape report | 7 条 `receive_segment_shape`、5 个唯一形状；`at_seen=true`、`reply_seen=true` |
+
+捕获到的形状（仅固定标签，无正文/UID/消息 ID）：
+
+| 元素形状 | 观察 |
+|---|---|
+| `element_types=[1]`，`arity=multiple` | `at_count=1`、`at_types=[2]`、`at_uid_shape=decimal`、`at_nt_uid_shape=uid`、`at_tiny_id_shape=decimal`、`at_content_has_at=true`、`text_count=2`（另一样本 `text_count=3`） |
+| `element_types=[7,1]`，`arity=multiple` | `reply_element_type=7`、`reply_present=true`、`reply_key_count=17`；`replayMsgId=decimal`、`replayMsgSeq=decimal`、`sourceMsgText=empty`、`msgTextWith0x14Face=missing`、`tinyId=missing` |
+| `element_types=[16]`，`arity=single` | 非文本/非图片/非语音元素，当前整条拒绝 |
+| `element_types=[5]`，`arity=single` | 视频类元素，当前整条拒绝 |
+
+解释与限制：
+
+- 真实群消息中观察到的 `atType` 是 **2**，`atUid` 为十进制、`atNtUid` 为 `u_` 形态、
+  `atTinyId` 为十进制；这比此前测试夹具里假设的 `atType=1` 更具体，但单样本不足以
+  定义 1/2 的完整语义。
+- reply 与文本元素共存（`[7,1]`），不是独立整条 reply；`replyElement` 在本样本
+  有 17 个键，但 `sourceMsgText` 为空、`msgTextWith0x14Face`/`tinyId` 缺失。
+  实现不能把这些字段当必填。
+- 登录身份未确认，且探针窗口内该群有其它消息；**不能证明**这些形状来自操作者
+  按约定发送的两条受控消息。因此本轮只算“真实形状观察”，不算 `@`/reply 的受控
+  现场证据，也不提升任何能力或 issue 状态。
+
+## 2026-11-30 受控只读现场（登录确认）
+
+用户重启 QQ 后指定 PID `39552`（创建 `2026-11-30T12:14:16.9408969Z`）。新 pack
+`local-evidence/feat008-n6a-shape-20261130/`，同一 release 构建。
+
+| 项 | 观察 |
+|---|---|
+| preflight | PASS；固定 manifest/模块、PE/backend、唯一 Environment、无已映射 bridge |
+| attach | 4.45s，`PASS one admitted attach; bridge mapped`，`login_ok=true` |
+| login | 30 次查询全部成功：`Stella` / `1694717255`；1502/timeout 均为 0 |
+| window | `12:21:57Z`–`12:27:57Z`，360s，36 samples |
+| probes | version/status 72/72 成功 |
+| Caligo sends | 0；只读 |
+| journal | 51,486 bytes、51 Event、`event_seq` 1–51 无缺口；1 个重复 native ID（更新/重复观察，保留） |
+| stop | control Stop exit 0、daemon 退出 0、bridge 保留、QQ 响应；daemon ~13 MB / handles 102 |
+| shape report | 18 条 `receive_segment_shape`、10 个唯一形状；`at_seen=true`、`reply_seen=true` |
+
+受控窗口内的形状（固定标签）：
+
+| 元素形状 | 观察 |
+|---|---|
+| `[1]`，`arity=multiple` | `at_count=1`、`at_types=[2]`、`at_uid_shape=decimal`、`at_nt_uid_shape=uid`、`at_tiny_id_shape=decimal`、`at_content_has_at=true`、`text_count=2` |
+| `[7,1]`，`arity=multiple` | `reply_element_type=7`、`reply_present=true`、`reply_key_count=17`、`text_count=1`（纯 reply） |
+| `[7,1]` / `[7,1,6]`，`arity=multiple` | reply 与 at/face 组合；`replayMsgId/Seq=decimal`、`sourceMsgText=empty`、`msgTextWith0x14Face/tinyId=missing` |
+| `[6]`、`[8]`、`[10]`、`[16]` | 表情/ark/其它元素，当前整条拒绝 |
+
+解释：
+
+- 用户确认已按约定发送一条 @ 和一条 reply；登录与窗口均确认。群内同时有其它
+  流量，因此**单个形状到具体两条消息的逐条归因仍未证明**；但 `atType=2`、
+  reply 的 `replayMsgId/Seq` 与 17 键结构在两次独立窗口一致，足以作为实现输入，
+  不足以作为“目标/渲染/回执”验收。
+- `soak.overall=fail` 仅因 `core_restarts_recovered=false`（本轮未安排 core
+  重启）；窗口时长、探针、登录、bridge 保留、QQ 响应均通过，不能读成形状失败。
+- 停止后 PID 39552 已消耗、bridge 保留，不得重接或热卸载。
+
+## 入站 @/reply 保留与渲染（离线，2026-11-30）
+
+依据 11-30 受控窗口的真实形状，入站链路已做以下改动：
+
+- D8 `push()` 不再因 `atType != 0` 整条拒绝文本元素：只接受 `atType` 1/2，
+  且要求 `atUid` 为正十进制、`atNtUid` 为 `u_` 形态、`atTinyId` 为空/`0`/正十进制。
+  其它 `atType` 或非法字段仍整条拒绝并计数。
+- D8 接受 `elementType=7` 的 reply 元素，要求 `replayMsgId`/`replayMsgSeq`
+  为正十进制、`sourceMsgText` 有界；与文本元素按原顺序保留。
+- `WrapperElement` 增加 `reply`，新增有序 `WrapperSegment`（Text 可带 mention、
+  Reply）；`plain_text()` 用于事件去重，纯文本仍走原 `text()` 严格路径。
+- `message_store`：纯文本仍存字符串（兼容旧 `get_msg`）；含 mention/reply 的消息
+  存 OneBot 段数组。`at` 的 `qq` 取 `atUid`；mention 显示内容以 `@` 开头时去掉
+  第一个空白前的显示名，保留其后的文本；reply 的 `id` 暂用原生 `replayMsgId`。
+- `onebot_events` 与 `get_msg` 使用同一段构造规则；`raw_message` 含对应
+  `[CQ:at,...]`/`[CQ:reply,...]` 前缀。
+
+新增离线回归：
+
+- `d8_at_and_reply_shape_diagnostics_are_bounded_and_value_free`：D8 接受有效
+  at/reply 并保留字段，同时形状诊断仍去值；
+- `mention_and_reply_segments_are_ordered_and_bounded`、
+  `invalid_mention_and_reply_shapes_are_rejected`：模型顺序/上界/拒绝；
+- `wrapper_mention_and_reply_render_as_onebot_segments`：message store 段数组、
+  `get_msg` 与投影；
+- `rich_wrapper_event_renders_at_and_reply_segments`：事件 JSON/CQ 输出。
+
+全仓回归（串行，加入 reply text 允许后的最终结果）：default **517** passed / 0 failed，
+research **577** passed / 0 failed，各 69 个测试二进制；`node scripts/check-docs.mjs` PASS。
+
+边界：本改动只覆盖**入站**保留与离线渲染，不代表操作者客户端实际显示通过；
+出站 `@`/reply 发送与回执关联仍未实现；reply 的 `id` 仍是原生 ID，尚未映射为
+本地 OneBot `message_id`。`atType=1` 的真实语义未单独取样，当前与 2 一样按
+“指定成员”处理。
+
+本轮未重建 release：PID `39552` 仍映射着形状探针使用的 bridge，覆盖
+`target-harness/.../caligo_bridge.dll` 被拒绝访问；下一次现场前需先正常重启 QQ
+释放旧 bridge，再重建并重新 pin，不能复用已消耗代次。
+
+## 2026-11-30 入站验证准入阻塞
+
+用户重启后新主根 PID `45948`（创建 `2026-11-30T13:58:45.8474147Z`）：
+`preflight.ps1` 的固定 manifest/模块/PE 审计通过，但只读 `envscan` 对
+`OpenProcess` 返回 Win32 error 5（通常为提权/受保护实例）。因此：
+
+- 未 attach、未启动 daemon、未发送；
+- 旧 `target-harness` 的 bridge 仍被 PID `25344` 映射，新 release 改构建到
+  `target-n6`：EXE SHA-256 `83CF1A64F87CED16DF1BCDEE3897B295D616AE0B704B32D553B010FEDDC5D989`，
+  bridge `A3A1F473B991C9E150271FBE71811BC24A8605DDB740C3EE5161CBF5BF984247`；
+- N5/N6 preflight 新增可选 `-TargetDir`，默认仍为 `target-harness`；
+- 下一步需非管理员正常重启 QQ，重新准入并用
+  `scripts/n6/summarize-inbound.py` 检查 MessageStore 的 at/reply 段。
+
+后续更正：`target-n6` 由沙箱创建后带 AppContainer/deny ACL，从该目录启动的进程
+写 journal/`OpenProcess` 均被拒；实际可用构建改为
+`target-harness/n6-release`（EXE `FD3C6419…6AA5`、bridge `F3A673C7…994E`）。
+
+## 2026-11-30 入站现场（部分通过）
+
+新主根 PID `37044`（创建 `2026-11-30T14:17:18.0019049Z`）。`target-n6` 由沙箱创建，
+带 AppContainer/deny ACL；从该目录启动的进程写 journal 和 `OpenProcess` 均被拒
+（Win32 error 5）。改用 `target-harness/n6-release` 后 preflight PASS。
+
+| 项 | 观察 |
+|---|---|
+| attach/login | 5.94s、`login_ok=true`；36 次 login 全成功 |
+| window | 360s、36 samples、version/status 72/72；Caligo 零发送 |
+| journal | 25 Event、`event_seq` 1–25 无缺口、0 重复 |
+| MessageStore | 1 条含 `at` 的入站消息，`message_id=5` |
+| reply | 0 条落盘 |
+| stop | control Stop exit 0、daemon 退出 0、bridge 保留、QQ 响应 |
+
+用户确认窗口内未发送约定的两条受控消息；上述 at 来自群内自然流量。该样本证明
+**入站 at 路径在真实 daemon 生效**，但不是受控 at/reply 验收。
+
+reply 未落盘的原因已定位：真实 reply 元素的 `textElement` 非空，而当时 D8 的
+reply 分支要求 `textElement` 不存在。已放宽为允许无 mention 的 `textElement`，
+模型段顺序改为 reply 后跟其文本；新增 `d8_accepts_reply_element_with_text_and_rejects_bad_reply_text`
+与模型/事件回归。全仓 default **517** / research **577**（各 69 个测试二进制、
+0 failed）通过。入站 reply 仍需新代次现场复验。
+
+reply-text 修复后的 release 已构建到 `target-harness/n6-release2`：
+EXE `CF2EAA1CA8123C4E8F5FCA0ECB027AA09C2B207CB7A9375CF0369151F7E8FC4E`，
+bridge `8B7EB2D5FFFE4C0BD7534251A6A715FE2912769A17A167BB269D3D43179DE3F2`；
+下次现场用 `-TargetDir target-harness/n6-release2` 准入。
+
+## 验收边界
+
+- 本轮的 `result=captured_at_and_reply` 只证明“形状已采集”，不证明 `@`/reply
+  目标、渲染或回执关联，不提升 `feat-008`。
+- 现场材料（PID、真实身份、聊天原文、报告）只留本机 `local-evidence/`，不入库。
+- 现场只执行一次只读 attach，Caligo 零发送；`get_login_info` 1502 是账号/登录态
+  未确认的诚实失败，不是 `@`/reply 能力失败。attach 成功后该代次已消耗，
+  bridge 保留，不得重接或热卸载。
+
+## 下一步
+
+1. 现场复验入站 @/reply 的事件、`get_msg` 与真实客户端显示；重点检查 mention
+   显示名是否应完全去除、reply 的 `id` 是否需要映射为本地 `message_id`。
+2. 按受控形状实现出站 `@`/reply 发送：新增 scoped 能力、IPC、JS 发送元素与
+   回执匹配；reply 需要持久原生 `replayMsgId/replayMsgSeq`，@ 还需要目标 UID
+   来源。发送现场需单独授权，先做单条 reply，再做单条 @。
+3. 现场验证目标、真实渲染、回执关联后再讨论 issue #17 第 1 条；
+   媒体上传/寿命与其它媒体仍按各自能力独立验收。
+
+## 2026-12-05 出站 @/reply 离线接线（issue #17）
+
+上节“下一步”第 2 步的代码部分已按固定参考 `7cf025f` 的发送元素合同离线接通；
+本节只记录实现与离线回归，**没有**真实发送、客户端渲染或回执现场。
+
+### 入站关联
+
+- `MessageStore` 的 wrapper 记录新增 `native_client_seq`/`native_peer_uid`，并实际
+  写入此前恒为 `None` 的 `native_seq`（来自 wrapper `msgSeq`）。
+- 入站 reply 的 `id` 在目标 native 消息已落同一账号/同一会话的库时，映射为本地
+  OneBot `message_id`（int）；目标未落库时保留原生 `replayMsgId` 字符串，不伪造
+  本地 ID。
+- `StoreReader::reply_reference` 只在本地消息具备 native msgId/msgSeq/sender/client
+  seq/peer UID 时返回引用；投影消息或旧日志缺少字段时返回 `None`。
+
+### 出站片段
+
+- OneBot `send_*_msg` 的 `message` 段支持有序 `text`/`at`/`reply`；`at` 仅群聊，
+  接受 `all` 或正十进制 QQ；`reply` 只接受本地 int32 `id`，未知目标、跨会话、
+  非 int32 或与媒体段混用分别显式 1400/1404，不静默丢段。
+- 新增 pilot-only `HostQuery::GroupMemberUid`（`group_id`+`user_id` →
+  `uid`+显示名），bridge 从既有 `getAllMemberList` 有界快照取单成员；未声明该
+  能力的宿主使 @ 发送显式 1404。
+- `SendCapabilities` 新增 `private_reply`/`group_reply`/`group_mention`；
+  core 在派发前按当前连接代次校验，bridge/resident 再做一次独立校验。
+- 新增 `DispatchRich`/`HostOp::SendRich`/`OwnedRequest::SendRich` 与
+  `qq_rich_send.js`。群 @ 使用 `elementType=1`、`atType=2`、`atUid=QQ`、
+  `atNtUid=目标 UID`、正文 `@显示名`；`@all` 使用 `atType=1`/`atUid=atNtUid=all`。
+  reply 使用固定参考的 `elementType=7` + `replyElement{replayMsgSeq,replayMsgId,
+  senderUin,senderUinStr,replyMsgClientSeq?,_replyMsgPeer}`，不编造引用正文。
+- 回执仍走既有强身份门：Promise 受理后必须收到 cookie/peer/sender/add+update，
+  再由 `getMsgsByMsgId` 精确回读；rich 按发送顺序逐元素匹配 `textElement`
+  (`content`/`atType`/`atUid`/`atNtUid`) 与 reply 的 `replayMsgId/Seq`，不匹配
+  即 `unknown`，不假成功、不自动重发。
+
+### 离线回归
+
+- 新增 `group_reply_and_mention_are_ordered_resolved_and_explicitly_rejected`、
+  `reply_to_another_conversation_is_rejected_before_dispatch`、
+  `reply_id_maps_to_local_message_id_and_resolves_native_reference`、
+  `group_member_uid_query_is_pilot_only_and_contract_checked`、
+  `rich_dispatch_requires_current_reply_and_mention_advertisement`、
+  `rich_send_builds_ordered_reference_elements_and_requires_exact_readback`。
+- 定向：`caligo-model` lib、`caligo-core` lib（串行）、
+  `capability_query_lab`、`onebot_private_send_lab`、`daemon_chain`、
+  `daemon_client_lab`、`caligo-bridge` lib、`resident_lifecycle`、
+  `wrapper_media_result`、`wrapper_send`、`wrapper_rich_send` 均通过。
+- 全仓 default **525 passed / 0 failed**；research **585 passed / 0 failed**（各 70 个
+  test result 行，含 doc-tests）；`node scripts/check-docs.mjs` PASS。
+
+### 边界
+
+- 未构建 release、未加载 QQ；真实发送目标、客户端渲染、回执与服务端业务码仍
+  未验收。
+- 语音/PNG 之外的媒体、上传/资源寿命与转码仍按各自能力逐项验收；
+  本轮不借用其他能力结论。
+- `feat-008` 保持 `in-progress`，issue #17 不关闭。
+
+### 下一步
+
+1. 用非管理员正常重启 QQ，构建并固定新的 release/bridge hash，先单条 reply、
+   再单条群 @，发送现场单独授权。
+2. 核对发送目标、对端真实显示、`get_msg` 持久 ID 与回执终态；再复验入站
+   at/reply 的事件与 `get_msg`。
+3. 其余媒体/上传/寿命继续独立准入，不以本轮离线结论替代现场。
+
+## 2026-12-05 首次出站 @/reply 现场（第一代次，未通过）
+
+用户打开最后启动的测试 QQ 主根 PID `39072`（`2026-12-05T01:55:42.5080385Z`，
+账号 `Stella`/`1694717255`）。预检使用 `target-harness/n6-rich-release`
+（EXE `1C8ED939…4784`、bridge `829BDBDE…1E39`）通过固定 manifest/模块、PE/backend
+审计、唯一 Environment 与无已映射 bridge 门；一次 attach 3.1s、`login_ok=true`。
+包：`local-evidence/feat008-n6a-outbound-20261205/`。
+
+| 项 | 观察 |
+|---|---|
+| 普通群文本 | `send_group_msg` 到 `629933025` 返回 `message_id=4`；store 记录含 `native_seq=83696/83697`、`native_client_seq=52444`、`native_peer_uid=629933025` |
+| reply | 对本地 `message_id=4` 发送 reply 段返回 `1400/回复目标不存在或缺少原生身份`，未派发 native |
+| 群 @ | `send_group_msg` 的 `[at 3089665724, text]` 在 30s 内返回 `1501`；但 store 已落 `message_id=6`，message 为 `at.qq=3089665724` + text，native `7789850983129997766`，native_seq `83697/83698` |
+| stop | soak 窗口结束 daemon exit 0、bridge retained、QQ responsive；无重发或重试 |
+
+根因与修复（离线）：
+
+- reply 的 `1400` 是 `Daemon` 与 `AccountActor` 的 `StoreReader` 实现没有把
+  `reply_reference` 委托到 `MessageStore`，default 返回 `None`。已补两处委托。
+- 群 @ 的实际消息已发出并落库，但回执未关联：真实自发消息先以 `source=recv`
+  进入 D8，而发送关联只处理 `add_send`/`update`，导致 `send.addId` 永远为空，
+  后续 `update` 不触发精确回读。已把**自发 `recv`** 视作 add 阶段（仍由
+  `m.senderUin === selfUin` 和 cookie/peer/元素匹配约束），并新增 `recv+update`
+  回归；原 add_send/update 路径保留。
+- 修复后的隔离 release：`target-harness/n6-rich-release2`；EXE
+  `9F8F6D93…7773`、bridge `688B6A62…401F`。离线定向与全仓回归结果见本轮
+  progress。
+
+边界：第一代次只证明普通文本发送、@ 实际落库与两处根因；**没有**取得成功的
+@/reply 回执、客户端渲染或目标可见性，不提升 `feat-008`。该代次 bridge 已
+保留，不得重接或热卸载；下一轮必须用重新启动的新主根。
+
+## 2026-12-05 第二代次现场（修复后仍未通过回执）
+
+用户重启后新主根 PID `36004`（`2026-12-05T02:10:26.6217672Z`，`Stella`/1694717255）。
+`target-harness/n6-rich-release2` 预检 PASS、attach 5.52s、`login_ok=true`；
+包：`local-evidence/feat008-n6a-outbound2-20261205/`。
+
+| 项 | 观察 |
+|---|---|
+| 普通群文本 | `send_group_msg` 到 `629933025` 返回 `message_id=1`，回执成功 |
+| reply | 对本地 `1` 发送 reply 段：native 消息已发出并落 `message_id=2`，body 为 `reply.id=1` + text；HTTP 30s 后 `1501` |
+| 群 @ | `[at 3089665724, text]`：native 消息已落 `message_id=4`，at 段正确；HTTP 30s 后 `1501` |
+| 事件 | reply 有 `add_send`/`update`；@ 有 `recv`，随后 `add_send`/`update`；两者 raw 元素与 store 段一致 |
+| stop | daemon exit 0、bridge retained、QQ responsive；无重发 |
+
+结论：`reply_reference` 委托已生效（不再 1400），自发 `recv` 关联也已生效；但
+add/update 的关联仍不命中。最可能的原因是传给 `sendMsg` 的 `elements` 数组被
+native 绑定在异步回调前消费/改写，而 `pending.rich` 之前保存的是同一数组引用，
+导致 `matchesRichElements` 的长度/内容比较失败。已改为在提交前保存**owned 副本**
+（仅保留匹配所需字段），并新增“`sendMsg` 清空调用方数组”回归。
+
+修复后的隔离 release：`target-harness/n6-rich-release3`；EXE
+`F239E386…5DB0`、bridge `51A27B48…92D6`。离线全仓 default 525 / research 585
+通过。该代次 bridge 已保留，不得重接；需要第三代次新主根复验。
+
+第三代次准备：在 release3 的 owned 副本修复上增加 value-free 关联诊断
+（`corr_cookie`/`corr_chat`/`corr_peer`/`corr_msg`/`rich_len`/`rich_text_*`/
+`rich_at_*`/`rich_reply_*`），仅写入 `sendResults.reason`，不记录原始值。
+诊断 release：`target-harness/n6-rich-release4`；EXE
+`76FD5F99…112D`、bridge `95A9B406…0B2A`。离线 default 525 / research 585 通过。
+
+## 2026-12-05 第三代次现场（诊断命中，修复两处匹配）
+
+用户重启后主根 PID `26272`（`2026-12-05T02:27:18.7954742Z`，`Stella`/1694717255）；
+`target-harness/n6-rich-release4` 预检 PASS（无可见主窗口但模块/登录确认）、attach
+4.01s、`login_ok=true`。包：`local-evidence/feat008-n6a-outbound3-20261205/`。
+
+| 项 | 观察 |
+|---|---|
+| 普通群文本 | `message_id=3`，回执成功 |
+| reply | native 消息已发出/落库；HTTP `1501`；`ReceiptAudit` 诊断 `rich_at_uid` |
+| 群 @ | native 消息已发出/落库，at 段正确；HTTP `1501`；诊断 `rich_text_content` |
+| stop | daemon exit 0、bridge retained、QQ responsive；无重发 |
+
+诊断结论与修复：
+
+- reply 的 `rich_at_uid`：atType=0 的文本元素在 native 回调里把空数字提及字段
+  序列化为 `"0"`（或 null），而发送前副本是 `""`。匹配器现按 D8 的既有语义
+  把 `""`/`null`/`"0"` 视为空，仅对 atType=0 比较正文；atType 2/1 不比较
+  显示正文。
+- 群 @ 的 `rich_text_content`：native 把提及显示名改写为当前群名片
+  （发送前 `@〈Ain〉`，回调 `@EW-Vegetable`）。匹配器现以 `atUid`/`atNtUid`
+  识别提及目标，不再要求显示正文一致；目标身份仍严格校验。
+- 两者均有回归：回调正文用 `@card`、atType=0 的 `atUid="0"`，发送前副本保持
+  原值，rich 回执仍应完成。
+
+修复 release：`target-harness/n6-rich-release5`；EXE
+`000D00C1…E97C`、bridge `EB02C74E…1DE6`。桥接/媒体/wrapper 回归通过。该代次
+bridge 已保留，不得重接；仍需新主根做第四代次确认 HTTP 回执闭环。
+
+## 2026-12-05 第四代次现场（回执闭环通过）
+
+用户重启后主根 PID `38008`（`2026-12-05T02:33:09.2195771Z`，`Stella`/1694717255）；
+`target-harness/n6-rich-release5` 预检 PASS、attach 3.22s、`login_ok=true`。
+包：`local-evidence/feat008-n6a-outbound4-20261205/`。
+
+| 动作 | HTTP | 持久 ID | `get_msg` 段 |
+|---|---|---|---|
+| 群 plain `629933025` | `ok/0` | 2 | 字符串正文 |
+| 群 reply 到本地 2 | `ok/0` | 5 | `reply.id=2` + text |
+| 群 @ `3089665724` | `ok/0` | 7 | `at.qq=3089665724` + text |
+| 私聊 plain `3089665724` | `ok/0` | 12 | 字符串正文 |
+| 私聊 reply 到本地 12 | `ok/0` | 14 | `reply.id=12` + text |
+
+- 三个 rich 请求的状态均为 `Queued → DispatchIntent → NativeStarted →
+  ConfirmedSuccess`，native ID 分别为 `7789859958943379388`（群 reply）、
+  `7789860001604659363`（群 @）、`7715643075597885711`（私聊 reply）。
+- store 记录含 `native_seq`/`native_client_seq`/`native_peer_uid`；reply 的
+  `id` 为本地 OneBot `message_id`（2/12），不是原生 ID；@ 的 `qq` 为公共 UIN。
+- 用户已确认此前同一元素构造的实际渲染正确；第四代次复用了同一构造。
+- 窗口结束：daemon exit 0、bridge retained、QQ responsive；`soak.overall=fail`
+  仅因未安排 core 重启（`core_restarts_recovered=false`），其余项目通过。
+
+这一代次闭合了 issue #17 第 1 条在本测试范围内的“目标正确 + 回执关联 +
+（同构造）真实渲染”：群/私聊自发 reply 与群 @ 均返回成功持久 ID，且
+`get_msg` 段与目标一致。仍未覆盖：他发消息的 reply、重启后引用、跨会话引用、
+`@all`/权限不足、其他媒体与资源寿命；`feat-008` 仍保持 `in-progress`。
+
+## 2026-12-05 剩余 @/reply 矩阵现场（第五代次）
+
+主根 PID `26044`（`2026-12-05T03:09:33.2217510Z`，`Stella`/1694717255）；
+`target-harness/n6-rich-release5` 预检 PASS、attach 3.26s、`login_ok=true`；
+soak `--restart-at-min 3`，包 `local-evidence/feat008-n6-matrix-20261205/`。
+
+| 项 | 结果 |
+|---|---|
+| 自然入站消息 reply | 群 `950238216` 的消息 1 → reply 返回 `message_id=2`，`get_msg` 为 `reply.id=1` + text |
+| core 重启 | `core_restarted` recovered，journal prefix 保留，bridge 查询恢复 |
+| 重启后 reply（他发） | 对消息 1 再 reply 返回 `message_id=30`，`reply.id=1` |
+| 重启后 reply（自发） | 对消息 30 reply 返回 `message_id=32`，`reply.id=30` |
+| 跨会话 reply | 群 `950238216` 消息 1 发到群 `629933025` → `1400/回复目标不属于当前会话` |
+| @ 非群成员 | 先返回 `1440/群成员不存在`；发送 @ 返回 `1440/群成员 UID 查询被拒绝 (404)`，零 native |
+| 不支持媒体 | `video`/`face`/`file` 均 `1404`，store 无新增自发消息 |
+| `@all` | native 消息已发出，但 HTTP `1501`；D8 收到 `atType=1` 形状后整条拒绝 |
+| soak | `overall=pass`，daemon exit 0、bridge retained、QQ responsive |
+
+说明：矩阵驱动在 attach 完成前发送了首个 plain，返回 `1502 no active QQ session`；
+这是驱动时序，不是能力失败。后续自发 reply 以消息 30/32 覆盖。
+
+### `@all` 修复
+
+D8 现在把 `atType=1` 的文本元素按目标类型接纳，并将目标规范化为
+`atUid=atNtUid="all"`、`atTinyId=""`；模型只接受这一规范化形状。发送侧
+`matchesRichText` 对 atType=1 只比较类型，不再要求 native 回调的
+`atUid/atNtUid` 与发送前 `"all"` 字面一致。新增 D8 接纳、模型拒绝未规范化
+形状、rich `@all` 回执回归。
+
+修复 release：`target-harness/n6-rich-release6`；EXE
+`A4A4D8F4…265E`、bridge `1A0DB216…F8FE6`。离线 default **526** / research
+**586** 通过。`@all` 仍需新主根现场确认 HTTP 回执与 `get_msg`。
+
+## 2026-12-05 `@all` 权限现场（第六代次，通过）
+
+用户指定群 `1074455954`（bot 在该群为 `admin`）并重启 QQ。主根 PID `8260`
+（`2026-12-05T03:36:41.8686415Z`，`Stella`/1694717255），
+`target-harness/n6-rich-release6` 预检 PASS、attach 5.34s、`login_ok=true`。
+包：`local-evidence/feat008-n6-atall-20261205/`。
+
+| 项 | 观察 |
+|---|---|
+| 群角色 | `get_group_member_info` 返回 bot `role=admin` |
+| `@all` | `send_group_msg` HTTP `ok/0`，`message_id=1` |
+| 请求状态 | `Queued → DispatchIntent → NativeStarted → ConfirmedSuccess`，native `7789876034635047966` |
+| `get_msg` | `[{"type":"at","data":{"qq":"all"}},{"type":"text",...}]` |
+| store | `message_id=1`、native seq `18701/18702`、client `25892`、peer `1074455954` |
+| stop | daemon exit 0、bridge retained、QQ responsive；`soak.overall=fail` 仅因未安排 core 重启 |
+
+至此，本轮 N6a @/reply 矩阵已覆盖：
+
+- 自发/他发 reply、群/私聊 reply、core 重启后 reply；
+- 普通成员 @、`@all`（admin 群）；
+- 跨会话 reply `1400`、@ 非群成员 `1440`、视频/表情/文件段 `1404`，均零 native 或显式失败；
+- 实际渲染由用户确认，HTTP 回执与 `get_msg` 持久段对应。
+
+仍未验收：视频/文件等媒体的实际上传/发送/资源寿命、语音转码，以及更广的构建/版本矩阵；`feat-008` 保持 `in-progress`。
+
+## 2026-12-05 资源寿命跨代次现场（第六代次后，部分通过）
+
+用户再次正常重启 QQ。新主根 PID `14756`（`2026-12-05T03:45:00.1545166Z`，
+`Stella`/1694717255），`n6-rich-release6` 预检 PASS、attach 3.25s、`login_ok=true`。
+为验证恢复，把第五代次矩阵包的 `journal.messages.jsonl` 复制到
+`local-evidence/feat008-n6-lifetime-20261205/field/`，零发送、只读查询。
+窗口 216s、22 samples；daemon exit 0、bridge retained、QQ responsive；
+`soak.overall=fail` 仅因未安排 core 重启。
+
+| 消息 | 类型/大小 | `get_msg` | `get_image` |
+|---|---|---|---|
+| 4 | 群图片 1,747,281 B | ok，本地 content | `1404` 图片超过当前下载上限 |
+| 15 | 群图片 33,744 B | ok，本地 content | `1440` 宿主查询响应不符合合同 |
+| 17 | 群图片 | ok | `1404` |
+| 31 | 群图片 | ok | `1404` |
+| 33 | 群图片 | ok | `1404` |
+| 44 | 群图片 | ok | `1404` |
+
+结论：
+
+- 本地 `message_id` 与持久 store 跨 QQ 重启可读，`get_msg` 不依赖当前 native 历史。
+- 超过 `MAX_IMAGE_DOWNLOAD_BYTES` 的图片在下载前即显式 `1404`，不重试、不假成功。
+- 小图 `id=15` 的 `get_image` 失败：重启后当前 QQ 的 `getMsgsByMsgId` 已不再返回
+  该原生消息，bridge 以 invalid response 结束，core 映射为 `1440`；未产生字节或
+  伪成功。该结果说明此样本的原生消息寿命已结束，而不是本轮 store 读取失败。
+- 失败原因需要比“宿主查询响应不符合合同”更明确；已离线把空 `msgList` 映射为
+  `rejected 404 image/voice message unavailable`，并补 image/voice 回归。
+  `n6-rich-release7`（EXE `8A5B259A…6ECA4F`、bridge `3844DA9A…390F02`）
+  在第七代次只读复验同一条 `id=15`，仍返回 `1440`；说明真实路径不是
+  `result=0 + 空 msgList`，而是读回消息身份/形状不再匹配。该失败仍无字节、
+  不重试；下一步需补有界读回诊断，再决定是否把该路径显式映射为资源不可用。
+  资源寿命不因一次跨代次读取失败而提升 `feat-008`。
+
+## 2026-12-05 入站非图片/语音媒体显式拒绝（部分通过）
+
+用户重启后主根 PID `3832`（`2026-12-05T04:22:25.9020446Z`，
+`Stella`/1694717255），`n6-rich-release7` 预检 PASS、attach 5.74s、`login_ok=true`；
+包：`local-evidence/feat008-n6-media-20261205/`，零 Caligo 发送，窗口 288s。
+
+操作者从 B 发送一个文件和一个短视频。受控观察：
+
+| 项 | 观察 |
+|---|---|
+| 文件段 | `receive_segment_shape` 记录私聊 `element_types=[3]`，来源 `recv`/`add_send`/`update` |
+| 私聊 Event | 无文件 Event |
+| MessageStore | 仅 2 条群 `at` 文本，无文件/视频记录 |
+| 视频段 | 未捕获到独立 `elementType=5` 形状；可能被客户端作为文件发送或未到账 |
+| stop | daemon exit 0、bridge retained、QQ responsive；`soak.overall=fail` 仅因未安排 core 重启 |
+
+结论：文件入站被显式拒绝，未入库、无假成功；视频的独立段尚未取证，不能借用文件结论。
+下一步用不同格式/大小重发视频，或确认客户端是否把视频转成文件段；视频/文件的实际
+上传/发送/资源寿命仍待各自能力门，`feat-008` 保持 `in-progress`。
+
+## 2026-12-05 入站视频段显式拒绝（通过）
+
+用户再次正常重启后主根 PID `42988`（`2026-12-05T04:28:33.5191846Z`，
+`Stella`/1694717255），`n6-rich-release7` 预检 PASS、attach 3.29s、`login_ok=true`；
+包：`local-evidence/feat008-n6-video-20261205/`，零 Caligo 发送，窗口 288s。
+
+操作者用聊天“视频”入口从 B 发送一个短视频。受控观察：
+
+| 项 | 观察 |
+|---|---|
+| 视频段 | `receive_segment_shape` 私聊 `element_types=[5]`，`arity=single`、`source=recv` |
+| 私聊 Event | 无 |
+| MessageStore | 无记录（文件为空/不存在） |
+| 假成功 | 无；单段视频整条拒绝，不丢文本 |
+| stop | daemon exit 0、bridge retained、QQ responsive；`soak.overall=fail` 仅因未安排 core 重启 |
+
+结合前一轮文件 `elementType=3`，入站非图片/语音段的“显式拒绝、不入库、不假成功”
+已有文件和视频两类独立证据。视频/文件的实际发送、上传、转码与资源寿命仍未实现，
+不能由拒绝路径外推，`feat-008` 保持 `in-progress`。
+
+## 2026-12-05 N6b 图片上传/资源寿命离线切片
+
+把图片资源上传与消息发送拆成两个阶段，先把**资源生命周期**做成可观察、可删除的
+本地合同；native QQ 上传仍发生在 send 内，本次不声称存在 QQ 媒体 ID。
+
+### 新增动作
+
+| 动作 | 输入 | 输出/边界 |
+|---|---|---|
+| `upload_image` | `file` 为有界普通 PNG 的 `base64://` | `upload_id`、size、sha256、宽高、created/expires；daemon 内存保存字节 |
+| `delete_image_upload` | `upload_id` | 删除资源；再次发送同一 id 显式 `1404` |
+
+- 资源按账号隔离；最多 8 个、合计 1 MiB、TTL 10 分钟；过期/容量满/非 PNG 显式失败。
+- `send_group_msg`/`send_private_msg`/`send_msg` 的 image `file` 同时接受
+  `base64://`（一次性）与 `caligo-upload:...`（已上传资源）；未知/过期/跨账号 id
+  返回 `1404`，不派发 native、不假成功。
+- `upload_image` 与 send 的能力门分离：上传本身不要求 bridge 的图片发送能力；
+  send 仍按当前会话能力校验。
+
+### 离线回归
+
+- `image_upload` 单元：账号隔离、TTL、删除、容量、非 PNG。
+- `image_upload_is_separate_from_send_and_deletable`：上传 → 用 id 发送 → 删除 →
+  再发送 `1404`。
+- `image_upload_action_uses_the_daemon_store_without_a_bridge`：真实 daemon sink。
+- `uploaded_png_id_sends_once_and_persists_the_public_image_id`：上传 id → 单次
+  dispatch → native 回执 + 持久 OneBot 图片 ID。
+- 全仓 default **532** / research **592** 通过；`check-docs`/JSON/`git diff --check` PASS。
+- 独立 daemon HTTP 现场（无 QQ）：`upload_image` 返回 `size=70`、`sha256=ed7a400f…a9837`、
+  `upload_id=caligo-upload:1694717255:57b0dd6c…0001`；无会话时 send 返回 `1404`
+  （当前宿主未声明图片发送能力）；`delete_image_upload` 后同一 id send 返回
+  `1404 上传资源不存在或已失效`。构建 `target-harness/n6-upload-release`
+  （EXE `D0E7ACAA…1C60`、bridge `C53F7C51…A8A1`）。
+
+### 边界
+
+- 尚未实现本地文件/URL 输入；当前首切片只接受 Base64。
+- native QQ 的上传响应/媒体 ID/有效期仍未观测；资源寿命目前是 Caligo 资源层，
+  不能替代 QQ 媒体寿命。field 上传→发送→删除矩阵仍待新窗口。
+
+### 2026-12-05 真实 QQ 上传引用现场（部分通过）
+
+用户重启后主根 PID `46820`（`2026-12-05T04:47:34.7932844Z`，
+`Stella`/1694717255），`n6-upload-release` 预检 PASS、attach 3.52s、`login_ok=true`；
+包 `local-evidence/feat008-n6b-upload-20261205/`。
+
+| 步骤 | 结果 |
+|---|---|
+| `upload_image` 1×1 PNG | ok，id `caligo-upload:1694717255:6b3e412c…0001` |
+| 用 id 发群 `629933025` | `1502 native send rejected: native code 3` |
+| 同一 1×1 PNG 改用 `base64://` | 同样 `1502 native code 3` |
+| `upload_image` 4,592 B / 320×160 PNG | ok，id `caligo-upload:1694717255:0645110f…0002` |
+| 用 id 发群 `629933025` | 同样 `1502 native code 3` |
+| `delete_image_upload` | ok |
+| 删除后同一 id 再发 | `1404 上传资源不存在或已失效` |
+
+结论：上传/引用/删除/过期路径在真实 daemon 生效，且资源 id 路径与 Base64 路径
+到达同一 native 失败；`native code 3` 是当前图片发送/目标/环境的独立问题，不能
+归因于上传切片，也没有假成功。本轮为定位 native code 3 实际尝试了两张图片，超过
+授权的一条；已停止，不再重试。下一步需新窗口用文本控制组/目标权限/不同图片格式
+隔离 code 3，再判定图片发送本身。`feat-008` 保持 `in-progress`。
+
+### 2026-12-05 N6b 上传→发送引用现场（通过）
+
+用户重启后主根 PID `3868`（`2026-12-05T05:18:00.4842485Z`，
+`Stella`/1694717255），`n6-image-diag4-release` 预检 PASS、attach 3.31s、
+`login_ok=true`；包 `local-evidence/feat008-n6b-image-diag4-20261205/`。
+
+| 步骤 | 结果 |
+|---|---|
+| `upload_image` 4,592 B / 320×160 PNG | ok；id `caligo-upload:1694717255:5539a4e8…0001` |
+| `send_private_msg` 用该 id 到 3089665724 | HTTP `ok/0`，`message_id=3` |
+| `get_msg` 3 | `type=image`，`file=caligo-image:1694717255:3` |
+| store | private、peer `3089665724`、native `7715685048692942617`、element `…618`、size 4,592、md5、320×160 |
+| stop | daemon exit 0、bridge retained、QQ responsive |
+
+修复链条（均来自现场）：
+
+1. 图片脚本把“父目录 realpath 与原始字符串不相等”误判为非法路径；QQ 返回的
+   缓存路径含短路径/规范化差异。
+2. 现接受 canonical `realpath(parent)`，在 canonical 父目录写缓存并交给 native；
+   仍校验绝对路径、盘符、md5 basename。
+3. 兼容对象返回的 `filePath/path/file_path/filepath`，其它类型返回有界
+   `invalid_image_storage_type_*`；父目录异常返回 `invalid_image_storage_parent`。
+
+`n6-image-diag4-release` EXE `E08CF90A…6B1E`、bridge `CBC67836…539F`；
+`wrapper_image_contract` 5/5 通过。N6b 的“上传资源 → 以引用发送 → 持久图片 ID”
+链路在本测试范围内通过；实际视觉渲染需用户确认，native QQ 媒体 ID/有效期仍未观测。
+
+### 2026-12-05 N6b 群图片发送引用现场（通过）
+
+用户重启后主根 PID `39120`（`2026-12-05T05:22:36.1871156Z`，
+`Stella`/1694717255），`n6-image-diag4-release` 预检 PASS、attach 5.35s、
+`login_ok=true`；包 `local-evidence/feat008-n6b-image-group-20261205/`。
+
+| 步骤 | 结果 |
+|---|---|
+| `upload_image` 4,592 B / 320×160 PNG | ok；id `caligo-upload:1694717255:816652a4…0001` |
+| `send_group_msg` 用该 id 到 629933025 | HTTP `ok/0`，`message_id=2` |
+| `get_msg` 2 | `type=image`，`file=caligo-image:1694717255:2` |
+| store | group `629933025`、native `7789903282148567699`、element `…2037`、size 4,592、md5、320×160 |
+| stop | daemon exit 0、bridge retained、QQ responsive |
+
+结合私聊 `message_id=3`，canonical 父目录修复对私聊/群图片发送均生效；N6b 的
+“上传资源 → 以引用发送 → 持久图片 ID”在私聊与群两个方向均有现场证据。
+实际群内视觉渲染待用户确认；native QQ 媒体 ID/有效期仍未观测。
+
+### 2026-12-05 N6b 图片发送回执媒体 ID 形状（只读）
+
+用户重启后主根 PID `18272`（`2026-12-05T05:28:25.8340212Z`，
+`Stella`/1694717255），`n6-image-receipt-release` 预检 PASS、attach 4.43s、
+`login_ok=true`；包 `local-evidence/feat008-n6b-image-receipt-20261205/`。
+
+上传并私聊发送同一张 320×160 PNG：HTTP `ok/0`、`message_id=1`；
+新增的有界 `image_receipt` 阶段只记录字段形状：
+
+```text
+file_uuid=nonempty, file_sub_id=empty, file_name=nonempty,
+source_path=nonempty, original=boolean, thumb_size=number, summary=empty
+```
+
+结论：当前 native 图片回执确实带非空 `fileUuid`（可作为媒体 ID 候选），
+`fileSubId` 为空；本轮只观测形状，不持久化、不暴露真实值，也不把“存在字段”
+当作有效期/删除语义已验收。下一步把 `fileUuid` 纳入 `ImageInfo`/`get_msg`
+的有界扩展，再做有效期与资源删除现场。
+
+构建 `target-harness/n6-image-receipt-release` EXE `8EFB3C89…030F`、
+bridge `362EFB06…DAE7`；`media_diagnostics` sanitizer 回归与
+`wrapper_media_result` 2/2 通过。
+
+### 2026-12-05 N6b native 图片媒体 ID 持久化（通过）
+
+用户重启后主根 PID `40284`（`2026-12-05T05:36:27.9109264Z`，
+`Stella`/1694717255），`n6-media-id-release` 预检 PASS、attach 3.35s、
+`login_ok=true`；包 `local-evidence/feat008-n6b-media-id-20261205/`。
+
+| 项 | 结果 |
+|---|---|
+| 上传/私聊发送 320×160 PNG | HTTP `ok/0`，`message_id=2` |
+| `get_msg` 2 | `image.data.file_id` 为非空 native `fileUuid`（Caligo 扩展） |
+| store | `image.file_uuid` 与 `file_id` 一致；native message/element、size、md5、尺寸齐备 |
+| 私有字段 | `filePath/sourcePath/originImageUrl` 未进入模型或 `get_msg` |
+| stop | daemon exit 0、bridge retained、QQ responsive |
+
+`fileUuid` 作为可选 `ImageInfo.file_uuid` 保存；旧 store 无该字段仍兼容，图片下载比较
+忽略“旧记录无媒体 ID”的差异。`get_msg` 仅在存在时附加 `file_id`，不改变原 `file`
+token。构建 `target-harness/n6-media-id-release` EXE `F5CCF194…04BC`、
+bridge `CD4C7C1F…939F`；`wrapper_image_contract` 5/5、image lab 7/7 通过。
+
+这完成了 N6b 的“媒体 ID 可观测”一项；有效期与 native 资源删除语义仍待验。
+
+### 2026-12-05 N6b native 图片资源有效期（跨代次，边界）
+
+用户重启后主根 PID `34876`（`2026-12-05T05:42:50.3154775Z`，
+`Stella`/1694717255），`n6-media-id-release` 预检 PASS、attach 3.30s、
+`login_ok=true`；包 `local-evidence/feat008-n6b-media-validity-20261205/`，
+零发送，只读同一张已发送图片 `message_id=2`。
+
+| 项 | 结果 |
+|---|---|
+| `get_msg` 2 | ok；`file` token 与 `file_id`（native `fileUuid`）仍从持久 store 返回 |
+| `get_image` 同 token | `1440 宿主查询响应不符合合同`，无字节 |
+| stop | daemon exit 0、bridge retained、QQ responsive |
+
+结论：持久 `message_id`/`file_id` 可读，但不能用旧 native 消息/元素重新下载；
+该图片的原生资源在当前 QQ 代次已不可取，`fileUuid` 未提供独立回源能力。
+无假成功、无重试。失败仍是泛化的 `1440`，不是明确的“资源已失效”；下一步把该
+读回失败映射为有界 unavailable 原因，再讨论 native 资源删除/有效期语义。
+
+### 2026-12-05 N6b 图片不可用显式 wording（通过）
+
+用户重启后主根 PID `44408`（`2026-12-05T05:54:16.9082283Z`，
+`Stella`/1694717255），`n6-image-unavailable2-release` 预检 PASS、attach 5.80s、
+`login_ok=true`；包 `local-evidence/feat008-n6b-media-validity3-20261205/`，
+零发送，只读同一张已失效图片 `message_id=2`。
+
+```text
+get_image: failed 1440 "图片资源不可用或已失效", data=null
+```
+
+- bridge 对图片读回的语义失败返回 `rejected 404 image message unavailable`；
+- core 对图片查询的 `InvalidResponse` 显式映射为“图片资源不可用或已失效”，
+  malformed 协议错误仍保留原合同失败；
+- `get_msg` 仍能从 store 返回 `file_id`，但原生字节不可取；无重试/假成功。
+- `capability_query_lab` 14/14、`wrapper_image_contract` 5/5 通过。
+- 构建 `target-harness/n6-image-unavailable2-release` EXE `3913F538…7BA5`、
+  bridge `02B1EBFD…E1A9`。
+
+至此 N6b 的“上传/删除/引用发送/持久媒体 ID/不可用显式失败”在本测试范围内闭环；
+native 资源主动删除与有效期时长仍未取证，`feat-008` 继续保持 in-progress。
+
+## 2026-12-05 N6c 语音转码现场（未通过，卡在下载）
+
+用户重启后主根 PID `20584`（`2026-12-05T06:35:31.1849004Z`），
+`n6-image-unavailable2-release` + 私有 `media-config`（rust-silk/ffmpeg）预检 PASS、
+daemon 1.22s 启动（媒体工具加载成功，handles 108）、attach 4.42s、`login_ok=true`；
+包 `local-evidence/feat008-n6c-transcode3-20261205/`，零 Caligo 发送。
+
+操作者从 B 发一条 6,437 B 私聊语音（store `message_id=4`）。只读结果：
+
+| 调用 | 结果 |
+|---|---|
+| `get_msg 4` | ok，record token |
+| `get_record silk` | `1501 宿主查询超时`，无字节 |
+| `get_record wav` / `ogg` | `1440 宿主查询拒绝 (code=409): voice download already in flight` |
+
+媒体诊断（有界）：
+
+```text
+stage=callback chat=null chat_matches=false
+message_matches=true element_matches=true
+error_is_string=true error_is_zero=true
+path_matches=false registered_path_matches=false pending=true
+```
+
+结论：媒体工具已加载，转码入口未到达；native 语音下载回调是 `chatType=null` 且
+路径未登记，`startMediaDownload` 不识别，查询超时；随后 wav/ogg 被 409 挡住。
+无字节、无假成功、未重试。下一步针对该回调路径做有界登记/匹配（或先用自发语音
+验证 `.silk` 路径），再重跑 `silk`/`wav`/`ogg`；转码实现本身仍由离线
+`media_tool_lab`/CLI 覆盖。
+
+### 2026-12-05 N6c 入站语音回执路径登记（部分通过）
+
+用户重启后主根 PID `35760`（`2026-12-05T06:52:50.7756328Z`），
+`n6-voice-path2-release` + 私有 media-config 预检 PASS、attach 3.54s、
+`login_ok=true`；包 `local-evidence/feat008-n6c-voice-path2-20261205/`，
+零发送，操作者发一条 6,871 B 私聊语音。
+
+有界回调诊断：
+
+```text
+path_absolute=true path_normalized=true path_md5_prefix=true
+path_extension=amr path_under_ptt=true
+registered_path_matches=true
+stage=callback -> validation_failed
+```
+
+修复：诊断/接受父目录按 `账号/nt_qq/nt_data/Ptt/YYYY-MM/Ori`，接受与
+`voiceCache.extension` 一致的 `<md5>.amr`；不再要求与 `voiceCachePath` 逐字相等。
+
+结果：`get_record silk/wav/ogg` 均 `1440 宿主查询响应不符合合同`，无字节；
+回调文件已登记但输出校验失败，尚未到达转码。已加有界 `output_shape`（size_matches/silk_header/amr_header/extension）
+区分大小与容器头；现场形状采样待下一次语音窗口。
+`wrapper_query_contract` 8/8 通过。
+
+### 2026-12-05 N6c 入站语音转码现场（通过）
+
+用户重启后主根 PID `45736`（`2026-12-05T07:13:56.1582354Z`），
+`n6-voice-output3-release` + 私有 media-config 预检 PASS、daemon 0.44s、
+attach 6.29s、`login_ok=true`；包
+`local-evidence/feat008-n6c-voice-output3-20261205/`，零 Caligo 发送。
+
+操作者发一条 7,202 B 私聊语音（store `message_id=4`）。只读结果：
+
+| 输出 | 结果 |
+|---|---|
+| `silk` | ok，7,202 B，头 `0223 #!SILK_V3`（腾讯前缀） |
+| `wav` | ok，187,278 B，头 `RIFF…WAVE` |
+| `ogg` | ok，14,968 B，头 `OggS` |
+| 诊断 | `path_under_ptt=true`、`registered_path_matches=true`、`size_matches=true`、`silk_header=true`、`amr_header=false`、`validated` |
+
+回调 `.amr` 路径实际是 SILK 内容；此前失败是 `realpath(sourceFile)` 与短路径
+字符串逐字比较不相等。现语音路径保留绝对路径/Ptt 父目录/md5/extension/大小/头
+校验，但接受 canonical realpath；输出校验和转码通过。无重发/假成功。
+
+构建 `target-harness/n6-voice-output3-release` EXE `1ACD06D5…49AB`、
+bridge `5992741B…A2DB`；`wrapper_query_contract` 8/8。
+
+## 2026-12-05 N6c 能力矩阵与下一步
+
+| 能力 | 入站 | 出站 | 证据/边界 |
+|---|---|---|---|
+| 语音 SILK | 现场收/发、store、get_msg | 现场 SILK 发送 | 已有 FIELD |
+| 语音转码 | `silk`/`wav`/`ogg` 现场通过 | 仅接受 SILK 输入 | 本轮闭合；WAV/OGG 发送需编码器，未实现 |
+| 图片 PNG | N6b 现场 | N6b 上传引用、私聊/群 | 已通过 |
+| 视频 | 显式拒绝、不入库（`elementType=5`） | `1404` | 实际收发未实现 |
+| 文件 | 显式拒绝、不入库（`elementType=3`） | `1404` | 实际收发未实现 |
+| 合并转发/卡片/表情/markdown | 不在已支持段 | `1404`，无文本回退 | 新增回归覆盖显式拒绝 |
+
+出站未知段回归：`forward/json/face/video/file/markdown` 均为 `1404` 且不调用文本
+sink；不会静默降级。实际视频/文件/合并转发/卡片/表情需要 native 上传/消息段
+协议证据，当前不以猜测接入；下一步做只读 native 能力取证，再按格式/方向逐项准入。
+
+### 2026-12-05 N6c native 上传能力只读取证（边界）
+
+用户重启后主根 PID `23636`（`2026-12-05T07:25:41.2052095Z`），
+`n6-media-cap-release` 预检 PASS、attach 3.33s、`login_ok=true`；零发送。
+
+```text
+session_rich_service=true
+msg_send_file=false
+msg_upload_file=false
+rich_upload_file=false
+rich_send_file=false
+rich_get_path=false
+```
+
+结论：当前 wrapper 的 `MsgService`/`RichMediaService` 没有以这些名字暴露
+`sendFile`/`uploadFile`；不能凭符号猜接入。视频/文件/合并转发/卡片/表情的
+实际收发仍未实现，现有路径保持显式 `1404`，不假成功。下一步只读枚举
+`RichMediaService` 的公开方法名（有界前缀）或另找受证 native 路线，再决定是否
+实现；本会话不扩大猜测面。
+
+### 2026-12-05 N6c RichMedia 方法名取证（找到上传入口候选）
+
+主根 PID `6548`（`2026-12-05T07:29:28.4753335Z`），`n6-media-methods-release`
+只读 attach，零发送。`media_capabilities` 方法名（有界）显示:
+
+- `RichMediaService` 有 `uploadRMFileWithoutMsg`（native 断言 `argc==1`）、
+  `downloadFile*`、`getGroupFile*`、`getRichMediaFileDir`、`getVideoPlayUrl*`、
+  `getPttTmpPath` 等；
+- `MsgService` 有 `sendMsg`、`getMsgs*`、`getOnlineFileMsgs` 等，但没有
+  `sendFile`/`uploadFile`；此前按猜测名字探测均为 false。
+
+结论：文件/视频的可疑上传入口是 `RichMediaService.uploadRMFileWithoutMsg`，
+但只有 1 个参数、参数 schema 未取证；不调用、不猜字段。视频/文件/转发/卡片/
+表情实际收发继续保持显式 `1404`。下一步用固定参考或受控参数形状取证该方法的
+输入合同，再决定是否实现。
+
+### 2026-12-05 N6c 上传入口参考合同（未调用）
+
+固定研究库 `packages/snowcat-core/services/NodeIKernelRichMediaService.ts:269`
+给出 `uploadRMFileWithoutMsg` 的 TypeScript 形状:
+
+```ts
+{
+  bizType: RMBizTypeEnum,
+  filePath: string,
+  peerUid: string,
+  transferId: string,
+  useNTV2: string
+}
+```
+
+`RMBizTypeEnum` 前序值: `KC2CFILE=1`、`KGROUPFILE=2`、`KC2CPIC=3`、
+`KGROUPPIC=4`、`KC2CVIDEO=6`、`KGROUPVIDEO=7`、`KC2CPTT=8`、`KGROUPPTT=9`。
+该参考也带有直接 OIDB `0x11E9` 的 NTV2 视频上传实现，但与本轮 wrapper 方法
+不是同一调用路径。
+
+本项仍未调用：`transferId`/`useNTV2` 的取值和返回结构没有现场证据；
+文件/视频实际发送继续显式 `1404`。下一步只能做一次受控的本地上传探针，
+或按固定参考实现 OIDB NTV2 上传，不能把参考签名当作已验收。
+
+### 2026-12-05 N6c 受控上传探针（无结果）
+
+用户重启后主根 PID `47056`（`2026-12-05T07:37:26.3928683Z`），
+`n6-upload-probe-release` 只读 attach，一次 `uploadRMFileWithoutMsg`：
+
+```text
+file=probe.txt (38 bytes), bizType=1, peer=B friend,
+transferId=random, useNTV2="1"
+returned=undefined
+```
+
+调用没有抛出异常，也没有返回 Promise；结果文件只有
+`{"label":"returned"}`。没有消息发送、没有断线；daemon 正常停止、bridge 保留。
+这既不是上传成功，也不是明确拒绝：该构建下方法可能是回调/监听式，
+当前没有拿到上传结果或文件 ID。
+
+临时探针代码已回退，正常源码树不含该调用。下一步需捕获
+`RichMediaService` 的上传监听回调，或改走固定参考的 OIDB `0x11E9` NTV2 上传；
+在拿到文件 ID/失败码前，文件/视频发送继续保持显式 `1404`。
+
+### 2026-12-05 N6c OIDB NTV2 传输阻塞
+
+用户重启后主根分别 `37900`、`43480`、`34096`、`40756`、`45064`、`44164`、`4168`；
+只读 attach，零消息发送；每次正常停止、bridge 保留。
+
+结果:
+
+- 手搓 `OidbSvcTrpcTcpBase` + `NTV2RichMediaReq`（文件 `0x11E9`、图片 `0x11C5`）
+  均返回 `result=145`、`errMsg=请求包解析失败`；
+- 改用 `NodeQQNTWrapperUtil.getSsoBufferOfOidbReq` 后，返回 721/722 字节
+  `Uint8Array`，外层不是 `OidbSvcTrpcTcpBase`；
+- 该 payload 以 Buffer/Uint8Array、base64、hex 传给
+  `sendSsoCmdReqByContend` 均仍是 `145`。
+
+结论：`sendSsoCmdReqByContend` 不是这条 OIDB 请求的正确传输/封装入口；
+继续猜编码没有证据价值。临时探针代码已回退，正常源码树不含这些调用。
+
+下一步需按固定参考实现 native `sendPacket` hook（`napi2native`）或找到
+`getSsoCmdOfOidbReq` 对应的发送 API；在拿到 `uKey`/失败码前，文件/视频/转发/
+卡片/表情继续保持显式 `1404`。
+
+### 2026-12-05 N6c 收口决策：放弃 native SSO
+
+用户决定放弃原生 SSO/OIDB 上传，保留已验的 wrapper 路径：
+
+- 图片/语音继续走已验的 wrapper 发送与下载；
+- 文件、视频、合并转发、卡片、表情不在本代次实现，统一显式 `1404`；
+- 不把 `uploadRMFileWithoutMsg` 的 undefined、OIDB 的 `145` 或未加载的 native hook
+  当作上传成功；
+- 临时 SSO 探针已回退，源码树不含这些调用。
+
+因此 N6c 的“图片/语音之外的媒体”仍不支持，但满足“不支持能力显式拒绝、不丢段假成功”；
+feat-008 保持 `in-progress`，不把未验项外推为已完成。
+
+### 2026-12-05 N6c 出站语音转码（WAV/OGG→SILK，离线通过）
+
+新增可选 `silk_encoder` 与 `wav-silk`/`ogg-silk`：
+
+- FFmpeg 将输入解码为 24 kHz 单声道 s16le PCM；
+- `rust-silk encode ... --tencent` 输出腾讯 SILK v3；
+- 输出再次校验 `#!SILK_V3` 与大小。
+
+真实工具（固定 rust-silk `06b2db...`、FFmpeg `1326dd...`）实测：
+
+- `caligo-silk-wav-...wav` → 470 B SILK；
+- `caligo-silk-ogg-...ogg` → 581 B SILK；
+- 两者均以 `\x02#!SILK_V3` 开头，任务目录清理。
+
+`media_tool_lab` 8 通过 / 1 ignored；新增 fake encoder 合同覆盖
+缺配置、真实命令参数、hash 变坏。该结果只证明本地转码，不证明 QQ 自动
+发送 WAV/OGG；发送仍要求外部先产出 SILK Base64。

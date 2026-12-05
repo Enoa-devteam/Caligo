@@ -1561,4 +1561,8 @@ impl StoreReader for AccountActor {
             .map(|s| s.group_peers())
             .unwrap_or_default()
     }
+
+    fn reply_reference(&self, message_id: i32) -> Option<caligo_model::onebot_traits::ReplyReference> {
+        self.message_store.as_ref()?.reply_reference(message_id)
+    }
 }

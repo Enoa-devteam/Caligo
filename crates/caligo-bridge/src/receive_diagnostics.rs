@@ -133,6 +133,8 @@ pub(crate) fn sanitize_media_download(input: &str) -> Option<String> {
             "validation_failed",
             "readback",
             "readback_matched",
+            "image_receipt",
+            "output_shape",
         ]
         .contains(&stage)
         {
@@ -143,6 +145,27 @@ pub(crate) fn sanitize_media_download(input: &str) -> Option<String> {
             if let Some(result) = entry.get("result").and_then(Value::as_str) {
                 if ["accepted", "rejected", "unknown"].contains(&result) {
                     row["result"] = json!(result);
+                }
+            }
+        }
+        if stage == "output_shape" {
+            for field in ["size_matches", "silk_header", "amr_header"] {
+                if let Some(value) = entry.get(field).and_then(Value::as_bool) {
+                    row[field] = json!(value);
+                }
+            }
+            if let Some(ext) = entry.get("extension").and_then(Value::as_str) {
+                if ["amr", "silk", "other"].contains(&ext) {
+                    row["extension"] = json!(ext);
+                }
+            }
+        }
+        if stage == "image_receipt" {
+            for field in ["file_uuid", "file_sub_id", "file_name", "source_path", "thumb_size", "original", "summary"] {
+                if let Some(value) = entry.get(field).and_then(Value::as_str) {
+                    if ["missing", "empty", "nonempty", "string", "number", "boolean", "object"].contains(&value) {
+                        row[field] = json!(value);
+                    }
                 }
             }
         }
@@ -163,6 +186,11 @@ pub(crate) fn sanitize_media_download(input: &str) -> Option<String> {
                     row["callback_chat"] = json!(chat);
                 }
             }
+            if let Some(ext) = entry.get("path_extension").and_then(Value::as_str) {
+                if ["amr", "silk", "other"].contains(&ext) {
+                    row["path_extension"] = json!(ext);
+                }
+            }
             for field in [
                 "message_matches",
                 "element_matches",
@@ -173,6 +201,10 @@ pub(crate) fn sanitize_media_download(input: &str) -> Option<String> {
                 "error_is_zero",
                 "slot_matches",
                 "pending",
+                "path_absolute",
+                "path_normalized",
+                "path_md5_prefix",
+                "path_under_ptt",
             ] {
                 if let Some(value) = entry.get(field).and_then(Value::as_bool) {
                     row[field] = json!(value);
@@ -182,6 +214,38 @@ pub(crate) fn sanitize_media_download(input: &str) -> Option<String> {
         output.push(row);
     }
     (!output.is_empty()).then(|| json!({"download_stages":output}).to_string())
+}
+
+pub(crate) fn sanitize_media_capabilities(input: &str) -> Option<String> {
+    if input.len() > 524_288 {
+        return None;
+    }
+    let batch: Value = serde_json::from_str(input).ok()?;
+    let caps = batch.get("mediaCapabilities")?.as_object()?;
+    let mut out = serde_json::Map::new();
+    for field in [
+        "session_rich_service",
+        "msg_send_file",
+        "msg_upload_file",
+        "rich_upload_file",
+        "rich_send_file",
+        "rich_get_path",
+    ] {
+        if let Some(value) = caps.get(field).and_then(Value::as_bool) {
+            out.insert(field.to_string(), Value::Bool(value));
+        }
+    }
+    for field in ["rich_methods", "msg_methods"] {
+        if let Some(values) = caps.get(field).and_then(Value::as_array) {
+            let labels: Vec<Value> = values.iter().take(64).filter_map(|value| {
+                let name = value.as_str()?;
+                (name.len() <= 64 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+                    .then(|| json!(name))
+            }).collect();
+            if !labels.is_empty() { out.insert(field.to_string(), Value::Array(labels)); }
+        }
+    }
+    (!out.is_empty()).then(|| json!({"media_capabilities":out}).to_string())
 }
 
 pub(crate) fn sanitize_image_shapes(input: &str) -> Option<String> {
@@ -240,6 +304,107 @@ pub(crate) fn sanitize_image_shapes(input: &str) -> Option<String> {
         report["accepted_records"] = json!(items.len().min(128));
     }
     Some(report.to_string())
+}
+
+/// Bounded @/reply/unsupported-element shapes from D8. This describes why a
+/// record was rejected without forwarding content, identity, ids or paths.
+pub(crate) fn sanitize_segment_shapes(input: &str) -> Option<String> {
+    if input.len() > 524_288 {
+        return None;
+    }
+    let batch: Value = serde_json::from_str(input).ok()?;
+    let shapes = batch.get("segmentShapes")?.as_array()?;
+    let mut output = Vec::new();
+    for shape in shapes.iter().take(8) {
+        let mut row = Map::new();
+        for (field, allowed) in [
+            ("source", &["recv", "update", "add_send"][..]),
+            ("chat", &["private", "group", "other"][..]),
+            ("arity", &["single", "multiple"][..]),
+        ] {
+            if let Some(value) = shape.get(field).and_then(Value::as_str) {
+                if allowed.contains(&value) {
+                    row.insert(field.into(), json!(value));
+                }
+            }
+        }
+        for field in ["numeric_element_types", "reply_present", "at_content_has_at"] {
+            if let Some(value) = shape.get(field).and_then(Value::as_bool) {
+                row.insert(field.into(), json!(value));
+            }
+        }
+        for field in ["text_count", "at_count", "reply_key_count"] {
+            if let Some(value) = shape.get(field).and_then(Value::as_u64) {
+                row.insert(field.into(), json!(value.min(128)));
+            }
+        }
+        for field in ["element_types", "at_types"] {
+            if let Some(values) = shape.get(field).and_then(Value::as_array) {
+                let bounded: Vec<Value> = values
+                    .iter()
+                    .take(8)
+                    .filter_map(Value::as_u64)
+                    .filter(|value| *value <= 64)
+                    .map(|value| json!(value))
+                    .collect();
+                if !bounded.is_empty() {
+                    row.insert(field.into(), Value::Array(bounded));
+                }
+            }
+        }
+        for field in ["at_uid_shape", "at_nt_uid_shape", "at_tiny_id_shape"] {
+            if let Some(value) = shape.get(field).and_then(Value::as_str) {
+                if ["missing", "null", "empty", "decimal", "uid", "string", "number", "other"]
+                    .contains(&value)
+                {
+                    row.insert(field.into(), json!(value));
+                }
+            }
+        }
+        if let Some(value) = shape.get("reply_element_type") {
+            if let Some(number) = value.as_u64() {
+                if number <= 64 {
+                    row.insert("reply_element_type".into(), json!(number));
+                }
+            } else if value.as_str() == Some("other") {
+                row.insert("reply_element_type".into(), json!("other"));
+            }
+        }
+        if let Some(fields) = shape.get("reply_fields").and_then(Value::as_object) {
+            let mut bounded = Map::new();
+            for name in [
+                "replayMsgId",
+                "replayMsgSeq",
+                "sourceMsgText",
+                "msgTextWith0x14Face",
+                "tinyId",
+            ] {
+                if let Some(value) = fields.get(name).and_then(Value::as_str) {
+                    if [
+                        "missing",
+                        "null",
+                        "empty",
+                        "decimal",
+                        "string",
+                        "number",
+                        "boolean",
+                        "other",
+                    ]
+                    .contains(&value)
+                    {
+                        bounded.insert(name.into(), json!(value));
+                    }
+                }
+            }
+            if !bounded.is_empty() {
+                row.insert("reply_fields".into(), Value::Object(bounded));
+            }
+        }
+        if !row.is_empty() {
+            output.push(Value::Object(row));
+        }
+    }
+    (!output.is_empty()).then(|| json!({"segment_shapes":output}).to_string())
 }
 
 #[cfg(test)]
@@ -351,7 +516,8 @@ mod tests {
             {"media":"voice","stage":"promise","result":"accepted","message":"SECRET"},
             {"media":"voice","stage":"SECRET"}, {"media":"SECRET","stage":"callback"},
             {"media":"voice","stage":"validation_failed","error":"SECRET"},
-            {"media":"voice","stage":"readback_matched","peerUid":"SECRET"}
+            {"media":"voice","stage":"readback_matched","peerUid":"SECRET"},
+            {"media":"image","stage":"image_receipt","file_uuid":"nonempty","file_sub_id":"empty","file_name":"SECRET","source_path":"string","thumb_size":"number","original":"boolean","summary":"missing"}
         ]})
         .to_string();
         let output = sanitize_media_download(&input).unwrap();
@@ -363,7 +529,8 @@ mod tests {
                 {"media":"image","stage":"callback"},
                 {"media":"voice","stage":"promise","result":"accepted"},
                 {"media":"voice","stage":"validation_failed"},
-                {"media":"voice","stage":"readback_matched"}
+                {"media":"voice","stage":"readback_matched"},
+                {"media":"image","stage":"image_receipt","file_uuid":"nonempty","file_sub_id":"empty","source_path":"string","thumb_size":"number","original":"boolean","summary":"missing"}
             ]})
         );
         let many = json!({"mediaDiagnostics":vec![json!({"media":"voice","stage":"dispatch"});100]}).to_string();
@@ -391,6 +558,50 @@ mod tests {
                 "peer_matches":false, "md5_valid":true, "element_id_valid":true
             }]})
         );
+    }
+
+    #[test]
+    fn segment_shapes_keep_only_fixed_labels_and_counts() {
+        let input = json!({"segmentShapes":[
+            {"source":"recv","chat":"group","arity":"single","element_types":[1],
+             "numeric_element_types":true,"text_count":1,"at_count":1,"at_types":[1],
+             "at_uid_shape":"decimal","at_nt_uid_shape":"uid","at_tiny_id_shape":"decimal",
+             "at_content_has_at":true,"reply_present":false,"uid":"SECRET","content":"SECRET"},
+            {"source":"recv","chat":"private","arity":"single","element_types":[7],
+             "numeric_element_types":true,"text_count":0,"at_count":0,"at_types":[],
+             "reply_present":true,"reply_element_type":7,
+             "reply_fields":{"replayMsgId":"decimal","replayMsgSeq":"decimal",
+                "sourceMsgText":"string","msgTextWith0x14Face":"missing","tinyId":"number",
+                "secret":"SECRET"},"reply_key_count":6},
+            {"source":"SECRET","chat":"SECRET","arity":"SECRET","element_types":[999,2],
+             "text_count":"SECRET","at_count":9999,"reply_fields":{"SECRET":"SECRET"}}
+        ]})
+        .to_string();
+        let output = sanitize_segment_shapes(&input).unwrap();
+        assert!(!output.contains("SECRET") && !output.contains("9999"));
+        assert_eq!(
+            serde_json::from_str::<Value>(&output).unwrap(),
+            json!({"segment_shapes":[
+                {"source":"recv","chat":"group","arity":"single","element_types":[1],
+                 "numeric_element_types":true,"text_count":1,"at_count":1,"at_types":[1],
+                 "at_uid_shape":"decimal","at_nt_uid_shape":"uid","at_tiny_id_shape":"decimal",
+                 "at_content_has_at":true,"reply_present":false},
+                {"source":"recv","chat":"private","arity":"single","element_types":[7],
+                 "numeric_element_types":true,"text_count":0,"at_count":0,
+                 "reply_present":true,"reply_element_type":7,
+                 "reply_fields":{"replayMsgId":"decimal","replayMsgSeq":"decimal",
+                    "sourceMsgText":"string","msgTextWith0x14Face":"missing","tinyId":"number"},
+                 "reply_key_count":6},
+                {"element_types":[2],"at_count":128}
+            ]})
+        );
+        let many = json!({"segmentShapes":vec![json!({"source":"recv"});100]}).to_string();
+        let output: Value = serde_json::from_str(&sanitize_segment_shapes(&many).unwrap()).unwrap();
+        assert_eq!(output["segment_shapes"].as_array().unwrap().len(), 8);
+        for input in ["NOT_ARMED", "{}", r#"{"segmentShapes":[{"secret":"value"}]}"#] {
+            assert_eq!(sanitize_segment_shapes(input), None);
+        }
+        assert_eq!(sanitize_segment_shapes(&" ".repeat(524_289)), None);
     }
 
     #[test]

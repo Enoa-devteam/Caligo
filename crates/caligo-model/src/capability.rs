@@ -20,6 +20,7 @@ pub enum QueryCapability {
     GroupList,
     GroupInfo,
     GroupMembers,
+    GroupMemberUid,
     UinToUid,
     UidToUin,
     MessagesById,
@@ -39,6 +40,7 @@ impl QueryCapability {
         Self::GroupList,
         Self::GroupInfo,
         Self::GroupMembers,
+        Self::GroupMemberUid,
         Self::UinToUid,
         Self::UidToUin,
         Self::MessagesById,
@@ -78,6 +80,12 @@ pub enum HostQuery {
     GroupMembers {
         group_id: String,
         force_refresh: bool,
+    },
+    /// One group member's native UID plus display name, resolved from the
+    /// bounded member snapshot. Only the UID/name cross IPC for @ sending.
+    GroupMemberUid {
+        group_id: String,
+        user_id: String,
     },
     UinToUid {
         uin: String,
@@ -171,6 +179,7 @@ impl HostQuery {
             Self::GroupList => QueryCapability::GroupList,
             Self::GroupInfo { .. } => QueryCapability::GroupInfo,
             Self::GroupMembers { .. } => QueryCapability::GroupMembers,
+            Self::GroupMemberUid { .. } => QueryCapability::GroupMemberUid,
             Self::UinToUid { .. } => QueryCapability::UinToUid,
             Self::UidToUin { .. } => QueryCapability::UidToUin,
             Self::MessagesById { .. } => QueryCapability::MessagesById,
@@ -185,6 +194,9 @@ impl HostQuery {
     pub fn validate(&self) -> Result<(), &'static str> {
         match self {
             Self::GroupInfo { group_id } | Self::GroupMembers { group_id, .. } if !positive_decimal(group_id) => Err("invalid group id"),
+            Self::GroupMemberUid { group_id, user_id }
+                if !positive_decimal(group_id) || !positive_decimal(user_id) =>
+                Err("invalid group member identity"),
             Self::UinToUid { uin } if !positive_decimal(uin) => Err("invalid UIN"),
             Self::UidToUin { uid } if !native_uid(uid) => Err("invalid UID"),
             Self::VoiceInfo {
@@ -289,6 +301,15 @@ pub struct GroupInfo {
 pub struct GroupMembers {
     pub group_id: String,
     pub members: Vec<GroupMember>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroupMemberUid {
+    pub group_id: String,
+    pub user_id: String,
+    pub uid: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -405,9 +426,29 @@ pub struct ImageInfo {
     pub width: u32,
     pub height: u32,
     pub pic_type: u32,
+    /// Native media id when the wrapper exposes one. It is metadata, not part
+    /// of message identity; older stores may omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_uuid: Option<String>,
 }
 
 impl ImageInfo {
+    pub fn same_media(&self, other: &Self) -> bool {
+        self.chat_type == other.chat_type
+            && self.peer_uid == other.peer_uid
+            && self.sender_uin == other.sender_uin
+            && self.message_id == other.message_id
+            && self.element_id == other.element_id
+            && self.size == other.size
+            && self.md5 == other.md5
+            && self.width == other.width
+            && self.height == other.height
+            && self.pic_type == other.pic_type
+            && match (&self.file_uuid, &other.file_uuid) {
+                (Some(left), Some(right)) => left == right,
+                _ => true,
+            }
+    }
     fn matches(&self, query: &HostQuery, limit: u32) -> bool {
         let (HostQuery::ImageInfo {
             chat_type,
@@ -442,8 +483,33 @@ impl ImageInfo {
             && matches!(self.pic_type, 1000 | 1001)
             && (1..=32768).contains(&self.width)
             && (1..=32768).contains(&self.height)
+            && self.file_uuid.as_ref().is_none_or(|id| {
+                !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
+            })
             && u64::from(self.width) * u64::from(self.height) <= 100_000_000
     }
+}
+
+/// Uploaded Caligo image resource. Bytes stay in the daemon; only this
+/// bounded metadata crosses the action response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImageUpload {
+    pub upload_id: String,
+    pub size: u32,
+    pub sha256: String,
+    pub width: u32,
+    pub height: u32,
+    pub created_at_unix_ms: u64,
+    pub expires_at_unix_ms: u64,
+}
+
+pub const MAX_IMAGE_UPLOADS: usize = 8;
+pub const IMAGE_UPLOAD_TTL_MS: u64 = 10 * 60 * 1000;
+pub const MAX_IMAGE_UPLOAD_TOTAL_BYTES: usize = MAX_IMAGE_UPLOADS * crate::png::MAX_SEND_BYTES;
+
+pub fn image_upload_id(value: &str) -> bool {
+    value.len() <= 128 && value.starts_with("caligo-upload:")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -476,6 +542,7 @@ pub enum QueryData {
     GroupList(Vec<GroupInfo>),
     GroupInfo(GroupInfo),
     GroupMembers(GroupMembers),
+    GroupMemberUid(GroupMemberUid),
     Uid(String),
     Uin(String),
     Messages(Vec<crate::wrapper_message::WrapperMessage>),
@@ -527,6 +594,18 @@ impl QueryData {
             }
             (HostQuery::UinToUid { .. }, Self::Uid(uid)) => native_uid(uid),
             (HostQuery::GroupMembers { group_id, .. }, Self::GroupMembers(list)) => list.matches(group_id),
+            (
+                HostQuery::GroupMemberUid {
+                    group_id,
+                    user_id,
+                },
+                Self::GroupMemberUid(info),
+            ) => {
+                &info.group_id == group_id
+                    && &info.user_id == user_id
+                    && native_uid(&info.uid)
+                    && info.name.len() <= 4096
+            }
             (HostQuery::UidToUin { .. }, Self::Uin(uin)) => positive_decimal(uin),
             (HostQuery::ImageInfo { .. }, Self::ImageInfo(info)) => {
                 info.matches(query, MAX_IMAGE_BYTES) && (info.pic_type == 1001 || info.sender_uin == scope.account)

@@ -56,7 +56,7 @@ fn oversized_terminal_is_deferred_if_unknown_does_not_fit() {
 const assert=require('node:assert/strict'),vm=require('node:vm'),poll=__POLL__;
 const recv=[{payload:'R'.repeat(390000)}],sendResults={fill:{status:'done',msgId:''}};
 const base={schema:1,sid:'nt_1',items:recv,rejected:0,overflow:0,sendResults,
- imageShapes:[],mediaDiagnostics:[],textSendTrace:[],textSendTraceGeneration:0,textSendTraceOverflow:false};
+ imageShapes:[],segmentShapes:[],mediaDiagnostics:[],mediaCapabilities:{},textSendTrace:[],textSendTraceGeneration:0,textSendTraceOverflow:false};
 const remaining=524288-Buffer.byteLength(JSON.stringify(base),'utf8')-24;
 assert.ok(remaining>0);sendResults.fill.msgId='X'.repeat(remaining);
 sendResults.huge={status:'done',msgId:'H'.repeat(530000)};

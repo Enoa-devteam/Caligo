@@ -30,6 +30,7 @@ enum Operation {
     Ogg,
     SilkWav,
     SilkOgg,
+    AudioSilk,
     Thumbnail,
 }
 
@@ -50,7 +51,7 @@ struct ArtifactOutput {
 }
 
 fn usage(command: &str) -> String {
-    format!("{command} --config <absolute-json> <probe|pcm|wav|ogg|silk-wav|silk-ogg|thumbnail> --input <absolute-file> [--output-root <absolute-dir>]")
+    format!("{command} --config <absolute-json> <probe|pcm|wav|ogg|silk-wav|silk-ogg|wav-silk|ogg-silk|thumbnail> --input <absolute-file> [--output-root <absolute-dir>]")
 }
 
 fn parse_args(raw: &[String], command: &str) -> Result<Cli, String> {
@@ -72,6 +73,7 @@ fn parse_args(raw: &[String], command: &str) -> Result<Cli, String> {
             "ogg" => operation = Some(Operation::Ogg),
             "silk-wav" => operation = Some(Operation::SilkWav),
             "silk-ogg" => operation = Some(Operation::SilkOgg),
+            "wav-silk" | "ogg-silk" => operation = Some(Operation::AudioSilk),
             "thumbnail" => operation = Some(Operation::Thumbnail),
             "--help" | "-h" => return Err(usage(command)),
             unknown => return Err(format!("unknown argument {unknown}; usage: {}", usage(command))),
@@ -230,6 +232,19 @@ fn run(cli: Cli) -> Result<serde_json::Value, String> {
             serde_json::to_value(write_artifact(
                 &root,
                 operation,
+                artifact.format,
+                &artifact.bytes,
+            )?)
+            .map_err(|e| e.to_string())
+        }
+        Operation::AudioSilk => {
+            let root = output_root(cli.output_root)?;
+            let artifact = tool
+                .container_file_to_silk(&cli.input, &stop)
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(write_artifact(
+                &root,
+                "audio-silk",
                 artifact.format,
                 &artifact.bytes,
             )?)

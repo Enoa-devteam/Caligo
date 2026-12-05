@@ -29,6 +29,9 @@ struct State {
     send_group_voice: bool,
     send_private_image: bool,
     send_group_image: bool,
+    send_private_reply: bool,
+    send_group_reply: bool,
+    send_group_mention: bool,
     pending: HashMap<String, Pending>,
     stale_results: u64,
 }
@@ -58,6 +61,9 @@ impl CapabilityBroker {
         state.send_group_voice = false;
         state.send_private_image = false;
         state.send_group_image = false;
+        state.send_private_reply = false;
+        state.send_group_reply = false;
+        state.send_group_mention = false;
     }
 
     pub(crate) fn bind(&self, scope: QueryScope) {
@@ -71,6 +77,9 @@ impl CapabilityBroker {
             state.send_group_voice = false;
             state.send_private_image = false;
             state.send_group_image = false;
+            state.send_private_reply = false;
+            state.send_group_reply = false;
+            state.send_group_mention = false;
         }
     }
 
@@ -84,6 +93,9 @@ impl CapabilityBroker {
         group_voice: bool,
         private_image: bool,
         group_image: bool,
+        private_reply: bool,
+        group_reply: bool,
+        group_mention: bool,
     ) -> bool {
         let mut state = self.state.lock().unwrap();
         if epoch != state.epoch || state.scope.as_ref() != Some(scope) || scope.validate().is_err()
@@ -96,6 +108,9 @@ impl CapabilityBroker {
         state.send_group_voice = group_voice;
         state.send_private_image = private_image;
         state.send_group_image = group_image;
+        state.send_private_reply = private_reply;
+        state.send_group_reply = group_reply;
+        state.send_group_mention = group_mention;
         true
     }
 
@@ -119,6 +134,18 @@ impl CapabilityBroker {
         state.scope.as_ref() == Some(scope) && match chat_type {
             1 => state.send_private_image, 2 => state.send_group_image, _ => false,
         }
+    }
+
+    pub(crate) fn supports_reply(&self, scope: &QueryScope, chat_type: u32) -> bool {
+        let state = self.state.lock().unwrap();
+        state.scope.as_ref() == Some(scope) && match chat_type {
+            1 => state.send_private_reply, 2 => state.send_group_reply, _ => false,
+        }
+    }
+
+    pub(crate) fn supports_mention(&self, scope: &QueryScope, chat_type: u32) -> bool {
+        let state = self.state.lock().unwrap();
+        state.scope.as_ref() == Some(scope) && chat_type == 2 && state.send_group_mention
     }
 
     pub(crate) fn advertise(

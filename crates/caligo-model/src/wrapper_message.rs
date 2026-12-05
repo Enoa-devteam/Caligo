@@ -40,7 +40,45 @@ pub struct WrapperElement {
     pub voice: Option<WrapperVoice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<crate::capability::ImageInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<WrapperReply>,
 }
+
+/// Reply reference observed on the pinned wrapper. The field names `replay*`
+/// are the native spelling (not a typo introduced here); `sourceMsgText` is
+/// often empty and must not be treated as required preview text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WrapperReply {
+    pub replay_msg_id: String,
+    pub replay_msg_seq: String,
+    #[serde(default)]
+    pub source_msg_text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrapperMention {
+    pub at_type: u32,
+    pub at_uid: String,
+    pub at_nt_uid: String,
+    pub at_tiny_id: String,
+}
+
+/// Ordered admitted segment. Text may carry a mention; reply is a separate
+/// wrapper element that can coexist with text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WrapperSegment {
+    Text {
+        content: String,
+        mention: Option<WrapperMention>,
+    },
+    Reply {
+        replay_msg_id: String,
+        replay_msg_seq: String,
+        source_msg_text: String,
+    },
+}
+
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -152,7 +190,7 @@ impl WrapperMessageEnvelope {
             return Err("add_send_identity");
         }
         if self.voice().is_none() && self.image().is_none() {
-            self.text()?;
+            self.segments()?;
         }
         if serde_json::to_vec(r).map_err(|_| "record_encoding")?.len() > MAX_RECORD_BYTES {
             return Err("record_size");
@@ -161,31 +199,146 @@ impl WrapperMessageEnvelope {
     }
 
     pub fn text(&self) -> Result<String, &'static str> {
-        if self.record.elements.is_empty() || self.record.elements.len() > 128 {
-            return Err("elements");
-        }
         let mut text = String::new();
-        for element in &self.record.elements {
-            let Some(t) = element.text_element.as_ref() else {
-                return Err("non_text");
-            };
-            if element.element_type != 1
-                || element.voice.is_some()
-                || element.image.is_some()
-                || t.at_type != 0
-                || !t.at_uid.is_empty()
-                || !t.at_nt_uid.is_empty()
-                || !t.at_tiny_id.is_empty()
-            {
-                return Err("unsupported_element");
+        for segment in self.segments()? {
+            match segment {
+                WrapperSegment::Text { content, mention: None } => text.push_str(&content),
+                _ => return Err("unsupported_element"),
             }
-            if text.len().saturating_add(t.content.len()) > MAX_TEXT_BYTES {
-                return Err("text_size");
-            }
-            text.push_str(&t.content);
         }
         if text.is_empty() {
             return Err("empty_text");
+        }
+        Ok(text)
+    }
+
+    /// Ordered admitted text/mention/reply segments. Voice and image are
+    /// handled by their stricter single-element paths above.
+    pub fn segments(&self) -> Result<Vec<WrapperSegment>, &'static str> {
+        if self.record.elements.is_empty() || self.record.elements.len() > 128 {
+            return Err("elements");
+        }
+        let mut segments = Vec::new();
+        let mut text_bytes = 0usize;
+        for element in &self.record.elements {
+            if element.voice.is_some() || element.image.is_some() {
+                return Err("unsupported_element");
+            }
+            match element.element_type {
+                1 => {
+                    let Some(t) = element.text_element.as_ref() else {
+                        return Err("non_text");
+                    };
+                    text_bytes = text_bytes.saturating_add(t.content.len());
+                    if text_bytes > MAX_TEXT_BYTES {
+                        return Err("text_size");
+                    }
+                    let mention = match t.at_type {
+                        0 => {
+                            if !t.at_uid.is_empty()
+                                || !t.at_nt_uid.is_empty()
+                                || !t.at_tiny_id.is_empty()
+                            {
+                                return Err("unsupported_element");
+                            }
+                            None
+                        }
+                        1 => {
+                            if t.at_uid != "all"
+                                || t.at_nt_uid != "all"
+                                || !t.at_tiny_id.is_empty()
+                            {
+                                return Err("unsupported_mention");
+                            }
+                            Some(WrapperMention {
+                                at_type: 1,
+                                at_uid: "all".into(),
+                                at_nt_uid: "all".into(),
+                                at_tiny_id: String::new(),
+                            })
+                        }
+                        2 => {
+                            if !positive_decimal(&t.at_uid)
+                                || !uid(&t.at_nt_uid)
+                                || !(t.at_tiny_id.is_empty()
+                                    || t.at_tiny_id == "0"
+                                    || positive_decimal(&t.at_tiny_id))
+                            {
+                                return Err("unsupported_mention");
+                            }
+                            Some(WrapperMention {
+                                at_type: 2,
+                                at_uid: t.at_uid.clone(),
+                                at_nt_uid: t.at_nt_uid.clone(),
+                                at_tiny_id: t.at_tiny_id.clone(),
+                            })
+                        }
+                        _ => return Err("unsupported_mention"),
+                    };
+                    segments.push(WrapperSegment::Text {
+                        content: t.content.clone(),
+                        mention,
+                    });
+                }
+                7 => {
+                    let Some(reply) = element.reply.as_ref() else {
+                        return Err("non_text");
+                    };
+                    if !positive_decimal(&reply.replay_msg_id)
+                        || !positive_decimal(&reply.replay_msg_seq)
+                        || reply.source_msg_text.len() > 4096
+                    {
+                        return Err("reply_shape");
+                    }
+                    segments.push(WrapperSegment::Reply {
+                        replay_msg_id: reply.replay_msg_id.clone(),
+                        replay_msg_seq: reply.replay_msg_seq.clone(),
+                        source_msg_text: reply.source_msg_text.clone(),
+                    });
+                    if let Some(t) = element.text_element.as_ref() {
+                        if t.at_type != 0
+                            || !t.at_uid.is_empty()
+                            || !t.at_nt_uid.is_empty()
+                            || !t.at_tiny_id.is_empty()
+                        {
+                            return Err("reply_shape");
+                        }
+                        text_bytes = text_bytes.saturating_add(t.content.len());
+                        if text_bytes > MAX_TEXT_BYTES {
+                            return Err("text_size");
+                        }
+                        if !t.content.is_empty() {
+                            segments.push(WrapperSegment::Text {
+                                content: t.content.clone(),
+                                mention: None,
+                            });
+                        }
+                    }
+                }
+                _ => return Err("unsupported_element"),
+            }
+        }
+        let has_text = segments.iter().any(|segment| match segment {
+            WrapperSegment::Text { content, mention } => !content.is_empty() || mention.is_some(),
+            WrapperSegment::Reply { .. } => false,
+        });
+        let has_reply = segments
+            .iter()
+            .any(|segment| matches!(segment, WrapperSegment::Reply { .. }));
+        if !has_text && !has_reply {
+            return Err("empty_text");
+        }
+        Ok(segments)
+    }
+
+    /// Text used for normalized-event dedup/ledger. Reply-only rows return an
+    /// empty string; the wrapper segments remain authoritative for rendering.
+    pub fn plain_text(&self) -> Result<String, &'static str> {
+        let mut text = String::new();
+        for segment in self.segments()? {
+            if let WrapperSegment::Text { content, .. } = segment {
+                text.push_str(&content);
+            }
         }
         Ok(text)
     }
@@ -336,6 +489,117 @@ pub fn decode_d8_batch(json: &str, binding: &WrapperBinding) -> Result<WrapperDr
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mention_and_reply_segments_are_ordered_and_bounded() {
+        let binding = WrapperBinding {
+            account: "10001".into(),
+            session_generation: 1,
+            host_nonce: 9,
+            wrapper_session: "nt_fixture".into(),
+        };
+        let base = serde_json::json!({"msgId":"90071992547409931234","msgSeq":"1","msgRandom":"2",
+            "msgTime":"1794567890","guildId":"","chatType":2,"msgType":2,"subMsgType":0,
+            "peerUid":"30003","peerUin":"30003","senderUid":"u_member","senderUin":"20002"});
+        let row = |elements| {
+            let mut record = base.clone();
+            record["elements"] = serde_json::Value::from(elements);
+            serde_json::json!({"source":"recv","observed_at_unix_ms":1,"record":record})
+        };
+        let batch = serde_json::json!({"schema":1,"sid":"nt_fixture","rejected":0,"overflow":0,
+            "items":[
+                row(serde_json::json!([
+                    {"elementType":7,"reply":{"replayMsgId":"9007199254740993",
+                        "replayMsgSeq":"7","sourceMsgText":""}},
+                    {"elementType":1,"textElement":{"content":"@Bot hi","atType":2,
+                        "atUid":"20002","atNtUid":"u_member","atTinyId":"20002"}}
+                ])),
+                row(serde_json::json!([
+                    {"elementType":1,"textElement":{"content":"hello","atType":0,
+                        "atUid":"","atNtUid":"","atTinyId":""}}
+                ])),
+                row(serde_json::json!([
+                    {"elementType":7,"reply":{"replayMsgId":"9007199254740993",
+                        "replayMsgSeq":"7","sourceMsgText":""}}
+                ])),
+                row(serde_json::json!([
+                    {"elementType":7,"textElement":{"content":"quoted","atType":0,
+                        "atUid":"","atNtUid":"","atTinyId":""},
+                     "reply":{"replayMsgId":"9007199254740993","replayMsgSeq":"7",
+                        "sourceMsgText":""}},
+                    {"elementType":1,"textElement":{"content":" hi","atType":0,
+                        "atUid":"","atNtUid":"","atTinyId":""}}
+                ])),
+                row(serde_json::json!([
+                    {"elementType":1,"textElement":{"content":"@全体成员","atType":1,
+                        "atUid":"all","atNtUid":"all","atTinyId":""}}
+                ]))
+            ]});
+        let out = decode_d8_batch(&batch.to_string(), &binding).unwrap();
+        assert_eq!(out.events.len(), 5);
+        assert_eq!(out.events[0].plain_text().unwrap(), "@Bot hi");
+        assert_eq!(out.events[0].text(), Err("unsupported_element"));
+        let segments = out.events[0].segments().unwrap();
+        assert_eq!(segments.len(), 2);
+        assert!(matches!(&segments[0], WrapperSegment::Reply { replay_msg_id, .. }
+            if replay_msg_id == "9007199254740993"));
+        assert!(matches!(&segments[1], WrapperSegment::Text { content, mention: Some(m) }
+            if content == "@Bot hi" && m.at_uid == "20002" && m.at_type == 2));
+        assert_eq!(out.events[1].text().unwrap(), "hello");
+        assert!(!out.events[1].segments().unwrap().iter()
+            .any(|segment| matches!(segment, WrapperSegment::Reply { .. })));
+        assert_eq!(out.events[2].plain_text().unwrap(), "");
+        assert!(out.events[2].text().is_err());
+        assert_eq!(out.events[3].plain_text().unwrap(), "quoted hi");
+        let segments = out.events[3].segments().unwrap();
+        assert_eq!(segments.len(), 3);
+        assert!(matches!(&segments[0], WrapperSegment::Reply { .. }));
+        assert!(matches!(&segments[1], WrapperSegment::Text { content, .. } if content == "quoted"));
+        assert!(matches!(&segments[2], WrapperSegment::Text { content, .. } if content == " hi"));
+        let segments = out.events[4].segments().unwrap();
+        assert_eq!(segments.len(), 1);
+        assert!(matches!(&segments[0], WrapperSegment::Text { mention: Some(m), .. }
+            if m.at_type == 1 && m.at_uid == "all" && m.at_nt_uid == "all"));
+    }
+
+    #[test]
+    fn invalid_mention_and_reply_shapes_are_rejected() {
+        let binding = WrapperBinding {
+            account: "10001".into(),
+            session_generation: 1,
+            host_nonce: 9,
+            wrapper_session: "nt_fixture".into(),
+        };
+        let base = serde_json::json!({"msgId":"90071992547409931234","msgSeq":"1","msgRandom":"2",
+            "msgTime":"1794567890","guildId":"","chatType":2,"msgType":2,"subMsgType":0,
+            "peerUid":"30003","peerUin":"30003","senderUid":"u_member","senderUin":"20002"});
+        let row = |elements| {
+            let mut record = base.clone();
+            record["elements"] = serde_json::Value::from(elements);
+            serde_json::json!({"source":"recv","observed_at_unix_ms":1,"record":record})
+        };
+        let batch = serde_json::json!({"schema":1,"sid":"nt_fixture","rejected":0,"overflow":0,
+            "items":[
+                row(serde_json::json!([{"elementType":1,
+                    "textElement":{"content":"x","atType":3,"atUid":"20002",
+                        "atNtUid":"u_member","atTinyId":"0"}}])),
+                row(serde_json::json!([{"elementType":1,
+                    "textElement":{"content":"x","atType":2,"atUid":"not-a-uin",
+                        "atNtUid":"u_member","atTinyId":"0"}}])),
+                row(serde_json::json!([{"elementType":1,
+                    "textElement":{"content":"x","atType":1,"atUid":"20002",
+                        "atNtUid":"u_member","atTinyId":"0"}}])),
+                row(serde_json::json!([{"elementType":7,
+                    "reply":{"replayMsgId":"9007199254740993","replayMsgSeq":"bad"}}])),
+                row(serde_json::json!([{"elementType":7,
+                    "reply":{"replayMsgId":"9007199254740993","replayMsgSeq":"7"}},
+                    {"elementType":1,"textElement":{"content":"x","atType":0,
+                        "atUid":"","atNtUid":"","atTinyId":""}}]))
+            ]});
+        let out = decode_d8_batch(&batch.to_string(), &binding).unwrap();
+        assert_eq!(out.events.len(), 1);
+        assert_eq!(out.stats.rejected, 4);
+    }
+
     #[test]
     fn string_ids_and_seconds_are_lossless_and_bad_records_do_not_block_batch() {
         let r = serde_json::json!({"msgId":"90071992547409931234","msgSeq":"1","msgRandom":"2",

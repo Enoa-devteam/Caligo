@@ -37,6 +37,7 @@ fn config(root: &Path) -> MediaToolConfig {
         ffmpeg: declaration(&root.join("fake-ffmpeg.exe"), b"fake ffmpeg executable"),
         ffprobe: declaration(&root.join("fake-ffprobe.exe"), b"fake ffprobe executable"),
         silk_decoder: None,
+        silk_encoder: None,
         work_root: root.join("jobs"),
         timeout_ms: 100,
         max_stdout_stderr_bytes: 1024,
@@ -91,6 +92,20 @@ impl MediaProcessRunner for FakeRunner {
             assert!(fs::read(Path::new(&args[2]))
                 .unwrap()
                 .starts_with(b"\x02#!SILK_V3"));
+        }
+        if args.first().is_some_and(|arg| arg == "encode") {
+            assert_eq!(executable.file_name().unwrap(), "fake-silk.exe");
+            assert_eq!(args[3], "--sample-rate");
+            assert_eq!(args[4], "24000");
+            assert_eq!(args[5], "--tencent");
+            assert_eq!(fs::read(Path::new(&args[2])).unwrap(), [0, 1, 2, 3]);
+            fs::write(PathBuf::from(output), b"\x02#!SILK_V3\x02\x00\x11\x22").unwrap();
+            return Ok(ProcessResult {
+                success: true,
+                code: Some(0),
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            });
         }
         let output = PathBuf::from(output);
         if output.extension().and_then(|value| value.to_str()) == Some("pcm") {
@@ -216,6 +231,36 @@ fn silk_conversion_requires_a_configured_decoder_and_cleans_private_jobs() {
     fs::write(&decoder, b"changed decoder").unwrap();
     assert!(matches!(
         media.silk_to_container(voice, ContainerFormat::Wav, &stop),
+        Err(MediaError::ToolHashMismatch { .. })
+    ));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn silk_encoder_converts_audio_and_requires_configuration() {
+    let root = temp_root("silk-encoder");
+    let input = root.join("input.wav");
+    fs::write(&input, b"RIFFfakeWAVE").unwrap();
+    let stop = StopToken::default();
+    let mut configuration = config(&root);
+    let runner = Arc::new(FakeRunner {
+        mode: FakeMode::Normal,
+    });
+    let media = MediaTool::with_runner_for_tests(configuration.clone(), runner.clone()).unwrap();
+    assert!(matches!(
+        media.container_file_to_silk(&input, &stop),
+        Err(MediaError::ToolUnavailable(_))
+    ));
+    let encoder = root.join("fake-silk.exe");
+    configuration.silk_encoder = Some(declaration(&encoder, b"fixture encoder"));
+    let media = MediaTool::with_runner_for_tests(configuration, runner).unwrap();
+    let encoded = media.container_file_to_silk(&input, &stop).unwrap();
+    assert_eq!(encoded.format, "silk");
+    assert!(encoded.bytes.starts_with(b"\x02#!SILK_V3"));
+    assert!(fs::read_dir(root.join("jobs")).unwrap().next().is_none());
+    fs::write(&encoder, b"changed encoder").unwrap();
+    assert!(matches!(
+        media.container_file_to_silk(&input, &stop),
         Err(MediaError::ToolHashMismatch { .. })
     ));
     fs::remove_dir_all(root).unwrap();

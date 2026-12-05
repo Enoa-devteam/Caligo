@@ -1,0 +1,171 @@
+function (args) {
+  const reply = value => JSON.stringify(value);
+  const failure = error => reply({err:error});
+  const R = globalThis.__caligo_res;
+  if (!R || R.stopped || !/^[1-9][0-9]{0,19}$/.test(args.account) || R.voiceAccount !== args.account)
+    return failure('rich_profile_unavailable');
+  const chatType = args.chatType;
+  if ((chatType !== 1 && chatType !== 2) ||
+      !/^[1-9][0-9]{0,19}$/.test(args.peerUin) || (chatType === 1 && args.peerUin === args.account) ||
+      !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(args.requestId) ||
+      !Number.isInteger(args.wireSeq) || args.wireSeq <= 0 ||
+      !Number.isInteger(args.timeoutMs) || args.timeoutMs <= 0 ||
+      !Array.isArray(args.segments) || args.segments.length < 1 || args.segments.length > 64)
+    return failure('invalid_rich_request');
+  if (Object.hasOwn(R.sends, args.requestId) || Object.hasOwn(R.sendResults, args.requestId) ||
+      Object.keys(R.sends).length >= 128 || Object.keys(R.sendResults).length >= 128)
+    return failure('send_capacity_or_duplicate');
+
+  const deadline = Date.now() + args.timeoutMs;
+  let cookie, peerUid, elements = [], textBytes = 0;
+  const positive = value => typeof value === 'string' && /^[1-9][0-9]{0,127}$/.test(value);
+  const nativeUid = value => typeof value === 'string' && /^u_[A-Za-z0-9_-]{1,128}$/.test(value);
+  try {
+    peerUid = args.peerUin;
+    if (chatType === 1) {
+      const profile = R.session.getProfileService();
+      const mapped = profile.getUidByUin('FriendsServiceImpl', [args.peerUin]);
+      peerUid = mapped instanceof Map && Map.prototype.get.call(mapped, args.peerUin);
+      if (!nativeUid(peerUid)) return failure('private_uid_mapping_unavailable');
+    }
+    for (let i = 0; i < args.segments.length; i++) {
+      const segment = args.segments[i];
+      if (!segment || typeof segment !== 'object') return failure('invalid_rich_segment');
+      if (segment.type === 'text') {
+        if (typeof segment.text !== 'string') return failure('invalid_rich_segment');
+        textBytes += Buffer.byteLength(segment.text, 'utf8');
+        elements.push({elementType:1, elementId:'', textElement:{
+          content:segment.text, atType:0, atUid:'', atTinyId:'', atNtUid:''
+        }});
+      } else if (segment.type === 'mention') {
+        if (chatType !== 2 || typeof segment.name !== 'string' || segment.name.length === 0 ||
+            typeof segment.qq !== 'string' || typeof segment.uid !== 'string')
+          return failure('invalid_mention');
+        if (segment.qq === 'all') {
+          if (segment.uid !== 'all') return failure('invalid_mention');
+          elements.push({elementType:1, elementId:'', textElement:{
+            content:'@全体成员', atType:1, atUid:'all', atTinyId:'', atNtUid:'all'
+          }});
+        } else {
+          if (!positive(segment.qq) || !nativeUid(segment.uid)) return failure('invalid_mention');
+          textBytes += Buffer.byteLength('@' + segment.name, 'utf8');
+          elements.push({elementType:1, elementId:'', textElement:{
+            content:'@' + segment.name, atType:2, atUid:segment.qq,
+            atTinyId:'', atNtUid:segment.uid
+          }});
+        }
+      } else if (segment.type === 'reply') {
+        const target = segment.target;
+        if (!target || target.peer_chat_type !== chatType ||
+            !positive(target.replay_msg_id) || !positive(target.replay_msg_seq) ||
+            !positive(target.sender_uin) || typeof target.peer_uid !== 'string' ||
+            (chatType === 1 ? !nativeUid(target.peer_uid) : !positive(target.peer_uid)))
+          return failure('invalid_reply');
+        const replyElement = {
+          replayMsgSeq:target.replay_msg_seq, replayMsgId:target.replay_msg_id,
+          senderUin:target.sender_uin, senderUinStr:target.sender_uin,
+          _replyMsgPeer:{chatType:chatType, peerUid:target.peer_uid}
+        };
+        if (target.reply_msg_client_seq !== undefined && target.reply_msg_client_seq !== null) {
+          if (typeof target.reply_msg_client_seq !== 'string' ||
+              !/^[0-9]{1,20}$/.test(target.reply_msg_client_seq)) return failure('invalid_reply');
+          replyElement.replyMsgClientSeq = target.reply_msg_client_seq;
+        }
+        elements.push({elementType:7, elementId:'', replyElement:replyElement});
+      } else {
+        return failure('unsupported_rich_segment');
+      }
+    }
+    if (textBytes > 49152) return failure('rich_text_too_large');
+  } catch (_) {
+    return failure('rich_preparation_failed');
+  }
+  if (R.stopped || Date.now() >= deadline) return failure('rich_preparation_expired');
+
+  try {
+    const serverTime = R.session.getMSFService().getServerTime();
+    if (typeof serverTime !== 'string' || !serverTime || serverTime === '0')
+      return failure('server_time_unavailable');
+    cookie = R.ms.generateMsgUniqueId(chatType, serverTime);
+    if (typeof cookie !== 'string' || !cookie || cookie === '0' ||
+        Object.values(R.sends).some(send => send.cookie === cookie))
+      return failure('invalid_cookie');
+    const guardKey = '__caligo_rich_cookie_guard_v1';
+    if (!Object.prototype.hasOwnProperty.call(globalThis, guardKey)) {
+      const seenCookies = new Set();
+      const claimCookie = value => {
+        if (typeof value !== 'string' || !value || value === '0' || value.length > 256) return 'invalid_cookie';
+        if (seenCookies.has(value)) return 'invalid_cookie';
+        if (seenCookies.size >= 65536) return 'cookie_history_exhausted';
+        seenCookies.add(value); return 'ok';
+      };
+      Object.defineProperty(globalThis, guardKey,
+        {value:claimCookie, writable:false, configurable:false, enumerable:false});
+    }
+    const guard = Object.getOwnPropertyDescriptor(globalThis, guardKey);
+    if (!guard || typeof guard.value !== 'function' || guard.writable !== false || guard.configurable !== false)
+      return failure('cookie_history_unavailable');
+    const claim = guard.value(cookie);
+    if (claim !== 'ok') return failure(claim);
+  } catch (_) {
+    return failure('rich_preparation_failed');
+  }
+
+  const key = args.requestId;
+  // Keep an owned copy for callback correlation: the native send binding may
+  // consume or mutate the array handed to sendMsg before the add/update event.
+  const expected = elements.map(function (element) {
+    if (element.elementType === 1) {
+      return {elementType:1, textElement:{
+        content:element.textElement.content, atType:element.textElement.atType,
+        atUid:element.textElement.atUid, atNtUid:element.textElement.atNtUid,
+        atTinyId:element.textElement.atTinyId
+      }};
+    }
+    if (element.elementType === 7) {
+      return {elementType:7, replyElement:{
+        replayMsgId:element.replyElement.replayMsgId,
+        replayMsgSeq:element.replyElement.replayMsgSeq
+      }};
+    }
+    return {elementType:element.elementType};
+  });
+  const pending = {cookie, chat:chatType, peer:peerUid, peerUin:args.peerUin, rich:expected,
+    selfUin:args.account, wireSeq:args.wireSeq,
+    traceSeq:typeof R.allocateTextTrace === 'function' ? R.allocateTextTrace() : 0,
+    deadline, addId:null, updateId:null, done:false};
+  R.sends[key] = pending;
+  R.sendResults[key] = {status:'pending'};
+  if (R.noteTextSend) R.noteTextSend('registered', pending.traceSeq);
+  function result(status, detail) {
+    if (R.stopped || R.sends[key] !== pending) return;
+    pending.promiseDone = true;
+    pending.promiseStatus = status;
+    if (status === 'unknown') pending.unknownReason = detail.reason;
+    if (pending.readback) {
+      R.settleSendResult(R, key, pending);
+    } else if (!pending.ambiguous && !pending.timedOut) {
+      R.sendResults[key] = detail;
+    }
+    if (status !== 'accepted') pending.failed = true;
+  }
+  function unknown(reason) {
+    result('unknown', {status:'unknown',
+      reason:typeof reason === 'string' ? reason : 'rich_submit_unknown'});
+  }
+  try {
+    const promise = R.ms.sendMsg('0', {chatType, peerUid, guildId:cookie}, elements, new Map());
+    Promise.resolve(promise).then(value => {
+      if (value && value.result === 0) {
+        result('accepted', {status:'accepted'});
+      } else if (value && Number.isSafeInteger(value.result)) {
+        unknown('send_result_ambiguous=' + String(value.result));
+      } else {
+        unknown();
+      }
+    }, () => unknown());
+  } catch (_) {
+    unknown();
+  }
+  return reply({fired:true, mid:key});
+}

@@ -49,6 +49,14 @@ pub enum HostOp {
         chat_type: u32,
         png: Vec<u8>,
     },
+    SendRich {
+        request_id: String,
+        wire_seq: u32,
+        timeout_ms: u64,
+        peer_uin: String,
+        chat_type: u32,
+        segments: Vec<caligo_model::onebot_traits::SendSegment>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,6 +136,12 @@ pub trait HostAdapter {
         false
     }
     fn supports_image(&self, _chat_type: u32) -> bool {
+        false
+    }
+    fn supports_reply(&self, _chat_type: u32) -> bool {
+        false
+    }
+    fn supports_mention(&self, _chat_type: u32) -> bool {
         false
     }
     /// Cancel a pending wrapper query on the owner thread.

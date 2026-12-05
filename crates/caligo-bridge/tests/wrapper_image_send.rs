@@ -130,7 +130,7 @@ function notify() {
   assert.equal(submits,0);
   setup('bad_path');
   dest=path.join(root,'bad_path','other.png');
-  assert.deepEqual(run(),{err:'invalid_image_storage_path'});
+  assert.deepEqual(run(),{err:'invalid_image_storage_basename_other_png'});
   assert.equal(submits,0);
   assert.equal(fs.existsSync(dest),false);
 

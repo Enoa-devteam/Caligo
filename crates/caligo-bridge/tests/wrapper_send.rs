@@ -767,8 +767,12 @@ listener.onRecvMsg(null);assert.equal(c.__caligo_res.rejected,rejected+1);
 assert.match(run(stop),/^STOPPED/);
 "#.replace("__START__", &serde_json::to_string(D8_START_JS).unwrap())
         .replace("__STOP__", &serde_json::to_string(D8_STOP_JS).unwrap());
-    let output=std::process::Command::new("node").args(["--unhandled-rejections=strict","-e",&fixture])
-        .output().expect("Node.js is required for callback observation contracts");
+    use std::io::Write;
+    let mut child=std::process::Command::new("node").arg("--unhandled-rejections=strict")
+        .stdin(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
+        .spawn().expect("Node.js is required for callback observation contracts");
+    child.stdin.take().unwrap().write_all(fixture.as_bytes()).unwrap();
+    let output=child.wait_with_output().unwrap();
     assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
 }
 
@@ -797,8 +801,12 @@ assert.match(run(start),/^ARMED/); removalThrows=true;
 assert.equal(run(probe(true)),'ERR:listener_remove_failed stop_probe=pass');
 assert.equal(c.__caligo_res.stopped,true); assert.equal(removals,5);
 "#,start=serde_json::to_string(D8_START_JS).unwrap(),stop=serde_json::to_string(D8_STOP_JS).unwrap());
-    let output = std::process::Command::new("node").args(["--unhandled-rejections=strict","-e",&fixture])
-        .output().expect("Node.js is required for the wrapper send fixture");
+    use std::io::Write;
+    let mut child = std::process::Command::new("node").arg("--unhandled-rejections=strict")
+        .stdin(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
+        .spawn().expect("Node.js is required for the wrapper send fixture");
+    child.stdin.take().unwrap().write_all(fixture.as_bytes()).unwrap();
+    let output = child.wait_with_output().unwrap();
     assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
 }
 

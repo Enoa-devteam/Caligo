@@ -177,6 +177,18 @@ impl SendSink for DaemonSendSink {
         self.wait_for_receipt(&request_id, &target)
     }
 
+    fn upload_image(&mut self, png: Vec<u8>) -> Result<caligo_model::capability::ImageUpload, String> {
+        self.daemon.upload_image(png)
+    }
+
+    fn resolve_image_upload(&mut self, upload_id: &str) -> Result<Vec<u8>, String> {
+        self.daemon.resolve_image_upload(upload_id)
+    }
+
+    fn delete_image_upload(&mut self, upload_id: &str) -> Result<(), String> {
+        self.daemon.delete_image_upload(upload_id)
+    }
+
     fn send_private_voice(&mut self, user_id: u64, silk: Vec<u8>) -> Result<SendDisposition, String> {
         if !self.daemon.supports_private_voice() {
             return Ok(SendDisposition::Unsupported {
@@ -199,6 +211,36 @@ impl SendSink for DaemonSendSink {
         let target = SessionKey::new(&self.daemon.config.account, SessionKind::Group, &peer);
         let request_id = self.daemon.submit_voice(SessionKind::Group, &peer, silk, SEND_DEADLINE_MS)?;
         self.wait_for_receipt(&request_id, &target)
+    }
+
+    fn send_rich(
+        &mut self,
+        target: SendTarget,
+        segments: Vec<caligo_model::onebot_traits::SendSegment>,
+    ) -> Result<SendDisposition, String> {
+        let (kind, peer, chat_type) = match target {
+            SendTarget::Private { user_id } => (SessionKind::Private, user_id, 1),
+            SendTarget::Group { group_id } => (SessionKind::Group, group_id, 2),
+        };
+        let has_reply = segments
+            .iter()
+            .any(|segment| matches!(segment, caligo_model::onebot_traits::SendSegment::Reply { .. }));
+        let has_mention = segments
+            .iter()
+            .any(|segment| matches!(segment, caligo_model::onebot_traits::SendSegment::Mention { .. }));
+        if (has_reply && !self.daemon.supports_reply(chat_type))
+            || (has_mention && !self.daemon.supports_mention(chat_type))
+        {
+            return Ok(SendDisposition::Unsupported {
+                reason: "当前宿主未声明绑定会话的 @/回复发送能力".into(),
+            });
+        }
+        let peer = peer.to_string();
+        let key = SessionKey::new(&self.daemon.config.account, kind, &peer);
+        let request_id = self
+            .daemon
+            .submit_rich(kind, &peer, segments, SEND_DEADLINE_MS)?;
+        self.wait_for_receipt(&request_id, &key)
     }
 }
 
