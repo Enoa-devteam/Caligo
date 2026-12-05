@@ -959,3 +959,24 @@ returned=undefined
 临时探针代码已回退，正常源码树不含该调用。下一步需捕获
 `RichMediaService` 的上传监听回调，或改走固定参考的 OIDB `0x11E9` NTV2 上传；
 在拿到文件 ID/失败码前，文件/视频发送继续保持显式 `1404`。
+
+### 2026-12-05 N6c OIDB NTV2 传输阻塞
+
+用户重启后主根分别 `37900`、`43480`、`34096`、`40756`、`45064`、`44164`、`4168`；
+只读 attach，零消息发送；每次正常停止、bridge 保留。
+
+结果:
+
+- 手搓 `OidbSvcTrpcTcpBase` + `NTV2RichMediaReq`（文件 `0x11E9`、图片 `0x11C5`）
+  均返回 `result=145`、`errMsg=请求包解析失败`；
+- 改用 `NodeQQNTWrapperUtil.getSsoBufferOfOidbReq` 后，返回 721/722 字节
+  `Uint8Array`，外层不是 `OidbSvcTrpcTcpBase`；
+- 该 payload 以 Buffer/Uint8Array、base64、hex 传给
+  `sendSsoCmdReqByContend` 均仍是 `145`。
+
+结论：`sendSsoCmdReqByContend` 不是这条 OIDB 请求的正确传输/封装入口；
+继续猜编码没有证据价值。临时探针代码已回退，正常源码树不含这些调用。
+
+下一步需按固定参考实现 native `sendPacket` hook（`napi2native`）或找到
+`getSsoCmdOfOidbReq` 对应的发送 API；在拿到 `uKey`/失败码前，文件/视频/转发/
+卡片/表情继续保持显式 `1404`。
