@@ -18,6 +18,11 @@ function (args) {
   const deadline = Date.now() + args.timeoutMs;
   let cookie, peerUid, element, image;
   try {
+    if (typeof process.getBuiltinModule !== 'function')
+      return failure('builtin_module_unavailable');
+    if (!R.ms || typeof R.ms.getRichMediaFilePathForGuild !== 'function' ||
+        typeof R.ms.sendMsg !== 'function')
+      return failure('native_image_api_unavailable');
     const fs = process.getBuiltinModule('node:fs');
     const path = process.getBuiltinModule('node:path');
     const crypto = process.getBuiltinModule('node:crypto');

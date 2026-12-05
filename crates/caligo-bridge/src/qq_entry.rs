@@ -1265,7 +1265,13 @@ impl crate::host_adapter::HostAdapter for QqOwnerAdapter {
                     && value.get("mid").and_then(|v| v.as_str()) == Some(&request_id)
                 {
                     Ok(HostOpResult::SendFired { mid: request_id })
-                } else if value.get("err").and_then(|v| v.as_str()).is_some() {
+                } else if let Some(error) = value.get("err").and_then(|v| v.as_str()) {
+                    let label = error
+                        .chars()
+                        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .take(64)
+                        .collect::<String>();
+                    append_stage_simple("image_send_error", true, &format!("error={label}"));
                     Err(HostError::Native { code: 3 })
                 } else {
                     Err(HostError::EnvInvalid)
