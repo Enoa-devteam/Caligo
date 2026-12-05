@@ -685,3 +685,21 @@ D8 现在把 `atType=1` 的文本元素按目标类型接纳，并将目标规�
 `n6-image-diag4-release` EXE `E08CF90A…6B1E`、bridge `CBC67836…539F`；
 `wrapper_image_contract` 5/5 通过。N6b 的“上传资源 → 以引用发送 → 持久图片 ID”
 链路在本测试范围内通过；实际视觉渲染需用户确认，native QQ 媒体 ID/有效期仍未观测。
+
+### 2026-12-05 N6b 群图片发送引用现场（通过）
+
+用户重启后主根 PID `39120`（`2026-12-05T05:22:36.1871156Z`，
+`Stella`/1694717255），`n6-image-diag4-release` 预检 PASS、attach 5.35s、
+`login_ok=true`；包 `local-evidence/feat008-n6b-image-group-20261205/`。
+
+| 步骤 | 结果 |
+|---|---|
+| `upload_image` 4,592 B / 320×160 PNG | ok；id `caligo-upload:1694717255:816652a4…0001` |
+| `send_group_msg` 用该 id 到 629933025 | HTTP `ok/0`，`message_id=2` |
+| `get_msg` 2 | `type=image`，`file=caligo-image:1694717255:2` |
+| store | group `629933025`、native `7789903282148567699`、element `…2037`、size 4,592、md5、320×160 |
+| stop | daemon exit 0、bridge retained、QQ responsive |
+
+结合私聊 `message_id=3`，canonical 父目录修复对私聊/群图片发送均生效；N6b 的
+“上传资源 → 以引用发送 → 持久图片 ID”在私聊与群两个方向均有现场证据。
+实际群内视觉渲染待用户确认；native QQ 媒体 ID/有效期仍未观测。
