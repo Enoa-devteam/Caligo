@@ -747,3 +747,21 @@ token。构建 `target-harness/n6-media-id-release` EXE `F5CCF194…04BC`、
 bridge `CD4C7C1F…939F`；`wrapper_image_contract` 5/5、image lab 7/7 通过。
 
 这完成了 N6b 的“媒体 ID 可观测”一项；有效期与 native 资源删除语义仍待验。
+
+### 2026-12-05 N6b native 图片资源有效期（跨代次，边界）
+
+用户重启后主根 PID `34876`（`2026-12-05T05:42:50.3154775Z`，
+`Stella`/1694717255），`n6-media-id-release` 预检 PASS、attach 3.30s、
+`login_ok=true`；包 `local-evidence/feat008-n6b-media-validity-20261205/`，
+零发送，只读同一张已发送图片 `message_id=2`。
+
+| 项 | 结果 |
+|---|---|
+| `get_msg` 2 | ok；`file` token 与 `file_id`（native `fileUuid`）仍从持久 store 返回 |
+| `get_image` 同 token | `1440 宿主查询响应不符合合同`，无字节 |
+| stop | daemon exit 0、bridge retained、QQ responsive |
+
+结论：持久 `message_id`/`file_id` 可读，但不能用旧 native 消息/元素重新下载；
+该图片的原生资源在当前 QQ 代次已不可取，`fileUuid` 未提供独立回源能力。
+无假成功、无重试。失败仍是泛化的 `1440`，不是明确的“资源已失效”；下一步把该
+读回失败映射为有界 unavailable 原因，再讨论 native 资源删除/有效期语义。
