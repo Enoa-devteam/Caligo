@@ -636,3 +636,25 @@ D8 现在把 `atType=1` 的文本元素按目标类型接纳，并将目标规�
 - 尚未实现本地文件/URL 输入；当前首切片只接受 Base64。
 - native QQ 的上传响应/媒体 ID/有效期仍未观测；资源寿命目前是 Caligo 资源层，
   不能替代 QQ 媒体寿命。field 上传→发送→删除矩阵仍待新窗口。
+
+### 2026-12-05 真实 QQ 上传引用现场（部分通过）
+
+用户重启后主根 PID `46820`（`2026-12-05T04:47:34.7932844Z`，
+`Stella`/1694717255），`n6-upload-release` 预检 PASS、attach 3.52s、`login_ok=true`；
+包 `local-evidence/feat008-n6b-upload-20261205/`。
+
+| 步骤 | 结果 |
+|---|---|
+| `upload_image` 1×1 PNG | ok，id `caligo-upload:1694717255:6b3e412c…0001` |
+| 用 id 发群 `629933025` | `1502 native send rejected: native code 3` |
+| 同一 1×1 PNG 改用 `base64://` | 同样 `1502 native code 3` |
+| `upload_image` 4,592 B / 320×160 PNG | ok，id `caligo-upload:1694717255:0645110f…0002` |
+| 用 id 发群 `629933025` | 同样 `1502 native code 3` |
+| `delete_image_upload` | ok |
+| 删除后同一 id 再发 | `1404 上传资源不存在或已失效` |
+
+结论：上传/引用/删除/过期路径在真实 daemon 生效，且资源 id 路径与 Base64 路径
+到达同一 native 失败；`native code 3` 是当前图片发送/目标/环境的独立问题，不能
+归因于上传切片，也没有假成功。本轮为定位 native code 3 实际尝试了两张图片，超过
+授权的一条；已停止，不再重试。下一步需新窗口用文本控制组/目标权限/不同图片格式
+隔离 code 3，再判定图片发送本身。`feat-008` 保持 `in-progress`。
