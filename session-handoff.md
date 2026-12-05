@@ -1,5 +1,7 @@
 # Session handoff
 
+2026-12-05 feat-008 N6b 图片上传/资源寿命首切片：`upload_image`/`delete_image_upload` + 账号隔离 8 个/1 MiB/10 min TTL；send 接受 `caligo-upload` id，未知/过期/删除后 `1404`。独立 daemon HTTP upload→send（无会话 1404）→delete→send（1404）通过；release `target-harness/n6-upload-release` EXE `D0E7ACAA…1C60`、bridge `C53F7C51…A8A1`；default 532 / research 592。native QQ 上传/媒体 ID 仍在 send 内，本地文件/URL 与真实发送矩阵待验，feat-008 in-progress。提交 `cf353df`，PR #22。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
+
 2026-12-05 feat-008 N6c 入站文件/视频显式拒绝与资源寿命边界：release7 现场观察到私聊 `elementType=3`(文件)和 `elementType=5`(视频)，两者均无 Event/无 store/无假成功；跨 QQ 重启后持久 `get_msg` 可读，旧群图片 `get_image` 对 >128 KiB 返回 `1404`、33,744 B 样本返回 `1440` 且无字节（release7 仍如此，原生消息已不可读）。提交 `2307eec`、`592cdcd`、`79d7c45`，PR #22 已更新；视频/文件实际发送/上传/转码/恢复仍待验，feat-008 in-progress。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
 
 2026-12-05 feat-008 N6a @all 权限现场（第六代次，通过）：用户指定群 1074455954（bot 为该群 admin），主根 PID `8260`（`2026-12-05T03:36:41.8686415Z`，Stella/1694717255）用 `n6-rich-release6` 预检 PASS、attach 5.34s、login_ok；@all HTTP ok/0、message_id 1，ConfirmedSuccess native 7789876034635047966，get_msg 为 at.qq="all"+text，store 含 native seq/client/peer；daemon exit 0、bridge retained、QQ responsive。至此本轮 @/reply 矩阵覆盖自发/他发、群/私聊、重启后 reply、普通成员 @、admin 群 @all，以及跨会话 1400、非成员 1440、video/face/file 1404 的显式拒绝；实际渲染用户确认。仍未验收：视频/文件等媒体的实际上传/发送/资源寿命、语音转码与更广构建矩阵，feat-008 保持 in-progress。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)

@@ -2,6 +2,8 @@
 
 ## Current State
 
+2026-12-05 feat-008 N6b 图片上传/资源寿命首切片（离线+独立 daemon HTTP）：新增 `upload_image`/`delete_image_upload`，资源按账号隔离、8 个/1 MiB/10 min TTL，send 的 image `file` 接受 `caligo-upload:...`；未知/过期/删除后显式 `1404`。独立 daemon 现场 upload→send（无会话 `1404`）→delete→send（`1404 上传资源不存在或已失效`）通过；`n6-upload-release` EXE `D0E7ACAA…1C60`、bridge `C53F7C51…A8A1`。native QQ 上传/媒体 ID 仍在 send 内，本地文件/URL 输入与真实发送矩阵待验；default 532 / research 592。提交 `cf353df`，PR #22 已更新；`feat-008` 保持 in-progress。
+
 2026-12-05 feat-008 N6c 入站文件/视频显式拒绝与资源寿命边界：release7 现场分别观察到私聊 `elementType=3`(文件)与 `elementType=5`(视频)的 `receive_segment_shape`，两者均无 OneBot Event、无 MessageStore 记录、无假成功；窗口零 Caligo 发送，daemon exit 0、bridge retained、QQ responsive（`soak.overall=fail` 仅因未安排 core 重启）。资源寿命复验：跨 QQ 重启后持久 `get_msg` 可读，旧群图片 `get_image` 对 >128 KiB 返回 `1404`，33,744 B 样本返回 `1440` 且无字节；release7 仍未改变该条路径，说明原生消息已不可读而非空 `msgList`。已提交 `2307eec`(空读回显式 404 + 回归)、`592cdcd`/`79d7c45`(文件/视频现场记录)，PR #22 已更新。视频/文件的实际发送、上传、转码与资源恢复仍未实现，`feat-008` 保持 `in-progress`。
 
 2026-12-05 feat-008 N6a `@all` 权限现场（第六代次，通过）：用户指定群 `1074455954`（bot 为该群 admin），主根 PID `8260`（`2026-12-05T03:36:41.8686415Z`，Stella/1694717255），`n6-rich-release6` 预检 PASS、attach 5.34s、login_ok；包 `local-evidence/feat008-n6-atall-20261205/`。`@all` HTTP `ok/0`、`message_id=1`，请求 `ConfirmedSuccess` native `7789876034635047966`，`get_msg` 为 `at.qq="all"` + text，store 含 native seq/client/peer；daemon exit 0、bridge retained、QQ responsive（soak.overall=fail 仅因未安排 core 重启）。至此本轮 @/reply 矩阵已覆盖自发/他发、群/私聊、重启后 reply、普通成员 @、admin 群 @all，以及跨会话 1400、非成员 1440、video/face/file 1404 的显式拒绝；实际渲染由用户确认。仍未验收：视频/文件等媒体的实际上传/发送/资源寿命、语音转码与更广构建矩阵；feat-008 保持 in-progress。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)

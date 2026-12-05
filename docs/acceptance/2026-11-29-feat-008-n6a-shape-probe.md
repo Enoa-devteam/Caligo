@@ -624,7 +624,12 @@ D8 现在把 `atType=1` 的文本元素按目标类型接纳，并将目标规�
 - `image_upload_action_uses_the_daemon_store_without_a_bridge`：真实 daemon sink。
 - `uploaded_png_id_sends_once_and_persists_the_public_image_id`：上传 id → 单次
   dispatch → native 回执 + 持久 OneBot 图片 ID。
-- 全仓 default **532** / research **592** 通过；`check-docs`/JSON/`git diff --check` 待提交前执行。
+- 全仓 default **532** / research **592** 通过；`check-docs`/JSON/`git diff --check` PASS。
+- 独立 daemon HTTP 现场（无 QQ）：`upload_image` 返回 `size=70`、`sha256=ed7a400f…a9837`、
+  `upload_id=caligo-upload:1694717255:57b0dd6c…0001`；无会话时 send 返回 `1404`
+  （当前宿主未声明图片发送能力）；`delete_image_upload` 后同一 id send 返回
+  `1404 上传资源不存在或已失效`。构建 `target-harness/n6-upload-release`
+  （EXE `D0E7ACAA…1C60`、bridge `C53F7C51…A8A1`）。
 
 ### 边界
 
