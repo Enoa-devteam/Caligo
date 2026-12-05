@@ -658,3 +658,30 @@ D8 现在把 `atType=1` 的文本元素按目标类型接纳，并将目标规�
 归因于上传切片，也没有假成功。本轮为定位 native code 3 实际尝试了两张图片，超过
 授权的一条；已停止，不再重试。下一步需新窗口用文本控制组/目标权限/不同图片格式
 隔离 code 3，再判定图片发送本身。`feat-008` 保持 `in-progress`。
+
+### 2026-12-05 N6b 上传→发送引用现场（通过）
+
+用户重启后主根 PID `3868`（`2026-12-05T05:18:00.4842485Z`，
+`Stella`/1694717255），`n6-image-diag4-release` 预检 PASS、attach 3.31s、
+`login_ok=true`；包 `local-evidence/feat008-n6b-image-diag4-20261205/`。
+
+| 步骤 | 结果 |
+|---|---|
+| `upload_image` 4,592 B / 320×160 PNG | ok；id `caligo-upload:1694717255:5539a4e8…0001` |
+| `send_private_msg` 用该 id 到 3089665724 | HTTP `ok/0`，`message_id=3` |
+| `get_msg` 3 | `type=image`，`file=caligo-image:1694717255:3` |
+| store | private、peer `3089665724`、native `7715685048692942617`、element `…618`、size 4,592、md5、320×160 |
+| stop | daemon exit 0、bridge retained、QQ responsive |
+
+修复链条（均来自现场）：
+
+1. 图片脚本把“父目录 realpath 与原始字符串不相等”误判为非法路径；QQ 返回的
+   缓存路径含短路径/规范化差异。
+2. 现接受 canonical `realpath(parent)`，在 canonical 父目录写缓存并交给 native；
+   仍校验绝对路径、盘符、md5 basename。
+3. 兼容对象返回的 `filePath/path/file_path/filepath`，其它类型返回有界
+   `invalid_image_storage_type_*`；父目录异常返回 `invalid_image_storage_parent`。
+
+`n6-image-diag4-release` EXE `E08CF90A…6B1E`、bridge `CBC67836…539F`；
+`wrapper_image_contract` 5/5 通过。N6b 的“上传资源 → 以引用发送 → 持久图片 ID”
+链路在本测试范围内通过；实际视觉渲染需用户确认，native QQ 媒体 ID/有效期仍未观测。

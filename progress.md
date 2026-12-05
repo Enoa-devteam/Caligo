@@ -2,7 +2,7 @@
 
 ## Current State
 
-2026-12-05 feat-008 N6b 图片上传/资源寿命首切片（离线+独立 daemon HTTP）：新增 `upload_image`/`delete_image_upload`，资源按账号隔离、8 个/1 MiB/10 min TTL，send 的 image `file` 接受 `caligo-upload:...`；未知/过期/删除后显式 `1404`。独立 daemon 现场 upload→send（无会话 `1404`）→delete→send（`1404 上传资源不存在或已失效`）通过；`n6-upload-release` EXE `D0E7ACAA…1C60`、bridge `C53F7C51…A8A1`。真实 QQ 现场（PID 46820）上传 4,592 B/320×160 PNG 成功，但按 id 发送与同一 PNG 的 `base64://` 均返回 `1502 native code 3`；删除后同 id 返回 `1404`。上传/引用/删除路径生效，native 图片发送失败原因待隔离，不重试；default 532 / research 592。提交 `cf353df`，PR #22 已更新；`feat-008` 保持 in-progress。
+2026-12-05 feat-008 N6b 图片上传/资源寿命首切片（离线+独立 daemon HTTP）：新增 `upload_image`/`delete_image_upload`，资源按账号隔离、8 个/1 MiB/10 min TTL，send 的 image `file` 接受 `caligo-upload:...`；未知/过期/删除后显式 `1404`。独立 daemon 现场 upload→send（无会话 `1404`）→delete→send（`1404 上传资源不存在或已失效`）通过；`n6-upload-release` EXE `D0E7ACAA…1C60`、bridge `C53F7C51…A8A1`。真实 QQ 现场（PID 46820）上传成功但图片发送初报 native code 3；诊断为图片缓存父目录 realpath 差异，修复后 PID 3868 以 `caligo-upload` id 发送 4,592 B/320×160 PNG 到私聊 3089665724，HTTP ok/0、`message_id=3`、`get_msg` 图片段与 store native ID/md5/尺寸一致；删除后同 id 返回 `1404`。实际视觉渲染待用户确认，native QQ 媒体 ID/有效期仍未观测；default 532 / research 592。提交 `cf353df`，PR #22 已更新；`feat-008` 保持 in-progress。
 
 2026-12-05 feat-008 N6c 入站文件/视频显式拒绝与资源寿命边界：release7 现场分别观察到私聊 `elementType=3`(文件)与 `elementType=5`(视频)的 `receive_segment_shape`，两者均无 OneBot Event、无 MessageStore 记录、无假成功；窗口零 Caligo 发送，daemon exit 0、bridge retained、QQ responsive（`soak.overall=fail` 仅因未安排 core 重启）。资源寿命复验：跨 QQ 重启后持久 `get_msg` 可读，旧群图片 `get_image` 对 >128 KiB 返回 `1404`，33,744 B 样本返回 `1440` 且无字节；release7 仍未改变该条路径，说明原生消息已不可读而非空 `msgList`。已提交 `2307eec`(空读回显式 404 + 回归)、`592cdcd`/`79d7c45`(文件/视频现场记录)，PR #22 已更新。视频/文件的实际发送、上传、转码与资源恢复仍未实现，`feat-008` 保持 `in-progress`。
 

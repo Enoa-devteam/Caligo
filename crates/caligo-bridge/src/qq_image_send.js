@@ -66,18 +66,44 @@ function (args) {
     const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
     image = {size:bytes.length, md5, width:args.width, height:args.height, picType:1000};
     const name = md5 + '.png';
-    const dest = R.ms.getRichMediaFilePathForGuild({
+    const rawDest = R.ms.getRichMediaFilePathForGuild({
       md5HexStr:md5, fileName:name, elementType:2, elementSubType:0,
       thumbSize:0, needCreate:true, downloadType:1, file_uuid:''
     });
     const windows = process.platform === 'win32';
     const samePath = (left, right) => windows ? left.toLowerCase() === right.toLowerCase() : left === right;
-    if (typeof dest !== 'string' || !path.isAbsolute(dest) || dest !== path.normalize(dest) ||
-        (windows && !/^[a-zA-Z]:[\\/]/.test(dest)) || !samePath(path.basename(dest), name))
-      return failure('invalid_image_storage_path');
+    let rawPath = rawDest;
+    if (rawDest && typeof rawDest === 'object') {
+      const keys = ['filePath', 'path', 'file_path', 'filepath'];
+      for (let i = 0; i < keys.length; i++) {
+        if (typeof rawDest[keys[i]] === 'string') { rawPath = rawDest[keys[i]]; break; }
+      }
+    }
+    if (typeof rawPath !== 'string') {
+      const type = rawDest === null ? 'null' : typeof rawDest;
+      let shape = 'none';
+      if (rawDest && typeof rawDest === 'object') {
+        const names = Object.keys(rawDest).slice(0, 16);
+        shape = ['filePath', 'path', 'file_path', 'filepath'].find(k => names.indexOf(k) >= 0) || 'other';
+      }
+      return failure('invalid_image_storage_type_' + type + '_' + shape);
+    }
+    let dest = path.normalize(rawPath);
+    if (!path.isAbsolute(dest) || (windows && !/^[a-zA-Z]:[\\/]/.test(dest)))
+      return failure('invalid_image_storage_path_absolute');
+    if (!samePath(path.basename(dest), name)) {
+      const base = path.basename(dest).toLowerCase();
+      const ext = path.extname(base);
+      return failure('invalid_image_storage_basename_' +
+        (base.startsWith(md5) ? 'md5' : 'other') + '_' + (ext === '.png' ? 'png' : 'other'));
+    }
     const parent = path.dirname(dest);
     fs.mkdirSync(parent, {recursive:true});
-    if (!samePath(fs.realpathSync(parent), parent)) return failure('invalid_image_storage_path');
+    const realParent = fs.realpathSync(parent);
+    if (typeof realParent !== 'string' || !path.isAbsolute(realParent) ||
+        (windows && !/^[a-zA-Z]:[\\/]/.test(realParent)))
+      return failure('invalid_image_storage_parent');
+    dest = path.join(realParent, name);
     // Create exclusively. A preexisting cache entry can only be reused when
     // its bytes match, and files handed to QQ stay owned by its cache.
     try {
