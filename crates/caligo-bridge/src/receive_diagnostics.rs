@@ -134,6 +134,7 @@ pub(crate) fn sanitize_media_download(input: &str) -> Option<String> {
             "readback",
             "readback_matched",
             "image_receipt",
+            "output_shape",
         ]
         .contains(&stage)
         {
@@ -144,6 +145,18 @@ pub(crate) fn sanitize_media_download(input: &str) -> Option<String> {
             if let Some(result) = entry.get("result").and_then(Value::as_str) {
                 if ["accepted", "rejected", "unknown"].contains(&result) {
                     row["result"] = json!(result);
+                }
+            }
+        }
+        if stage == "output_shape" {
+            for field in ["size_matches", "silk_header", "amr_header"] {
+                if let Some(value) = entry.get(field).and_then(Value::as_bool) {
+                    row[field] = json!(value);
+                }
+            }
+            if let Some(ext) = entry.get("extension").and_then(Value::as_str) {
+                if ["amr", "silk", "other"].contains(&ext) {
+                    row["extension"] = json!(ext);
                 }
             }
         }

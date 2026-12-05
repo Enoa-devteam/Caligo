@@ -838,6 +838,6 @@ stage=callback -> validation_failed
 `voiceCache.extension` 一致的 `<md5>.amr`；不再要求与 `voiceCachePath` 逐字相等。
 
 结果：`get_record silk/wav/ogg` 均 `1440 宿主查询响应不符合合同`，无字节；
-回调文件已登记但输出校验失败，尚未到达转码。下一步加有界输出形状
-（size/md5/header）区分大小/哈希/格式，再决定是否支持该 `.amr` 缓存格式。
+回调文件已登记但输出校验失败，尚未到达转码。已加有界 `output_shape`（size_matches/silk_header/amr_header/extension）
+区分大小与容器头；现场形状采样待下一次语音窗口。
 `wrapper_query_contract` 8/8 通过。

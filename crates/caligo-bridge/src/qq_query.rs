@@ -393,6 +393,19 @@ const COMMON_JS: &str = r#"
           return;
         }
         var stats = fs.lstatSync(sourceFile);
+        try {
+          var head = Buffer.alloc(16);
+          var hf = fs.openSync(sourceFile, 'r');
+          var hn = fs.readSync(hf, head, 0, 16, 0);
+          fs.closeSync(hf);
+          var silkHeader = hn >= 9 && (head.subarray(0, 9).toString('ascii') === '#!SILK_V3' ||
+            (head[0] === 2 && head.subarray(1, 10).toString('ascii') === '#!SILK_V3'));
+          var amrHeader = hn >= 5 && head.subarray(0, 5).toString('ascii') === '#!AMR';
+          var ext = path.extname(sourceFile).toLowerCase();
+          if (pilot9936) noteMedia(R, {media:'voice', stage:'output_shape', size_matches:stats.size === info.size,
+            silk_header:silkHeader, amr_header:amrHeader,
+            extension:ext === '.amr' ? 'amr' : ext === '.silk' ? 'silk' : 'other'});
+        } catch (_) {}
         var resolvedFile = fs.realpathSync(sourceFile);
         var resolvedMatches = image || sourceFile === cacheFile ? samePath(resolvedFile, sourceFile) : resolvedFile === sourceFile;
         if (!stats.isFile() || !resolvedMatches || stats.size !== info.size) throw new Error('voice output shape');
