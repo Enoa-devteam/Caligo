@@ -523,3 +523,36 @@ D8 现在把 `atType=1` 的文本元素按目标类型接纳，并将目标规�
 - 实际渲染由用户确认，HTTP 回执与 `get_msg` 持久段对应。
 
 仍未验收：视频/文件等媒体的实际上传/发送/资源寿命、语音转码，以及更广的构建/版本矩阵；`feat-008` 保持 `in-progress`。
+
+## 2026-12-05 资源寿命跨代次现场（第六代次后，部分通过）
+
+用户再次正常重启 QQ。新主根 PID `14756`（`2026-12-05T03:45:00.1545166Z`，
+`Stella`/1694717255），`n6-rich-release6` 预检 PASS、attach 3.25s、`login_ok=true`。
+为验证恢复，把第五代次矩阵包的 `journal.messages.jsonl` 复制到
+`local-evidence/feat008-n6-lifetime-20261205/field/`，零发送、只读查询。
+窗口 216s、22 samples；daemon exit 0、bridge retained、QQ responsive；
+`soak.overall=fail` 仅因未安排 core 重启。
+
+| 消息 | 类型/大小 | `get_msg` | `get_image` |
+|---|---|---|---|
+| 4 | 群图片 1,747,281 B | ok，本地 content | `1404` 图片超过当前下载上限 |
+| 15 | 群图片 33,744 B | ok，本地 content | `1440` 宿主查询响应不符合合同 |
+| 17 | 群图片 | ok | `1404` |
+| 31 | 群图片 | ok | `1404` |
+| 33 | 群图片 | ok | `1404` |
+| 44 | 群图片 | ok | `1404` |
+
+结论：
+
+- 本地 `message_id` 与持久 store 跨 QQ 重启可读，`get_msg` 不依赖当前 native 历史。
+- 超过 `MAX_IMAGE_DOWNLOAD_BYTES` 的图片在下载前即显式 `1404`，不重试、不假成功。
+- 小图 `id=15` 的 `get_image` 失败：重启后当前 QQ 的 `getMsgsByMsgId` 已不再返回
+  该原生消息，bridge 以 invalid response 结束，core 映射为 `1440`；未产生字节或
+  伪成功。该结果说明此样本的原生消息寿命已结束，而不是本轮 store 读取失败。
+- 失败原因需要比“宿主查询响应不符合合同”更明确；已离线把空 `msgList` 映射为
+  `rejected 404 image/voice message unavailable`，并补 image/voice 回归。
+  `n6-rich-release7`（EXE `8A5B259A…6ECA4F`、bridge `3844DA9A…390F02`）
+  在第七代次只读复验同一条 `id=15`，仍返回 `1440`；说明真实路径不是
+  `result=0 + 空 msgList`，而是读回消息身份/形状不再匹配。该失败仍无字节、
+  不重试；下一步需补有界读回诊断，再决定是否把该路径显式映射为资源不可用。
+  资源寿命不因一次跨代次读取失败而提升 `feat-008`。

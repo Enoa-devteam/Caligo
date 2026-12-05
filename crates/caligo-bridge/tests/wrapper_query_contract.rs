@@ -53,7 +53,21 @@ async function read(record) {
   assert.equal(JSON.parse(eval(poll)).code,404);
   return result;
 }
+async function readMissing() {
+  const service = {getMsgsByMsgId(peer, ids) {
+    assert.equal(this,service);
+    assert.deepEqual(peer,{chatType:1,peerUid:'u_voice_peer',guildId:''});
+    assert.deepEqual(ids,[msgId]);
+    return Promise.resolve({result:0,msgList:[]});
+  }};
+  globalThis.__caligo_d8 = {sid:'nt_1',session:{getMsgService:()=>service}};
+  assert.equal(JSON.parse(eval(start)).status,'pending');
+  await new Promise(resolve => setImmediate(resolve));
+  return JSON.parse(eval(poll));
+}
 (async () => {
+  const missing = await readMissing();
+  assert.equal(missing.status,'rejected');assert.equal(missing.code,404);
   for (const mutate of [
     m=>m.msgId='999', m=>m.chatType=2, m=>m.peerUid='u_wrong', m=>m.senderUid='u_self',
     m=>m.senderUin='10001', m=>m.elements[0].elementId=9007199254740994,

@@ -513,7 +513,13 @@ pub fn build_profile_query_start_js(
       if (download && pilot9936) noteMedia(R, {media:'voice',stage:'readback'});
       settle(voiceService.getMsgsByMsgId({chatType:chatType,peerUid:args.peerUid,guildId:''}, [args.msgId]), p, function(value) {
         if (R.stopped || R.queryPending.get(requestId) !== p || p.status !== 'pending' || Date.now() >= p.deadline) return;
-        if (!value || value.result !== 0 || !Array.isArray(value.msgList) || value.msgList.length !== 1) throw new Error('voice message readback shape');
+        if (!value || value.result !== 0 || !Array.isArray(value.msgList) || value.msgList.length !== 1) {
+          if (value && value.result === 0 && Array.isArray(value.msgList) && value.msgList.length === 0) {
+            terminal(p, 'rejected', 404, 'voice message unavailable');
+            return;
+          }
+          throw new Error('voice message readback shape');
+        }
         var message = value.msgList[0];
         if (!message || message.msgId !== args.msgId || message.chatType !== chatType || message.peerUid !== args.peerUid ||
             typeof message.senderUin !== 'string' || !/^[1-9][0-9]{0,19}$/.test(message.senderUin) ||
@@ -559,7 +565,13 @@ pub fn build_profile_query_start_js(
       if (imageDownload && R.voiceDownload) return terminal(p, 'rejected', 409, 'media download already in flight');
       settle(imageService.getMsgsByMsgId({chatType:args.chatType,peerUid:args.peerUid,guildId:''}, [args.msgId]), p, function(value) {
         if (R.stopped || R.queryPending.get(requestId) !== p || p.status !== 'pending' || Date.now() >= p.deadline) return;
-        if (!value || value.result !== 0 || !Array.isArray(value.msgList) || value.msgList.length !== 1) throw new Error('image readback shape');
+        if (!value || value.result !== 0 || !Array.isArray(value.msgList) || value.msgList.length !== 1) {
+          if (value && value.result === 0 && Array.isArray(value.msgList) && value.msgList.length === 0) {
+            terminal(p, 'rejected', 404, 'image message unavailable');
+            return;
+          }
+          throw new Error('image readback shape');
+        }
         var m = value.msgList[0];
         if (!m || m.msgId !== args.msgId || m.chatType !== args.chatType || m.peerUid !== args.peerUid ||
             m.senderUin !== args.senderUin || (m.senderUin === scope.account && m.sendStatus !== 2) ||

@@ -216,6 +216,7 @@ const service={sendMsg(){},addKernelMsgListener(v){listener=v;return 7;},removeK
   },
   getMsgsByMsgId(peer,ids) {
     assert.equal(this,service);assert.deepEqual(peer,{chatType,peerUid,guildId:''});assert.deepEqual(ids,[msgId]);
+    if(mode==='missing')return Promise.resolve({result:0,msgList:[]});
     const m=fresh();mutate(m);const out={result:0,msgList:[m]};
     if(mode==='delayed')return new Promise(resolve=>delayed=()=>resolve(out));
     return Promise.resolve(out);
@@ -237,6 +238,8 @@ async function begin(source=start){assert.equal(call(source).status,'pending');a
 function finish(data=png,extra={}){const target=requested;fs.writeFileSync(target,data);listener.onRichMediaDownloadComplete(complete(extra));return target;}
 (async()=>{
   mode='delayed';assert.equal(call(start).status,'pending');assert.equal(call(cancel).status,'cancelled');delayed();await tick();assert.equal(calls,0);
+  mode='missing';await begin();const missing=call(poll);assert.equal(missing.status,'rejected');assert.equal(missing.code,404);
+  assert.equal(globalThis.__caligo_d8.queryPending.has('image'),false);
   mode='pending';await begin();
   for(const wrong of [{msgId:'99'},{msgElementId:'99'},{chatType:2},{filePath:requested+'.wrong'}]) {
     listener.onRichMediaDownloadComplete(complete(wrong));assert.equal(call(poll).status,'pending');
