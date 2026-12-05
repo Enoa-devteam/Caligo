@@ -616,7 +616,7 @@ fn uploaded_png_id_sends_once_and_persists_the_public_image_id() {
             size: png.len() as u32,
             width: 1,
             height: 1,
-            pic_type: 1000,
+            pic_type: 1000, file_uuid: None,
         }),
     }];
     bridge.send(&BridgeMsg::Event { event: readback }).unwrap();
@@ -794,7 +794,7 @@ fn png_send_requires_scoped_capability_and_persisted_private_or_group_readback()
                 size: png.len() as u32,
                 width: 1,
                 height: 1,
-                pic_type: 1000,
+                pic_type: 1000, file_uuid: None,
             }),
         }];
         bridge.send(&BridgeMsg::Event { event: readback }).unwrap();

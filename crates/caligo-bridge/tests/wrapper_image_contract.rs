@@ -68,7 +68,7 @@ function fresh() {
   return {msgId,chatType,peerUid,peerUin,senderUid:'u_image_peer',senderUin,sendStatus:2,
     elements:[{elementType:2,elementId,picElement:{fileSize:png.length,picWidth:1,picHeight:1,
       picType:1001,picSubType:0,md5HexStr:md5.toUpperCase(),filePath:'private-path',
-      sourcePath:'private-source',fileUuid:'private-token',originImageUrl:'private-url'}}]};
+      sourcePath:'private-source',fileUuid:'media-id',originImageUrl:'private-url'}}]};
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const call = source => JSON.parse(eval(source));
@@ -123,6 +123,7 @@ async function read(m) {
         panic!("image metadata missing")
     };
     assert_eq!((info.width, info.height, info.pic_type), (1, 1, 1001));
+    assert_eq!(info.file_uuid.as_deref(), Some("media-id"));
     for field in [
         "chat_type",
         "sender_uin",

@@ -683,9 +683,12 @@ pub const D8_START_JS: &str = r"
                 !Number.isInteger(pic.picHeight) || pic.picHeight < 1 || pic.picHeight > 32768 ||
                 pic.picWidth * pic.picHeight > 100000000 || typeof pic.md5HexStr !== 'string' ||
                 !/^[0-9a-fA-F]{32}$/.test(pic.md5HexStr)) { R.rejected++; return; }
-            elements.push({elementType:2,image:{chat_type:m.chatType,peer_uid:m.peerUid,
+            var imageInfo = {chat_type:m.chatType,peer_uid:m.peerUid,
               sender_uin:m.senderUin,message_id:m.msgId,element_id:e.elementId,size:size,
-              md5:pic.md5HexStr.toLowerCase(),width:pic.picWidth,height:pic.picHeight,pic_type:pic.picType}});
+              md5:pic.md5HexStr.toLowerCase(),width:pic.picWidth,height:pic.picHeight,pic_type:pic.picType};
+            if (typeof pic.fileUuid === 'string' && pic.fileUuid.length > 0 && pic.fileUuid.length <= 256)
+              imageInfo.file_uuid = pic.fileUuid;
+            elements.push({elementType:2,image:imageInfo});
             continue;
           }
           if (e && e.elementType === 4 && voiceAccount && m.elements.length === 1 &&
@@ -932,7 +935,11 @@ pub const D8_START_JS: &str = r"
                     owned.elements = pending.image
                       ? [{elementType:2,elementId:pending.addElementId,picElement:{fileSize:String(pending.image.size),
                         md5HexStr:pending.image.md5,picWidth:pending.image.width,picHeight:pending.image.height,
-                        picType:record.elements[0].picElement.picType,picSubType:0}}]
+                        picType:record.elements[0].picElement.picType,picSubType:0,
+                        fileUuid:typeof record.elements[0].picElement.fileUuid === 'string' &&
+                          record.elements[0].picElement.fileUuid.length > 0 &&
+                          record.elements[0].picElement.fileUuid.length <= 256
+                          ? record.elements[0].picElement.fileUuid : undefined}}]
                       : [{elementType:4, elementId:pending.addElementId,
                         pttElement:{fileSize:String(pending.voice.size),md5HexStr:pending.voice.md5}}];
                   }

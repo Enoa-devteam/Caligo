@@ -593,6 +593,8 @@ pub fn build_profile_query_start_js(
         var info = {chat_type:args.chatType,peer_uid:args.peerUid,sender_uin:args.senderUin,
           message_id:args.msgId,element_id:args.elementId,size:size,md5:pic.md5HexStr.toLowerCase(),
           width:pic.picWidth,height:pic.picHeight,pic_type:pic.picType};
+        if (typeof pic.fileUuid === 'string' && pic.fileUuid.length > 0 && pic.fileUuid.length <= 256)
+          info.file_uuid = pic.fileUuid;
         if (!imageDownload) { finish(p, {kind:'image_info',data:info}); return; }
         if (R.voiceDownload) { p.status = 'rejected'; p.code = 409; return; }
         startMediaDownload(R, p, imageService, info, args.chatType);

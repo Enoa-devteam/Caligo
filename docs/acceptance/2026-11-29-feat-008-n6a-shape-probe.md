@@ -726,3 +726,24 @@ source_path=nonempty, original=boolean, thumb_size=number, summary=empty
 构建 `target-harness/n6-image-receipt-release` EXE `8EFB3C89…030F`、
 bridge `362EFB06…DAE7`；`media_diagnostics` sanitizer 回归与
 `wrapper_media_result` 2/2 通过。
+
+### 2026-12-05 N6b native 图片媒体 ID 持久化（通过）
+
+用户重启后主根 PID `40284`（`2026-12-05T05:36:27.9109264Z`，
+`Stella`/1694717255），`n6-media-id-release` 预检 PASS、attach 3.35s、
+`login_ok=true`；包 `local-evidence/feat008-n6b-media-id-20261205/`。
+
+| 项 | 结果 |
+|---|---|
+| 上传/私聊发送 320×160 PNG | HTTP `ok/0`，`message_id=2` |
+| `get_msg` 2 | `image.data.file_id` 为非空 native `fileUuid`（Caligo 扩展） |
+| store | `image.file_uuid` 与 `file_id` 一致；native message/element、size、md5、尺寸齐备 |
+| 私有字段 | `filePath/sourcePath/originImageUrl` 未进入模型或 `get_msg` |
+| stop | daemon exit 0、bridge retained、QQ responsive |
+
+`fileUuid` 作为可选 `ImageInfo.file_uuid` 保存；旧 store 无该字段仍兼容，图片下载比较
+忽略“旧记录无媒体 ID”的差异。`get_msg` 仅在存在时附加 `file_id`，不改变原 `file`
+token。构建 `target-harness/n6-media-id-release` EXE `F5CCF194…04BC`、
+bridge `CD4C7C1F…939F`；`wrapper_image_contract` 5/5、image lab 7/7 通过。
+
+这完成了 N6b 的“媒体 ID 可观测”一项；有效期与 native 资源删除语义仍待验。

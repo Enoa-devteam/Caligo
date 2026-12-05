@@ -963,7 +963,7 @@ fn get_record(params: &Value, store: &dyn StoreReader, queries: &dyn QueryBacken
 }
 
 fn image_bytes(expected: &caligo_model::capability::ImageInfo, download: caligo_model::capability::ImageDownload) -> Option<Vec<u8>> {
-    if &download.info != expected || expected.size > caligo_model::capability::MAX_IMAGE_DOWNLOAD_BYTES
+    if !download.info.same_media(expected) || expected.size > caligo_model::capability::MAX_IMAGE_DOWNLOAD_BYTES
         || download.png_hex.len() != expected.size as usize * 2 || !download.png_hex.is_ascii() { return None; }
     let bytes = (0..download.png_hex.len()).step_by(2)
         .map(|i| u8::from_str_radix(&download.png_hex[i..i+2],16).ok()).collect::<Option<Vec<_>>>()?;
@@ -1233,7 +1233,7 @@ mod tests {
         fn image_info(&self, file: &str) -> Option<caligo_model::capability::ImageInfo> {
             (file == "caligo-image:10001:42").then(|| caligo_model::capability::ImageInfo {
                 chat_type:1, peer_uid:"u_friend".into(),sender_uin:"20002".into(),message_id:"100".into(),
-                element_id:"200".into(),size:70,md5:"e605ef58c3bb5f33463782ab90d58295".into(),width:1,height:1,pic_type:1001,
+                element_id:"200".into(),size:70,md5:"e605ef58c3bb5f33463782ab90d58295".into(),width:1,height:1,pic_type:1001,file_uuid:None,
             })
         }
         fn voice_info(&self, file: &str) -> Option<VoiceInfo> {

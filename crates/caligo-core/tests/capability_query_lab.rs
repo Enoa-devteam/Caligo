@@ -558,7 +558,7 @@ fn image_queries_require_advertised_scope_and_exact_png_response() {
         info: ImageInfo {
             chat_type: 2, peer_uid: "30003".into(), sender_uin: "20002".into(),
             message_id: "90071992547409939999".into(), element_id: "9007199254740994".into(),
-            size: 70, md5: "e605ef58c3bb5f33463782ab90d58295".into(), width: 1, height: 1, pic_type: 1001,
+            size: 70, md5: "e605ef58c3bb5f33463782ab90d58295".into(), width: 1, height: 1, pic_type: 1001, file_uuid: None,
         },
         png_hex: "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63105432fe0f000214016604e0de7f0000000049454e44ae426082".into(),
     };

@@ -426,9 +426,29 @@ pub struct ImageInfo {
     pub width: u32,
     pub height: u32,
     pub pic_type: u32,
+    /// Native media id when the wrapper exposes one. It is metadata, not part
+    /// of message identity; older stores may omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_uuid: Option<String>,
 }
 
 impl ImageInfo {
+    pub fn same_media(&self, other: &Self) -> bool {
+        self.chat_type == other.chat_type
+            && self.peer_uid == other.peer_uid
+            && self.sender_uin == other.sender_uin
+            && self.message_id == other.message_id
+            && self.element_id == other.element_id
+            && self.size == other.size
+            && self.md5 == other.md5
+            && self.width == other.width
+            && self.height == other.height
+            && self.pic_type == other.pic_type
+            && match (&self.file_uuid, &other.file_uuid) {
+                (Some(left), Some(right)) => left == right,
+                _ => true,
+            }
+    }
     fn matches(&self, query: &HostQuery, limit: u32) -> bool {
         let (HostQuery::ImageInfo {
             chat_type,
@@ -463,6 +483,9 @@ impl ImageInfo {
             && matches!(self.pic_type, 1000 | 1001)
             && (1..=32768).contains(&self.width)
             && (1..=32768).contains(&self.height)
+            && self.file_uuid.as_ref().is_none_or(|id| {
+                !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
+            })
             && u64::from(self.width) * u64::from(self.height) <= 100_000_000
     }
 }

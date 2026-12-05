@@ -530,7 +530,13 @@ impl MessageStore {
             let token = caligo_model::onebot_traits::image_file_token(account_id, id);
             return self.insert_message(StoredMessage {
                 message_id:id, identity, real_id:id, sender:Value::Object(sender),
-                message:serde_json::json!([{"type":"image","data":{"file":token}}]),
+                message:{
+                    let mut data=serde_json::json!({"file":token});
+                    if let Some(media_id)=image.file_uuid.as_ref() {
+                        data["file_id"]=serde_json::json!(media_id);
+                    }
+                    serde_json::json!([{"type":"image","data":data}])
+                },
                 time, native_seq, native_client_seq, native_peer_uid,
                 voice:None, image:Some(image.clone()),
             }).map(Some);
