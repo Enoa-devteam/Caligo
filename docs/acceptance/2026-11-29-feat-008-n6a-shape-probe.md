@@ -939,3 +939,23 @@ rich_get_path=false
 本项仍未调用：`transferId`/`useNTV2` 的取值和返回结构没有现场证据；
 文件/视频实际发送继续显式 `1404`。下一步只能做一次受控的本地上传探针，
 或按固定参考实现 OIDB NTV2 上传，不能把参考签名当作已验收。
+
+### 2026-12-05 N6c 受控上传探针（无结果）
+
+用户重启后主根 PID `47056`（`2026-12-05T07:37:26.3928683Z`），
+`n6-upload-probe-release` 只读 attach，一次 `uploadRMFileWithoutMsg`：
+
+```text
+file=probe.txt (38 bytes), bizType=1, peer=B friend,
+transferId=random, useNTV2="1"
+returned=undefined
+```
+
+调用没有抛出异常，也没有返回 Promise；结果文件只有
+`{"label":"returned"}`。没有消息发送、没有断线；daemon 正常停止、bridge 保留。
+这既不是上传成功，也不是明确拒绝：该构建下方法可能是回调/监听式，
+当前没有拿到上传结果或文件 ID。
+
+临时探针代码已回退，正常源码树不含该调用。下一步需捕获
+`RichMediaService` 的上传监听回调，或改走固定参考的 OIDB `0x11E9` NTV2 上传；
+在拿到文件 ID/失败码前，文件/视频发送继续保持显式 `1404`。

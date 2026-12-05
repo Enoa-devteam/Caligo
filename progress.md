@@ -2,6 +2,8 @@
 
 ## Current State
 
+2026-12-05 feat-008 N6c 受控上传探针：`uploadRMFileWithoutMsg({bizType:1,filePath:probe.txt,peerUid:B,transferId:random,useNTV2:"1"})` 返回 `undefined`，无 Promise、无消息、无异常；上传结果未取证（非成功/非明确拒绝）。临时探针已回退，文件/视频继续显式 1404。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
+
 2026-12-05 feat-008 N6c 上传入口参考合同：固定研究库给出 `uploadRMFileWithoutMsg({bizType,filePath,peerUid,transferId,useNTV2})` 与 `RMBizTypeEnum`（C2C/群 file=1/2，video=6/7，ptt=8/9）。未调用；取值和返回结构无现场证据，实际文件/视频发送仍为显式 1404。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
 
 2026-12-05 feat-008 N6c RichMedia 方法名取证：只读 attach 发现 `RichMediaService.uploadRMFileWithoutMsg`（argc==1）、downloadFile*/getGroupFile*/getVideoPlayUrl* 等；`MsgService` 无 sendFile/uploadFile。没有调用、没有猜参数；上传合同未取证，视频/文件/转发/卡片/表情保持显式 1404。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
