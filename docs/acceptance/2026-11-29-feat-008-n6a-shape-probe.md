@@ -915,3 +915,27 @@ rich_get_path=false
 但只有 1 个参数、参数 schema 未取证；不调用、不猜字段。视频/文件/转发/卡片/
 表情实际收发继续保持显式 `1404`。下一步用固定参考或受控参数形状取证该方法的
 输入合同，再决定是否实现。
+
+### 2026-12-05 N6c 上传入口参考合同（未调用）
+
+固定研究库 `packages/snowcat-core/services/NodeIKernelRichMediaService.ts:269`
+给出 `uploadRMFileWithoutMsg` 的 TypeScript 形状:
+
+```ts
+{
+  bizType: RMBizTypeEnum,
+  filePath: string,
+  peerUid: string,
+  transferId: string,
+  useNTV2: string
+}
+```
+
+`RMBizTypeEnum` 前序值: `KC2CFILE=1`、`KGROUPFILE=2`、`KC2CPIC=3`、
+`KGROUPPIC=4`、`KC2CVIDEO=6`、`KGROUPVIDEO=7`、`KC2CPTT=8`、`KGROUPPTT=9`。
+该参考也带有直接 OIDB `0x11E9` 的 NTV2 视频上传实现，但与本轮 wrapper 方法
+不是同一调用路径。
+
+本项仍未调用：`transferId`/`useNTV2` 的取值和返回结构没有现场证据；
+文件/视频实际发送继续显式 `1404`。下一步只能做一次受控的本地上传探针，
+或按固定参考实现 OIDB NTV2 上传，不能把参考签名当作已验收。

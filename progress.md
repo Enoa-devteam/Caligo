@@ -2,6 +2,8 @@
 
 ## Current State
 
+2026-12-05 feat-008 N6c 上传入口参考合同：固定研究库给出 `uploadRMFileWithoutMsg({bizType,filePath,peerUid,transferId,useNTV2})` 与 `RMBizTypeEnum`（C2C/群 file=1/2，video=6/7，ptt=8/9）。未调用；取值和返回结构无现场证据，实际文件/视频发送仍为显式 1404。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
+
 2026-12-05 feat-008 N6c RichMedia 方法名取证：只读 attach 发现 `RichMediaService.uploadRMFileWithoutMsg`（argc==1）、downloadFile*/getGroupFile*/getVideoPlayUrl* 等；`MsgService` 无 sendFile/uploadFile。没有调用、没有猜参数；上传合同未取证，视频/文件/转发/卡片/表情保持显式 1404。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
 
 2026-12-05 feat-008 N6c native 上传能力只读取证：`session_rich_service=true`，但 `msg_send_file/msg_upload_file/rich_upload_file/rich_send_file/rich_get_path` 均为 false；当前 wrapper 未以这些名字暴露文件上传/发送，不能猜接入。视频/文件/转发/卡片/表情实际收发保持未实现+显式 1404。下一步只读枚举 RichMediaService 方法名或另找受证路线。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
