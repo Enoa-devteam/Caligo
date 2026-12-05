@@ -787,3 +787,33 @@ get_image: failed 1440 "图片资源不可用或已失效", data=null
 
 至此 N6b 的“上传/删除/引用发送/持久媒体 ID/不可用显式失败”在本测试范围内闭环；
 native 资源主动删除与有效期时长仍未取证，`feat-008` 继续保持 in-progress。
+
+## 2026-12-05 N6c 语音转码现场（未通过，卡在下载）
+
+用户重启后主根 PID `20584`（`2026-12-05T06:35:31.1849004Z`），
+`n6-image-unavailable2-release` + 私有 `media-config`（rust-silk/ffmpeg）预检 PASS、
+daemon 1.22s 启动（媒体工具加载成功，handles 108）、attach 4.42s、`login_ok=true`；
+包 `local-evidence/feat008-n6c-transcode3-20261205/`，零 Caligo 发送。
+
+操作者从 B 发一条 6,437 B 私聊语音（store `message_id=4`）。只读结果：
+
+| 调用 | 结果 |
+|---|---|
+| `get_msg 4` | ok，record token |
+| `get_record silk` | `1501 宿主查询超时`，无字节 |
+| `get_record wav` / `ogg` | `1440 宿主查询拒绝 (code=409): voice download already in flight` |
+
+媒体诊断（有界）：
+
+```text
+stage=callback chat=null chat_matches=false
+message_matches=true element_matches=true
+error_is_string=true error_is_zero=true
+path_matches=false registered_path_matches=false pending=true
+```
+
+结论：媒体工具已加载，转码入口未到达；native 语音下载回调是 `chatType=null` 且
+路径未登记，`startMediaDownload` 不识别，查询超时；随后 wav/ogg 被 409 挡住。
+无字节、无假成功、未重试。下一步针对该回调路径做有界登记/匹配（或先用自发语音
+验证 `.silk` 路径），再重跑 `silk`/`wav`/`ogg`；转码实现本身仍由离线
+`media_tool_lab`/CLI 覆盖。

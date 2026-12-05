@@ -1,5 +1,7 @@
 # Session handoff
 
+2026-12-05 feat-008 N6c 语音转码现场未通过：media-config 已加载，但 B→A 6,437 B 语音下载回调 chatType=null、path/registered_path=false，silk 1501，wav/ogg 409 in-flight；无字节/假成功。下一步修补回调路径或先测自发 .silk。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
+
 2026-12-05 feat-008 N6b native 图片媒体 ID/有效期：`fileUuid` 作为可选 `ImageInfo.file_uuid` 持久化，并在 `get_msg.image.data.file_id` 暴露；跨 QQ 重启后同一私聊图片 `message_id=2` 的 `get_msg` 仍返回 `file_id`，但 `get_image` 返回 `1440` 且无字节，`fileUuid` 不提供独立回源。无假成功/重试；失败仍泛化，下一步映射明确 unavailable。提交 `75a2e5a`，PR #22。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
 
 2026-12-05 feat-008 N6b 图片上传/资源寿命首切片：`upload_image`/`delete_image_upload` + 账号隔离 8 个/1 MiB/10 min TTL；send 接受 `caligo-upload` id，未知/过期/删除后 `1404`。独立 daemon HTTP upload→send（无会话 1404）→delete→send（1404）通过；真实 QQ 初报 native code 3，定位为图片缓存父目录 realpath 差异并修复；PID 3868 私聊 3089665724 与 PID 39120 群 629933025 均以 upload id 发送 4,592 B/320×160 PNG 成功（message_id=3/2，get_msg/store native ID/尺寸一致），私聊视觉已确认、群待确认；删除后同 id 1404；release `target-harness/n6-image-diag4-release` EXE `E08CF90A…6B1E`、bridge `CBC67836…539F`；default 532 / research 592。native QQ 上传/媒体 ID 仍在 send 内，本地文件/URL 与真实发送矩阵待验，feat-008 in-progress。提交 `cf353df`，PR #22。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
