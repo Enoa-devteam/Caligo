@@ -2,6 +2,8 @@
 
 ## Current State
 
+2026-12-06 feat-008 N6c 混合已有消息+自定义 node 克隆现场通过:release8(EXE `07194B06...A598`、bridge `B95326AE...C637`)在 PID `3064`(Stella)一次 attach,已有群消息 + 自定义 text node 先克隆到自身 C2C,再合并转发到群;HTTP ok/0、message_id 8、get_msg 为 forward 段,操作者确认内容 mixed-source-1 / mixed-custom-node。纯已有同会话仍直转保留原发送者,混合/跨会话克隆后显示自身。feat-008 保持 in-progress。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
+
 2026-12-06 feat-008 N6c 自定义 node 自发/合并转发现场:release7(EXE `6CEF4F64...1853`、bridge `A55AE30D...B237`)在 PID `44280`(Stella)一次 attach,两个自定义 text node 先自发到自身 C2C,等 update 成功后合并转发到群 629933025;HTTP `ok/0`、message_id 3、get_msg 为 forward 段,操作者确认卡片可展开且内容正确。早期 add_send 后立即转发触发 native `2004001` unknown,已改为等待自发成功;未重发/假成功。混合已有+自定义或非 text 内容仍 1404。feat-008 保持 in-progress。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
 
 2026-12-06 feat-008 N6c 合并转发现场：release4（EXE `320FC765…A36`、bridge `D475440B…EA9A`）在主根 PID `45168`（Stella/1694717255）一次准入 attach，向群 629933025 发送两条文本（ID 1/3）后按顺序转发。HTTP `ok/0`、message_id 4，`get_msg` 返回 forward 段（resId `kjHOV…`）；自定义 node 1404。收起回执改为 add/update 卡片 status 2/3 收敛 + core 持久 get_msg，不再要求逐字回读。停止后 daemon 退出、bridge 保留、QQ 响应。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)

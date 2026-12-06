@@ -1162,5 +1162,24 @@ Stella/1694717255），一次准入 attach、`login_ok=true`，目标登记群
 - 操作者确认卡片可展开,内容为 `custom-self-A` / `custom-self-B`;
 - 早期在 add_send(status 1)后立即转发时 native 返回 `2004001`,收敛记录为
   unknown;改为等待自发 update 成功后通过。没有自动重发、没有假成功;
-- 混合已有消息与自定义 node、非 text 自定义内容继续显式 `1404`;
+- 已有消息与自定义 node 混合时先克隆到自身会话再转发;非 text 自定义内容继续显式 `1404`;
+- 停止后 daemon 退出、bridge 保留、QQ 响应。
+
+
+### 2026-12-06 N6c 混合已有消息 + 自定义 node 克隆现场
+
+构建 `target-harness/n6c-forward-release8`:EXE `07194B06...A598`、bridge
+`B95326AE...C637`;主根 PID `3064`(`2026-12-06T04:17:43.5221833Z`,Stella/
+1694717255),一次准入 attach。
+
+- 先发两条普通群消息(ID 3/4),再发送混合转发:一条已有消息 node +
+  一条自定义 text node(`mixed-custom-node`);
+- Caligo 用 `getMsgsByMsgId` 取已有消息元素,连同自定义 text 依次发送到
+  自身 C2C 会话(ID 6/7),再 `multiForwardMsgWithComment` 到群;
+- HTTP 返回 `ok/0`,message_id `8`;`get_msg 8` 返回
+  `[{"type":"forward","data":{"id":"V2PjVI..."}}]`;
+- 操作者确认卡片可展开,内容为 `mixed-source-1` / `mixed-custom-node`;
+- 同会话纯已有消息仍走直转路径,保留原发送者;混合/跨会话路径克隆后
+  发送者显示为自身,这是 wrapper 克隆的边界;
+- 非 text 自定义内容、未知/重复引用继续显式 `1404`/`1400`;
 - 停止后 daemon 退出、bridge 保留、QQ 响应。

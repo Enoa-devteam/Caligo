@@ -1,5 +1,7 @@
 # Session handoff
 
+2026-12-06 N6c 混合已有+自定义 node 克隆现场通过:release8 在 PID 3064 一次 attach,已有群消息取元素后与自定义 text 一起自发到自身 C2C,再合并转发到群;HTTP ok/0、message_id 8、get_msg 为 forward 段,操作者确认内容。纯已有同会话仍直转保留发送者;混合/跨会话克隆后显示自身。feat-008 保持 in-progress。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
+
 2026-12-06 N6c 自定义 node 自发/合并转发现场通过:两个自定义 text node 先自发 C2C,等 update 成功后 multiForwardMsgWithComment 到群;HTTP ok/0、message_id 3、get_msg 为 forward 段,操作者确认内容。add 后立即转发会 native 2004001,已改为等自发成功。混合已有+自定义/非 text 仍 1404。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
 
 2026-12-06 N6c 合并转发现场通过：主根 45168（1694717255）在群 629933025 发送两条文本后按序转发，HTTP ok/0、message_id 4、get_msg 为 forward 段（resId `kjHOV…`）；自定义 node 1404；前一现场代次用户确认卡片可展开。回执改为 add/update status 2/3 收敛 + core 持久 get_msg。daemon 已停、bridge 保留、QQ 响应。PR #31。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
