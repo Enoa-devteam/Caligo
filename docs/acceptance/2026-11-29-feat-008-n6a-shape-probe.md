@@ -1080,3 +1080,18 @@ bytesData、content 精确相等），再用 `getMsgsByMsgId` 精确回读，回
   `supports_markdown` 已关闭，出站继续显式 `1404`（保留入站映射），直到
   取得可用的上下文/协议证据。
 - 停止后 daemon 退出、bridge 保留、QQ 响应；没有重发、没有假成功。
+
+### 2026-12-06 N6c valid-face 补测与 markdown 关闭现场
+
+构建 `target-harness/n6c-segments-release2`：EXE `5398BB35…E6D4`、bridge
+`9781D462…FBD7`；主根 PID `30804`（`2026-12-06T01:33:45.5692100Z`，Stella/
+1694717255），一次准入 attach、`login_ok=true`，仅向登记群 `629933025` 发送。
+
+| 项 | 结果 |
+|---|---|
+| face ID 0/1/2/3/4 | 5/5 HTTP `ok/0`、message_id 1–5，`get_msg` 5/5 段一致；用户确认 5 条均为正常 QQ 表情 |
+| markdown | `1404`「当前宿主未声明绑定会话的该消息段能力」，未进入 native 发送 |
+
+停止后 daemon 退出、bridge 保留、QQ 响应。至此 face 的 5 个有效正例与
+json 的 5 个正例均有现场回执/`get_msg` 证据；markdown 出站按现场失败保持
+显式 `1404`，入站映射仍在。
