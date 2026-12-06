@@ -1565,4 +1565,11 @@ impl StoreReader for AccountActor {
     fn reply_reference(&self, message_id: i32) -> Option<caligo_model::onebot_traits::ReplyReference> {
         self.message_store.as_ref()?.reply_reference(message_id)
     }
+
+    fn forward_reference(
+        &self,
+        message_id: i32,
+    ) -> Option<caligo_model::onebot_traits::ForwardReference> {
+        self.message_store.as_ref()?.forward_reference(message_id)
+    }
 }

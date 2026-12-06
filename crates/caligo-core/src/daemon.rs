@@ -1896,6 +1896,13 @@ impl StoreReader for Daemon {
     fn reply_reference(&self, message_id: i32) -> Option<caligo_model::onebot_traits::ReplyReference> {
         self.actor.lock().ok()?.reply_reference(message_id)
     }
+
+    fn forward_reference(
+        &self,
+        message_id: i32,
+    ) -> Option<caligo_model::onebot_traits::ForwardReference> {
+        self.actor.lock().ok()?.forward_reference(message_id)
+    }
 }
 
 fn native_of_summary(actor: &AccountActor, id: &str) -> Option<String> {

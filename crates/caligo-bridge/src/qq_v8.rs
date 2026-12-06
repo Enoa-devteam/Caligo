@@ -999,7 +999,9 @@ pub const D8_START_JS: &str = r"
             if (send.voice || send.image) send.addElementId = m.elements[0].elementId;
           }
         }
-        if (src === 'update' && send.addId === m.msgId && m.sendStatus === 2 && !send.readbackStarted &&
+        if (src === 'update' && send.addId === m.msgId &&
+            (send.forward ? (m.sendStatus === 2 || m.sendStatus === 3) : m.sendStatus === 2) &&
+            !send.readbackStarted &&
             (!(send.voice || send.image) || send.addElementId === m.elements[0].elementId)) {
           if (!send.voice && !send.image) {
             if (traceText) observeCallback('matched_update', 'matched', key, send);
@@ -1026,7 +1028,8 @@ pub const D8_START_JS: &str = r"
                   var record = list[0];
                   var matched = record && record.msgId === pending.updateId && record.chatType === pending.chat &&
                     record.peerUid === pending.peer && record.senderUin === pending.selfUin &&
-                    record.sendStatus === 2 && matchesSendElement(record, pending) &&
+                    (record.sendStatus === 2 || (pending.forward && record.sendStatus === 3)) &&
+                    matchesSendElement(record, pending) &&
                     (!(pending.voice || pending.image) || (record.peerUin === pending.peerUin &&
                       record.elements[0].elementId === pending.addElementId));
                   var owned;
