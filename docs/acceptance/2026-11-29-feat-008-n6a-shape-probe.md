@@ -1095,3 +1095,91 @@ bytesData、content 精确相等），再用 `getMsgsByMsgId` 精确回读，回
 停止后 daemon 退出、bridge 保留、QQ 响应。至此 face 的 5 个有效正例与
 json 的 5 个正例均有现场回执/`get_msg` 证据；markdown 出站按现场失败保持
 显式 `1404`，入站映射仍在。
+
+### 2026-12-06 N6c 合并转发（离线实现）
+
+固定 wrapper 方法表（`wrapper-msg-method-table.json`）确认 `MsgService` 暴露
+`buildMultiForwardMsg`、`multiForwardMsg`、`multiForwardMsgWithComment`、
+`getMultiMsg`；固定参考 `packages/snowcat-core/apis/msg.ts:286` 的实际路径为：
+
+```ts
+multiForwardMsgWithComment(
+  msgIds.map(id => ({msgId:id, senderShowName:nick})),
+  srcPeer, destPeer, [], new Map()
+)
+```
+
+并等待 `onMsgInfoListUpdate` 中出现目标会话、自发、`arkElement.bytesData.app =
+com.tencent.multimsg` 的卡片。本轮按该 wrapper 路径实现：
+
+- OneBot 输入：`send_group_msg`/`send_private_msg` 的 `message` 只包含
+  `{"type":"node","data":{"id":<本地消息ID>}}` 时，解析为单个
+  `SendSegment::Forward { native_ids }`；按输入顺序解析同会话已持久化消息，
+  保留原生 sender/order，最多 100 条。混合普通段、跨会话、未知/重复 ID
+  显式 `1400`；自定义 node 内容尚无自建/克隆路径，显式 `1404`。
+- 出站：`qq_rich_send.js` 调用 `multiForwardMsgWithComment`；add/update 只接受
+  目标会话、自发、elementType 16 或 `com.tencent.multimsg` Ark 卡片，
+  `sendStatus` 2/3 即收敛；卡片内容由 core 的持久 `get_msg` 校验，无匹配
+  即 `1501`，不返回假 ID。
+- 入站：elementType 16 与 `com.tencent.multimsg` Ark 映射为
+  `{"type":"forward","data":{"id":"<resId>"}}`，事件与 `get_msg` 共用。
+- 能力：新增 `private_forward`/`group_forward`；未声明返回 `1404`。
+
+离线验证：模型/包装段、store `get_msg`、事件段、node 解析、能力门、Node vm
+的 add/update + 回读路径均有回归。真实 QQ 发送/渲染仍待现场。
+
+
+### 2026-12-06 N6c 合并转发现场
+
+构建 `target-harness/n6c-forward-release4`：EXE `320FC765…A36`、bridge
+`D475440B…EA9A`；主根 PID `45168`（`2026-12-06T02:17:25.8638259Z`，
+Stella/1694717255），一次准入 attach、`login_ok=true`，目标登记群
+`629933025`。
+
+| 项 | 结果 |
+|---|---|
+| 两条普通消息 | `ok/0`，message_id 1/3 |
+| 顺序合并转发（node 1,3） | HTTP `ok/0`，message_id 4；`get_msg` 返回 `{"type":"forward","data":{"id":"kjHOV…"}}` |
+| 自定义 node 内容 | `1404` |
+| 卡片渲染 | 前一现场代次同一实现下用户确认可展开并看到三条消息 |
+
+回执实现修正：转发卡片的 native 回调没有 cookie，且卡片内容由服务端生成；
+现场确认 add/update 的 elementType 16 / `com.tencent.multimsg` 卡片（status 2/3）
+即为 native 受理，core 再以持久 `get_msg` 返回的 forward 段/IP 作为最终读回，
+不再要求逐字卡片回读。停止后 daemon 退出、bridge 保留、QQ 响应。
+
+### 2026-12-06 N6c 自定义 node 自发/合并转发现场
+
+构建 `target-harness/n6c-forward-release7`:EXE `6CEF4F64...1853`、bridge
+`A55AE30D...B237`;主根 PID `44280`(`2026-12-06T03:38:40.7125244Z`,Stella/
+1694717255),一次准入 attach。
+
+- 发送两个自定义 node(`custom-self-A`、`custom-self-B`,text 段),Caligo
+  先将它们自发到自身 C2C 会话,等 update 成功(sendStatus 2/3)后再调用
+  `multiForwardMsgWithComment` 转发到群 `629933025`;
+- HTTP 返回 `ok/0`,message_id `3`;`get_msg 3` 返回
+  `[{"type":"forward","data":{"id":"7BEvE4..."}}]`;
+- 操作者确认卡片可展开,内容为 `custom-self-A` / `custom-self-B`;
+- 早期在 add_send(status 1)后立即转发时 native 返回 `2004001`,收敛记录为
+  unknown;改为等待自发 update 成功后通过。没有自动重发、没有假成功;
+- 已有消息与自定义 node 混合时先克隆到自身会话再转发;非 text 自定义内容继续显式 `1404`;
+- 停止后 daemon 退出、bridge 保留、QQ 响应。
+
+
+### 2026-12-06 N6c 混合已有消息 + 自定义 node 克隆现场
+
+构建 `target-harness/n6c-forward-release8`:EXE `07194B06...A598`、bridge
+`B95326AE...C637`;主根 PID `3064`(`2026-12-06T04:17:43.5221833Z`,Stella/
+1694717255),一次准入 attach。
+
+- 先发两条普通群消息(ID 3/4),再发送混合转发:一条已有消息 node +
+  一条自定义 text node(`mixed-custom-node`);
+- Caligo 用 `getMsgsByMsgId` 取已有消息元素,连同自定义 text 依次发送到
+  自身 C2C 会话(ID 6/7),再 `multiForwardMsgWithComment` 到群;
+- HTTP 返回 `ok/0`,message_id `8`;`get_msg 8` 返回
+  `[{"type":"forward","data":{"id":"V2PjVI..."}}]`;
+- 操作者确认卡片可展开,内容为 `mixed-source-1` / `mixed-custom-node`;
+- 同会话纯已有消息仍走直转路径,保留原发送者;混合/跨会话路径克隆后
+  发送者显示为自身,这是 wrapper 克隆的边界;
+- 非 text 自定义内容、未知/重复引用继续显式 `1404`/`1400`;
+- 停止后 daemon 退出、bridge 保留、QQ 响应。

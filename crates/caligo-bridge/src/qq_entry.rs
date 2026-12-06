@@ -1389,6 +1389,10 @@ impl crate::host_adapter::HostAdapter for QqOwnerAdapter {
     // (1501). Keep outbound markdown closed until a proven context/route exists.
     fn supports_markdown(&self, _chat_type: u32) -> bool { false }
 
+    // Wrapper `multiForwardMsgWithComment` is present in the pinned method
+    // table; the send path is separately validated and correlated.
+    fn supports_forward(&self, chat_type: u32) -> bool { self.voice_profile && matches!(chat_type, 1 | 2) }
+
     fn supports_group_voice(&self) -> bool {
         self.voice_profile
     }

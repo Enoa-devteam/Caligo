@@ -175,6 +175,8 @@ fn send_capabilities_are_scoped_and_cleared_on_reconnect() {
             group_json: true,
             private_markdown: true,
             group_markdown: true,
+            private_forward: true,
+            group_forward: true,
         })
         .unwrap();
     bridge
@@ -208,6 +210,8 @@ fn send_capabilities_are_scoped_and_cleared_on_reconnect() {
             group_json: true,
             private_markdown: true,
             group_markdown: true,
+            private_forward: true,
+            group_forward: true,
         })
         .unwrap();
     bridge
@@ -251,6 +255,8 @@ fn private_voice_dispatch_requires_current_advertisement_and_is_never_replayed()
             group_json: true,
             private_markdown: true,
             group_markdown: true,
+            private_forward: true,
+            group_forward: true,
         }).unwrap();
         bridge.send(&BridgeMsg::Health { ingress_pending: 0, native_ops_total: 0 }).unwrap();
         assert!(matches!(bridge.recv().unwrap(), CoreToBridgeMsg::HealthAck {}));
@@ -681,6 +687,8 @@ fn image_dispatch_requires_current_advertisement_and_is_never_replayed() {
                 group_json: true,
                 private_markdown: true,
                 group_markdown: true,
+                private_forward: true,
+                group_forward: true,
             })
             .unwrap();
         bridge
@@ -793,7 +801,7 @@ fn rich_dispatch_requires_current_reply_mention_face_and_json_advertisement() {
             .submit_rich(caligo_model::SessionKind::Group, "30003", segments, 10_000)
     };
     let advertise = |bridge: &mut BridgeClient, scope: QueryScope, reply: bool, mention: bool,
-                      face: bool, json: bool, markdown: bool| {
+                      face: bool, json: bool, markdown: bool, forward: bool| {
         bridge
             .send(&BridgeMsg::SendCapabilities {
                 scope,
@@ -812,6 +820,8 @@ fn rich_dispatch_requires_current_reply_mention_face_and_json_advertisement() {
                 group_json: json,
                 private_markdown: markdown,
                 group_markdown: markdown,
+                private_forward: forward,
+                group_forward: forward,
             })
             .unwrap();
         bridge
@@ -826,12 +836,13 @@ fn rich_dispatch_requires_current_reply_mention_face_and_json_advertisement() {
         ));
     };
     assert!(submit(vec![mention.clone()]).is_err());
-    advertise(&mut bridge, scope.clone(), false, false, false, false, false);
+    advertise(&mut bridge, scope.clone(), false, false, false, false, false, false);
     assert!(submit(vec![mention.clone()]).is_err());
     assert!(submit(vec![SendSegment::Face { id: 14 }]).is_err());
     assert!(submit(vec![SendSegment::Json { data: "{\"app\":\"x\"}".into() }]).is_err());
     assert!(submit(vec![SendSegment::Markdown { content: "# x".into() }]).is_err());
-    advertise(&mut bridge, scope.clone(), true, false, true, true, false);
+    assert!(submit(vec![SendSegment::Forward { nodes: vec![caligo_model::onebot_traits::ForwardNode::Existing { native_id: "9001".into(), chat_type: 2, peer_uid: "30003".into() }] }]).is_err());
+    advertise(&mut bridge, scope.clone(), true, false, true, true, false, true);
     assert!(submit(vec![reply.clone()]).is_ok());
     let CoreToBridgeMsg::DispatchRich {
         segments,
@@ -851,6 +862,7 @@ fn rich_dispatch_requires_current_reply_mention_face_and_json_advertisement() {
     for segment in [
         SendSegment::Face { id: 14 },
         SendSegment::Json { data: "{\"app\":\"x\"}".into() },
+        SendSegment::Forward { nodes: vec![caligo_model::onebot_traits::ForwardNode::Existing { native_id: "9001".into(), chat_type: 2, peer_uid: "30003".into() }] },
     ] {
         assert!(submit(vec![segment]).is_ok());
         let CoreToBridgeMsg::DispatchRich { segments, .. } = bridge.recv().unwrap() else {
@@ -866,7 +878,13 @@ fn rich_dispatch_requires_current_reply_mention_face_and_json_advertisement() {
         SendSegment::Text { text: " tail".into() },
     ])
     .is_err());
-    advertise(&mut bridge, scope.clone(), true, true, true, true, false);
+    assert!(submit(vec![
+        SendSegment::Forward { nodes: vec![caligo_model::onebot_traits::ForwardNode::Existing { native_id: "9001".into(), chat_type: 2, peer_uid: "30003".into() }] },
+        SendSegment::Text { text: " tail".into() },
+    ])
+    .is_err());
+    advertise(&mut bridge, scope.clone(), true, true, true, true, false, false);
+    assert!(submit(vec![SendSegment::Forward { nodes: vec![caligo_model::onebot_traits::ForwardNode::Existing { native_id: "9001".into(), chat_type: 2, peer_uid: "30003".into() }] }]).is_err());
     assert!(submit(vec![mention.clone(), SendSegment::Text { text: " hi".into() }]).is_ok());
     let CoreToBridgeMsg::DispatchRich { segments, .. } = bridge.recv().unwrap() else {
         panic!("expected rich dispatch")

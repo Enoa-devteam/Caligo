@@ -189,6 +189,10 @@ pub enum BridgeMsg {
         private_markdown: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         group_markdown: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        private_forward: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        group_forward: bool,
     },
     QueryResult {
         request_id: String,
@@ -343,6 +347,8 @@ mod tests {
             group_json: false,
             private_markdown: false,
             group_markdown: false,
+            private_forward: false,
+            group_forward: false,
         };
         assert_eq!(
             serde_json::from_slice::<BridgeMsg>(&serde_json::to_vec(&send_capabilities).unwrap())
@@ -363,6 +369,8 @@ mod tests {
         assert!(legacy["d"].get("group_json").is_none());
         assert!(legacy["d"].get("private_markdown").is_none());
         assert!(legacy["d"].get("group_markdown").is_none());
+        assert!(legacy["d"].get("private_forward").is_none());
+        assert!(legacy["d"].get("group_forward").is_none());
         assert!(matches!(serde_json::from_value::<BridgeMsg>(legacy.clone()).unwrap(),
             BridgeMsg::SendCapabilities {private_image:false,group_image:false,..}));
         let image = CoreToBridgeMsg::DispatchImage {scope:scope.clone(),request_id:"image-lab".into(),

@@ -237,11 +237,15 @@ impl SendSink for DaemonSendSink {
         let has_markdown = segments
             .iter()
             .any(|segment| matches!(segment, caligo_model::onebot_traits::SendSegment::Markdown { .. }));
+        let has_forward = segments
+            .iter()
+            .any(|segment| matches!(segment, caligo_model::onebot_traits::SendSegment::Forward { .. }));
         if (has_reply && !self.daemon.supports_reply(chat_type))
             || (has_mention && !self.daemon.supports_mention(chat_type))
             || (has_face && !self.daemon.supports_face(chat_type))
             || (has_json && !self.daemon.supports_json(chat_type))
             || (has_markdown && !self.daemon.supports_markdown(chat_type))
+            || (has_forward && !self.daemon.supports_forward(chat_type))
         {
             return Ok(SendDisposition::Unsupported {
                 reason: "当前宿主未声明绑定会话的该消息段能力".into(),

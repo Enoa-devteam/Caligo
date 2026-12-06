@@ -926,6 +926,8 @@ fn capability_messages<A: crate::host_adapter::HostAdapter>(
             group_json: resident.supports_json(2),
             private_markdown: resident.supports_markdown(1),
             group_markdown: resident.supports_markdown(2),
+            private_forward: resident.supports_forward(1),
+            group_forward: resident.supports_forward(2),
         },
     ]
 }
@@ -1230,6 +1232,7 @@ fn session_loop<A: crate::host_adapter::HostAdapter>(
                 let has_face = segments.iter().any(|segment| matches!(segment, caligo_model::onebot_traits::SendSegment::Face { .. }));
                 let has_json = segments.iter().any(|segment| matches!(segment, caligo_model::onebot_traits::SendSegment::Json { .. }));
                 let has_markdown = segments.iter().any(|segment| matches!(segment, caligo_model::onebot_traits::SendSegment::Markdown { .. }));
+                let has_forward = segments.iter().any(|segment| matches!(segment, caligo_model::onebot_traits::SendSegment::Forward { .. }));
                 let total_text: usize = segments.iter().map(|segment| match segment {
                     caligo_model::onebot_traits::SendSegment::Text { text } => text.len(),
                     caligo_model::onebot_traits::SendSegment::Json { data } => data.len(),
@@ -1242,12 +1245,13 @@ fn session_loop<A: crate::host_adapter::HostAdapter>(
                     && !segments.is_empty()
                     && segments.len() <= caligo_model::onebot_traits::MAX_SEND_SEGMENTS
                     && total_text <= caligo_model::onebot_traits::MAX_RICH_TEXT_BYTES
-                    && !((has_json || has_markdown) && segments.len() != 1)
+                    && !((has_json || has_markdown || has_forward) && segments.len() != 1)
                     && (!has_reply || resident.supports_reply(chat_type))
                     && (!has_mention || resident.supports_mention(chat_type))
                     && (!has_face || resident.supports_face(chat_type))
                     && (!has_json || resident.supports_json(chat_type))
                     && (!has_markdown || resident.supports_markdown(chat_type))
+                    && (!has_forward || resident.supports_forward(chat_type))
                     && segments.iter().all(|segment| match segment {
                         caligo_model::onebot_traits::SendSegment::Text { .. } => true,
                         caligo_model::onebot_traits::SendSegment::Mention { qq, uid, name } =>
@@ -1266,6 +1270,8 @@ fn session_loop<A: crate::host_adapter::HostAdapter>(
                             !data.is_empty() && data.len() <= caligo_model::onebot_traits::MAX_RICH_TEXT_BYTES,
                         caligo_model::onebot_traits::SendSegment::Markdown { content } =>
                             !content.is_empty() && content.len() <= caligo_model::onebot_traits::MAX_RICH_TEXT_BYTES,
+                        caligo_model::onebot_traits::SendSegment::Forward { nodes } =>
+                            caligo_model::onebot_traits::validate_forward_nodes(nodes),
                     });
                 if valid && resident.submit(crate::resident::OwnedRequest::SendRich {
                     request_id:request_id.clone(),wire_seq,scope,peer_uin,chat_type,segments,

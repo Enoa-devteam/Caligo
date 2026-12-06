@@ -467,6 +467,11 @@ impl Daemon {
             .is_some_and(|scope| self.query_broker.supports_markdown(&scope, chat_type))
     }
 
+    pub fn supports_forward(&self, chat_type: u32) -> bool {
+        self.current_send_scope()
+            .is_some_and(|scope| self.query_broker.supports_forward(&scope, chat_type))
+    }
+
     fn current_send_scope(&self) -> Option<QueryScope> {
         let Ok(actor) = self.actor.lock() else {
             return None;
@@ -763,6 +768,7 @@ impl Daemon {
         let mut has_face = false;
         let mut has_json = false;
         let mut has_markdown = false;
+        let mut has_forward = false;
         for segment in &segments {
             match segment {
                 SendSegment::Text { text } => text_bytes += text.len(),
@@ -822,10 +828,16 @@ impl Daemon {
                     text_bytes = text_bytes.saturating_add(content.len());
                     has_markdown = true;
                 }
+                SendSegment::Forward { nodes } => {
+                    if !caligo_model::onebot_traits::validate_forward_nodes(nodes) {
+                        return Err("invalid forward request".into());
+                    }
+                    has_forward = true;
+                }
             }
         }
-        if (has_json || has_markdown) && segments.len() != 1 {
-            return Err("json/markdown must be sent alone".into());
+        if (has_json || has_markdown || has_forward) && segments.len() != 1 {
+            return Err("json/markdown/forward must be sent alone".into());
         }
         if text_bytes > MAX_RICH_TEXT_BYTES {
             return Err("rich text exceeds limit".into());
@@ -845,6 +857,7 @@ impl Daemon {
             || (has_face && !self.query_broker.supports_face(&scope, chat_type))
             || (has_json && !self.query_broker.supports_json(&scope, chat_type))
             || (has_markdown && !self.query_broker.supports_markdown(&scope, chat_type))
+            || (has_forward && !self.query_broker.supports_forward(&scope, chat_type))
         {
             return Err("current bridge did not advertise this rich send".into());
         }
@@ -1313,6 +1326,9 @@ impl Daemon {
                         let has_markdown = segments
                             .iter()
                             .any(|segment| matches!(segment, SendSegment::Markdown { .. }));
+                        let has_forward = segments
+                            .iter()
+                            .any(|segment| matches!(segment, SendSegment::Forward { .. }));
                         let supported = (!has_reply
                             || self.query_broker.supports_reply(scope, *chat_type))
                             && (!has_mention
@@ -1322,7 +1338,9 @@ impl Daemon {
                             && (!has_json
                                 || self.query_broker.supports_json(scope, *chat_type))
                             && (!has_markdown
-                                || self.query_broker.supports_markdown(scope, *chat_type));
+                                || self.query_broker.supports_markdown(scope, *chat_type))
+                            && (!has_forward
+                                || self.query_broker.supports_forward(scope, *chat_type));
                         if remaining == 0 || !supported {
                             let _ = actor.bridge_result(request_id, NativeResult::Failure {
                                 reason: "rich segment expired or capability revoked before dispatch"
@@ -1385,6 +1403,8 @@ impl Daemon {
                         group_json,
                         private_markdown,
                         group_markdown,
+                        private_forward,
+                        group_forward,
                     } => {
                         // A wrong-scope advertisement is ignored and cannot grant authority.
                         let _ = self.query_broker.advertise_send(
@@ -1405,6 +1425,8 @@ impl Daemon {
                             group_json,
                             private_markdown,
                             group_markdown,
+                            private_forward,
+                            group_forward,
                         );
                     }
                     BridgeMsg::QueryResult {
@@ -1868,6 +1890,13 @@ impl StoreReader for Daemon {
 
     fn reply_reference(&self, message_id: i32) -> Option<caligo_model::onebot_traits::ReplyReference> {
         self.actor.lock().ok()?.reply_reference(message_id)
+    }
+
+    fn forward_reference(
+        &self,
+        message_id: i32,
+    ) -> Option<caligo_model::onebot_traits::ForwardReference> {
+        self.actor.lock().ok()?.forward_reference(message_id)
     }
 }
 
