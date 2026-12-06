@@ -999,9 +999,22 @@ pub const D8_START_JS: &str = r"
             if (send.voice || send.image) send.addElementId = m.elements[0].elementId;
           }
         }
-        if (src === 'update' && send.addId === m.msgId &&
-            (send.forward ? (m.sendStatus === 2 || m.sendStatus === 3) : m.sendStatus === 2) &&
-            !send.readbackStarted &&
+        if (src === 'update' && send.forward && !send.readbackStarted &&
+            (m.sendStatus === 2 || m.sendStatus === 3)) {
+          // A merged-forward card is server-generated. The native add/update
+          // callback for the target conversation + self + forward card is the
+          // strongest receipt available; exact content readback is replaced by
+          // the core's persisted get_msg check.
+          if (!send.addId) send.addId = m.msgId;
+          if (send.addId === m.msgId) {
+            send.updateId = m.msgId;
+            send.readbackStarted = true;
+            send.readback = {status:'readback', msgId:send.addId};
+            settleSendResult(R, key, send);
+          }
+        }
+        if (src === 'update' && !send.forward && send.addId === m.msgId &&
+            m.sendStatus === 2 && !send.readbackStarted &&
             (!(send.voice || send.image) || send.addElementId === m.elements[0].elementId)) {
           if (!send.voice && !send.image) {
             if (traceText) observeCallback('matched_update', 'matched', key, send);

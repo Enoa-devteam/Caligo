@@ -307,7 +307,7 @@ const service={
   },
   getMsgsByMsgId(peer,ids){
     assert.equal(ids.length,1);assert.equal(ids[0],msgId);assert.equal(peer.guildId,cookie);
-    return {result:0,msgList:[record(readbackStatus,readbackElements)]};
+    return {result:0,msgList:[record(2,readbackElements)]};
   }
 };
 const session={getSessionId:()=>1,getMsgService:()=>service,getMSFService:()=>({getServerTime:()=> 'time'}),
@@ -392,7 +392,7 @@ fn rich_send_builds_forward_and_requires_native_card_readback() {
     let fixture = r#"
 const assert=require('node:assert/strict'),vm=require('node:vm');
 const start=__START__,poll=__POLL__,send=__SEND__,arkSend=__ARK__,caligoVoiceAccount='10001';
-let listener,cookie='',readbackElements=null,readbackStatus=2,sendMsgCalls=0,forwardCalls=0;
+let listener,cookie='',readbackElements=null,readbackStatus=2,sendMsgCalls=0,forwardCalls=0,readbackCalls=0;
 const msgId='9007199254740998';
 function record(status, elements) {
   return {msgId,msgSeq:'7',msgRandom:'8',msgTime:'1794567890',clientSeq:undefined,
@@ -416,6 +416,7 @@ const service={
     return undefined;
   },
   getMsgsByMsgId(peer,ids){
+    readbackCalls++;
     assert.equal(ids.length,1);assert.equal(ids[0],msgId);assert.equal(peer.guildId,cookie);
     return {result:0,msgList:[record(readbackStatus,readbackElements)]};
   }
@@ -442,7 +443,7 @@ vm.createContext(c);const run=x=>vm.runInContext(x,c),tick=()=>new Promise(r=>se
   await tick();await tick();await tick();
   result=JSON.parse(run(poll)).sendResults['fwd-2'];
   assert.equal(result.status,'done');assert.equal(result.msgId,msgId);
-  assert.equal(sendMsgCalls,0);assert.equal(forwardCalls,2);
+  assert.equal(sendMsgCalls,0);assert.equal(forwardCalls,2);assert.equal(readbackCalls,0);
 })().catch(e=>{console.error(e);process.exitCode=1;});
 "#
     .replace("__START__", &serde_json::to_string(D8_START_JS).unwrap())
