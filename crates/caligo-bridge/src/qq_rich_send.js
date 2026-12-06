@@ -265,16 +265,22 @@ function (args) {
           try {
             const profile = R.session.getProfileService && R.session.getProfileService();
             if (!profile) return Promise.resolve(null);
+            const mapping = () => {
+              try {
+                if (typeof profile.getUidByUin !== 'function') return Promise.resolve(null);
+                return Promise.resolve(profile.getUidByUin('FriendsServiceImpl', [args.account]))
+                  .then(value => value instanceof Map
+                    ? Map.prototype.get.call(value, args.account) : null)
+                  .then(value => nativeUid(value) ? value : null, () => null);
+              } catch (_) { return Promise.resolve(null); }
+            };
             if (typeof profile.getSelfStatus === 'function') {
-              return Promise.resolve(profile.getSelfStatus()).then(value =>
-                value && typeof value.uid === 'string' && nativeUid(value.uid) ? value.uid : null);
+              return Promise.resolve(profile.getSelfStatus()).then(value => {
+                if (value && typeof value.uid === 'string' && nativeUid(value.uid)) return value.uid;
+                return mapping();
+              }, () => mapping());
             }
-            if (typeof profile.getUidByUin === 'function') {
-              return Promise.resolve(profile.getUidByUin('FriendsServiceImpl', [args.account]))
-                .then(value => value instanceof Map
-                  ? Map.prototype.get.call(value, args.account) : null)
-                .then(value => nativeUid(value) ? value : null);
-            }
+            return mapping();
           } catch (_) {}
           return Promise.resolve(null);
         }
