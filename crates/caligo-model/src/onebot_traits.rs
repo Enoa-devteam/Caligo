@@ -42,15 +42,61 @@ pub enum SendSegment {
     Json { data: String },
     /// One markdown card body. Sent alone, never mixed with other segments.
     Markdown { content: String },
-    /// Forward existing persisted messages from the same conversation.
-    /// `native_ids` are resolved from local OneBot message IDs in order; the
-    /// native multi-forward call preserves their sender identity and order.
-    /// Custom node content is not accepted here.
-    Forward { native_ids: Vec<String> },
+    /// Forward nodes in input order. Existing nodes reference persisted
+    /// messages from the same conversation; custom nodes are first sent to the
+    /// self conversation and then forwarded. A single send cannot mix the two
+    /// kinds until cross-conversation cloning is implemented.
+    Forward { nodes: Vec<ForwardNode> },
+}
+
+/// One merged-forward node. `Existing` keeps the native message reference and
+/// sender identity; `Custom` carries bounded text that is self-sent first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ForwardNode {
+    Existing { native_id: String },
+    Custom { text: String },
 }
 
 pub const MAX_FACE_INDEX: u32 = i32::MAX as u32;
 pub const MAX_FORWARD_MESSAGES: usize = 100;
+
+/// Validate a homogeneous forward node list. Existing nodes must be positive
+/// native decimals; custom nodes must be non-empty bounded text. Mixing both
+/// kinds is rejected until cross-conversation cloning is implemented.
+pub fn validate_forward_nodes(nodes: &[ForwardNode]) -> bool {
+    if nodes.is_empty() || nodes.len() > MAX_FORWARD_MESSAGES {
+        return false;
+    }
+    let mut existing = 0usize;
+    let mut custom = 0usize;
+    let mut total_text = 0usize;
+    for node in nodes {
+        match node {
+            ForwardNode::Existing { native_id } => {
+                if native_id.is_empty()
+                    || native_id.len() > 128
+                    || native_id.starts_with('0')
+                    || !native_id.bytes().all(|byte| byte.is_ascii_digit())
+                {
+                    return false;
+                }
+                existing += 1;
+            }
+            ForwardNode::Custom { text } => {
+                if text.is_empty() || text.len() > MAX_RICH_TEXT_BYTES {
+                    return false;
+                }
+                total_text = total_text.saturating_add(text.len());
+                custom += 1;
+            }
+        }
+    }
+    if existing > 0 && custom > 0 {
+        return false;
+    }
+    total_text <= MAX_RICH_TEXT_BYTES
+}
 
 /// Native identity of one persisted message referenced by a merged forward.
 #[derive(Debug, Clone, PartialEq, Eq)]

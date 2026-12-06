@@ -828,13 +828,8 @@ impl Daemon {
                     text_bytes = text_bytes.saturating_add(content.len());
                     has_markdown = true;
                 }
-                SendSegment::Forward { native_ids } => {
-                    if native_ids.is_empty()
-                        || native_ids.len() > caligo_model::onebot_traits::MAX_FORWARD_MESSAGES
-                        || native_ids
-                            .iter()
-                            .any(|id| !positive_decimal(id) || id.len() > 128)
-                    {
+                SendSegment::Forward { nodes } => {
+                    if !caligo_model::onebot_traits::validate_forward_nodes(nodes) {
                         return Err("invalid forward request".into());
                     }
                     has_forward = true;

@@ -1270,10 +1270,8 @@ fn session_loop<A: crate::host_adapter::HostAdapter>(
                             !data.is_empty() && data.len() <= caligo_model::onebot_traits::MAX_RICH_TEXT_BYTES,
                         caligo_model::onebot_traits::SendSegment::Markdown { content } =>
                             !content.is_empty() && content.len() <= caligo_model::onebot_traits::MAX_RICH_TEXT_BYTES,
-                        caligo_model::onebot_traits::SendSegment::Forward { native_ids } =>
-                            !native_ids.is_empty()
-                                && native_ids.len() <= caligo_model::onebot_traits::MAX_FORWARD_MESSAGES
-                                && native_ids.iter().all(|id| caligo_model::capability::positive_decimal(id) && id.len() <= 128),
+                        caligo_model::onebot_traits::SendSegment::Forward { nodes } =>
+                            caligo_model::onebot_traits::validate_forward_nodes(nodes),
                     });
                 if valid && resident.submit(crate::resident::OwnedRequest::SendRich {
                     request_id:request_id.clone(),wire_seq,scope,peer_uin,chat_type,segments,

@@ -841,7 +841,7 @@ fn rich_dispatch_requires_current_reply_mention_face_and_json_advertisement() {
     assert!(submit(vec![SendSegment::Face { id: 14 }]).is_err());
     assert!(submit(vec![SendSegment::Json { data: "{\"app\":\"x\"}".into() }]).is_err());
     assert!(submit(vec![SendSegment::Markdown { content: "# x".into() }]).is_err());
-    assert!(submit(vec![SendSegment::Forward { native_ids: vec!["9001".into()] }]).is_err());
+    assert!(submit(vec![SendSegment::Forward { nodes: vec![caligo_model::onebot_traits::ForwardNode::Existing { native_id: "9001".into() }] }]).is_err());
     advertise(&mut bridge, scope.clone(), true, false, true, true, false, true);
     assert!(submit(vec![reply.clone()]).is_ok());
     let CoreToBridgeMsg::DispatchRich {
@@ -862,7 +862,7 @@ fn rich_dispatch_requires_current_reply_mention_face_and_json_advertisement() {
     for segment in [
         SendSegment::Face { id: 14 },
         SendSegment::Json { data: "{\"app\":\"x\"}".into() },
-        SendSegment::Forward { native_ids: vec!["9001".into()] },
+        SendSegment::Forward { nodes: vec![caligo_model::onebot_traits::ForwardNode::Existing { native_id: "9001".into() }] },
     ] {
         assert!(submit(vec![segment]).is_ok());
         let CoreToBridgeMsg::DispatchRich { segments, .. } = bridge.recv().unwrap() else {
@@ -879,12 +879,12 @@ fn rich_dispatch_requires_current_reply_mention_face_and_json_advertisement() {
     ])
     .is_err());
     assert!(submit(vec![
-        SendSegment::Forward { native_ids: vec!["9001".into()] },
+        SendSegment::Forward { nodes: vec![caligo_model::onebot_traits::ForwardNode::Existing { native_id: "9001".into() }] },
         SendSegment::Text { text: " tail".into() },
     ])
     .is_err());
     advertise(&mut bridge, scope.clone(), true, true, true, true, false, false);
-    assert!(submit(vec![SendSegment::Forward { native_ids: vec!["9001".into()] }]).is_err());
+    assert!(submit(vec![SendSegment::Forward { nodes: vec![caligo_model::onebot_traits::ForwardNode::Existing { native_id: "9001".into() }] }]).is_err());
     assert!(submit(vec![mention.clone(), SendSegment::Text { text: " hi".into() }]).is_ok());
     let CoreToBridgeMsg::DispatchRich { segments, .. } = bridge.recv().unwrap() else {
         panic!("expected rich dispatch")

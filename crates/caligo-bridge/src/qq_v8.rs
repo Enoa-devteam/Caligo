@@ -675,6 +675,23 @@ pub const D8_START_JS: &str = r"
         R.segmentShapes.push(shape);
       } catch (_) {}
     };
+    R.resolveSelfSend = function (m) {
+      if (!Array.isArray(R.selfSendWaiters) || R.selfSendWaiters.length === 0) return;
+      if (!m || m.chatType !== 1 || !Array.isArray(m.elements) || m.elements.length !== 1) return;
+      if (typeof m.peerUid !== 'string' || m.senderUid !== m.peerUid) return;
+      if (typeof m.msgId !== 'string' || !m.msgId || m.msgId === '0') return;
+      var e = m.elements[0], t = e && e.textElement;
+      if (!e || e.elementType !== 1 || !t || typeof t.content !== 'string') return;
+      for (var i = 0; i < R.selfSendWaiters.length; i++) {
+        var waiter = R.selfSendWaiters[i];
+        if (waiter && !waiter.done && waiter.selfUid === m.peerUid && waiter.text === t.content) {
+          waiter.done = true;
+          R.selfSendWaiters.splice(i, 1);
+          waiter.resolve(m.msgId);
+          return;
+        }
+      }
+    };
     var push = function (src, m, verifiedVoice) {
       if (!verifiedVoice) noteImageShape(src, m);
       if (!verifiedVoice) noteSegmentShape(src, m);
@@ -832,6 +849,7 @@ pub const D8_START_JS: &str = r"
           msgType:m.msgType, subMsgType:m.subMsgType,
           peerUid:m.peerUid, peerUin:m.peerUin, senderUid:m.senderUid, senderUin:m.senderUin,
           sendStatus:m.sendStatus, elements:elements};
+        if (R.selfSendWaiters && R.selfSendWaiters.length) R.resolveSelfSend(m);
         if (!verifiedVoice && (src === 'add_send' || src === 'update' || src === 'recv')) correlateSend(R, m, src);
         var item = {source:src, observed_at_unix_ms:Date.now(), record:record};
         var bytes = utf8Bytes(JSON.stringify(item));
@@ -4205,11 +4223,8 @@ pub fn build_rich_send_js(
                 }
                 text_bytes = text_bytes.saturating_add(content.len());
             }
-            SendSegment::Forward { native_ids } => {
-                if native_ids.is_empty()
-                    || native_ids.len() > caligo_model::onebot_traits::MAX_FORWARD_MESSAGES
-                    || native_ids.iter().any(|id| !positive(id))
-                {
+            SendSegment::Forward { nodes } => {
+                if !caligo_model::onebot_traits::validate_forward_nodes(nodes) {
                     return None;
                 }
             }

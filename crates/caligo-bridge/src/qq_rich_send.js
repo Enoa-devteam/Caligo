@@ -35,10 +35,23 @@ function (args) {
       if (!nativeUid(peerUid)) return failure('private_uid_mapping_unavailable');
     }
     if (forwardSegment) {
-      const ids = forwardSegment.native_ids;
-      if (!Array.isArray(ids) || ids.length < 1 || ids.length > 100 ||
-          ids.some(id => !positive(id)))
+      const nodes = forwardSegment.nodes;
+      if (!Array.isArray(nodes) || nodes.length < 1 || nodes.length > 100)
         return failure('invalid_forward');
+      const kinds = new Set(nodes.map(node => node && node.kind));
+      if (kinds.size !== 1) return failure('mixed_forward_nodes');
+      if (kinds.has('existing')) {
+        if (nodes.some(node => !positive(node.native_id))) return failure('invalid_forward');
+      } else if (kinds.has('custom')) {
+        let total = 0;
+        for (const node of nodes) {
+          if (typeof node.text !== 'string' || node.text.length === 0) return failure('invalid_forward');
+          total += Buffer.byteLength(node.text, 'utf8');
+        }
+        if (total > 49152) return failure('forward_text_too_large');
+      } else {
+        return failure('invalid_forward');
+      }
     } else {
     for (let i = 0; i < args.segments.length; i++) {
       const segment = args.segments[i];
@@ -172,7 +185,8 @@ function (args) {
   });
   const pending = {cookie, chat:chatType, peer:peerUid, peerUin:args.peerUin,
     rich:forwardSegment ? null : expected, forward:!!forwardSegment,
-    nativeIds:forwardSegment ? forwardSegment.native_ids : null,
+    forwardKind:forwardSegment ? forwardSegment.nodes[0].kind : null,
+    forwardNodes:forwardSegment ? forwardSegment.nodes : null,
     selfUin:args.account, wireSeq:args.wireSeq,
     traceSeq:typeof R.allocateTextTrace === 'function' ? R.allocateTextTrace() : 0,
     deadline, addId:null, updateId:null, done:false};
@@ -201,20 +215,90 @@ function (args) {
         unknown('forward_unavailable');
         return reply({fired:true, mid:key});
       }
-      const peer = {chatType, peerUid};
-      const msgInfos = forwardSegment.native_ids.map(id => ({msgId:id, senderShowName:''}));
-      const promise = R.ms.multiForwardMsgWithComment(msgInfos, peer, peer, [], new Map());
-      Promise.resolve(promise).then(value => {
-        if (value && value.result === 0) {
-          result('accepted', {status:'accepted'});
-        } else if (value && Number.isSafeInteger(value.result)) {
-          unknown('forward_result_ambiguous=' + String(value.result));
-        } else {
-          // The pinned wrapper commonly returns undefined here; the native
-          // update callback remains the only source of identity.
-          result('accepted', {status:'accepted'});
+      function sendForward(nodeIds, srcPeer) {
+        try {
+          const msgInfos = nodeIds.map(id => ({msgId:id, senderShowName:''}));
+          const promise = R.ms.multiForwardMsgWithComment(
+            msgInfos, srcPeer, {chatType, peerUid}, [], new Map());
+          Promise.resolve(promise).then(value => {
+            if (value && value.result === 0) {
+              result('accepted', {status:'accepted'});
+            } else if (value && Number.isSafeInteger(value.result)) {
+              unknown('forward_result_ambiguous=' + String(value.result));
+            } else {
+              result('accepted', {status:'accepted'});
+            }
+          }, () => unknown('forward_submit_unknown'));
+        } catch (_) { unknown('forward_submit_unknown'); }
+      }
+      if (forwardSegment.nodes[0].kind === 'existing') {
+        sendForward(forwardSegment.nodes.map(node => node.native_id), {chatType, peerUid});
+      } else {
+        R.selfSendWaiters = Array.isArray(R.selfSendWaiters) ? R.selfSendWaiters : [];
+        function finishSelfSend(waiter, msgId) {
+          if (!waiter || waiter.done) return;
+          waiter.done = true;
+          const index = R.selfSendWaiters.indexOf(waiter);
+          if (index >= 0) R.selfSendWaiters.splice(index, 1);
+          if (msgId) waiter.resolve(msgId); else waiter.reject();
         }
-      }, () => unknown('forward_submit_unknown'));
+        function sendSelfText(text, selfUid) {
+          return new Promise((resolve, reject) => {
+            if (R.selfSendWaiters.length >= 128) { reject(); return; }
+            const waiter = {text, selfUid, resolve, reject, done:false};
+            R.selfSendWaiters.push(waiter);
+            try {
+              const promise = R.ms.sendMsg('0', {chatType:1, peerUid:selfUid},
+                [{elementType:1, elementId:'', textElement:{
+                  content:text, atType:0, atUid:'', atTinyId:'', atNtUid:''
+                }}], new Map());
+              Promise.resolve(promise).then(value => {
+                if (value && value.result !== undefined && value.result !== 0)
+                  finishSelfSend(waiter, null);
+                else if (R.stopped || Date.now() >= deadline)
+                  finishSelfSend(waiter, null);
+              }, () => finishSelfSend(waiter, null));
+            } catch (_) { finishSelfSend(waiter, null); }
+          });
+        }
+        function resolveSelfUid() {
+          try {
+            const profile = R.session.getProfileService && R.session.getProfileService();
+            if (!profile) return Promise.resolve(null);
+            if (typeof profile.getSelfStatus === 'function') {
+              return Promise.resolve(profile.getSelfStatus()).then(value =>
+                value && typeof value.uid === 'string' && nativeUid(value.uid) ? value.uid : null);
+            }
+            if (typeof profile.getUidByUin === 'function') {
+              return Promise.resolve(profile.getUidByUin('FriendsServiceImpl', [args.account]))
+                .then(value => value instanceof Map
+                  ? Map.prototype.get.call(value, args.account) : null)
+                .then(value => nativeUid(value) ? value : null);
+            }
+          } catch (_) {}
+          return Promise.resolve(null);
+        }
+        resolveSelfUid().then(selfUid => {
+          if (!selfUid || R.stopped || R.sends[key] !== pending) {
+            unknown('forward_self_uid_unavailable');
+            return;
+          }
+          const selfPeer = {chatType:1, peerUid:selfUid};
+          const sendNext = (index, ids) => {
+            if (R.stopped || R.sends[key] !== pending) return;
+            if (Date.now() >= deadline) { unknown('forward_preparation_expired'); return; }
+            if (index >= forwardSegment.nodes.length) {
+              sendForward(ids, selfPeer);
+              return;
+            }
+            sendSelfText(forwardSegment.nodes[index].text, selfUid).then(
+              id => sendNext(index + 1, ids.concat([id])),
+              () => unknown('forward_self_send_failed')
+            );
+          };
+          sendNext(0, []);
+        }, () => unknown('forward_self_uid_unavailable'));
+      }
     } else {
       const promise = R.ms.sendMsg('0', {chatType, peerUid, guildId:cookie}, elements, new Map());
       Promise.resolve(promise).then(value => {

@@ -376,18 +376,21 @@ vm.createContext(c);const run=x=>vm.runInContext(x,c),tick=()=>new Promise(r=>se
 #[test]
 fn rich_send_builds_forward_and_requires_native_card_readback() {
     let forward = vec![SendSegment::Forward {
-        native_ids: vec!["9001".into(), "9002".into()],
+        nodes: vec![
+            caligo_model::onebot_traits::ForwardNode::Existing { native_id: "9001".into() },
+            caligo_model::onebot_traits::ForwardNode::Existing { native_id: "9002".into() },
+        ],
     }];
     let script = build_rich_send_js(2, "10001", "30003", "fwd-1", 61, 5000, &forward).unwrap();
     let ark_script = build_rich_send_js(2, "10001", "30003", "fwd-2", 62, 5000, &forward).unwrap();
     assert!(build_rich_send_js(2, "10001", "30003", "bad-1", 63, 5000,
-        &[SendSegment::Forward { native_ids: vec![] }]).is_none());
+        &[SendSegment::Forward { nodes: vec![] }]).is_none());
     assert!(build_rich_send_js(2, "10001", "30003", "bad-2", 64, 5000,
-        &[SendSegment::Forward { native_ids: vec!["0".into()] }]).is_none());
+        &[SendSegment::Forward { nodes: vec![caligo_model::onebot_traits::ForwardNode::Existing { native_id: "0".into() }] }]).is_none());
     assert!(build_rich_send_js(2, "10001", "30003", "bad-3", 65, 5000,
-        &[SendSegment::Forward { native_ids: (0..101).map(|i| (i + 1).to_string()).collect() }]).is_none());
+        &[SendSegment::Forward { nodes: (0..101).map(|i| caligo_model::onebot_traits::ForwardNode::Existing { native_id: (i + 1).to_string() }).collect() }]).is_none());
     assert!(build_rich_send_js(2, "10001", "30003", "bad-4", 66, 5000,
-        &[SendSegment::Forward { native_ids: vec!["9001".into()] }, SendSegment::Text { text: "x".into() }]).is_none());
+        &[SendSegment::Forward { nodes: vec![caligo_model::onebot_traits::ForwardNode::Existing { native_id: "9001".into() }] }, SendSegment::Text { text: "x".into() }]).is_none());
 
     let fixture = r#"
 const assert=require('node:assert/strict'),vm=require('node:vm');
@@ -450,6 +453,98 @@ vm.createContext(c);const run=x=>vm.runInContext(x,c),tick=()=>new Promise(r=>se
     .replace("__POLL__", &serde_json::to_string(D8_POLL_JS).unwrap())
     .replace("__SEND__", &serde_json::to_string(&script).unwrap())
     .replace("__ARK__", &serde_json::to_string(&ark_script).unwrap());
+
+    use std::io::Write;
+    let mut child = std::process::Command::new("node")
+        .arg("--unhandled-rejections=strict")
+        .stdin(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(fixture.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn rich_send_self_sends_custom_nodes_then_forwards() {
+    use caligo_model::onebot_traits::ForwardNode;
+    let custom = vec![SendSegment::Forward {
+        nodes: vec![
+            ForwardNode::Custom { text: "custom-node-1".into() },
+            ForwardNode::Custom { text: "custom-node-2".into() },
+        ],
+    }];
+    let script = build_rich_send_js(2, "10001", "30003", "custom-1", 71, 5000, &custom).unwrap();
+    assert!(build_rich_send_js(2, "10001", "30003", "bad-1", 72, 5000,
+        &[SendSegment::Forward { nodes: vec![ForwardNode::Custom { text: String::new() }] }]).is_none());
+    assert!(build_rich_send_js(2, "10001", "30003", "bad-2", 73, 5000,
+        &[SendSegment::Forward { nodes: vec![
+            ForwardNode::Existing { native_id: "9001".into() },
+            ForwardNode::Custom { text: "x".into() },
+        ] }]).is_none());
+
+    let fixture = r#"
+const assert=require('node:assert/strict'),vm=require('node:vm');
+const start=__START__,poll=__POLL__,send=__SEND__,caligoVoiceAccount='10001';
+let listener,cookie='',selfSends=0,forwardCalls=0,readbackCalls=0;
+const msgId='9007199254740999';
+function finalRecord(elements) {
+  return {msgId,msgSeq:'7',msgRandom:'8',msgTime:'1794567890',clientSeq:undefined,
+    guildId:cookie,chatType:2,msgType:2,subMsgType:0,peerUid:'30003',peerUin:'30003',
+    senderUid:'u_self',senderUin:'10001',sendStatus:2,elements:elements};
+}
+function selfRecord(status, text, id) {
+  return {msgId:id,msgSeq:'7',msgRandom:'8',msgTime:'1794567890',clientSeq:undefined,
+    guildId:'',chatType:1,msgType:2,subMsgType:0,peerUid:'u_self',peerUin:'10001',
+    senderUid:'u_self',senderUin:'10001',sendStatus:status,
+    elements:[{elementType:1,elementId:'',textElement:{content:text,atType:0,atUid:'',atTinyId:'',atNtUid:''}}]};
+}
+const forwardEls=()=>[{elementType:16,elementId:'',multiForwardMsgElement:{resId:'res-custom',fileName:'f',xmlContent:''}}];
+const service={
+  addKernelMsgListener(value){listener=value;return 9;},
+  removeKernelMsgListener(){return true;},
+  generateMsgUniqueId(){return cookie;},
+  sendMsg(id,peer,elements,options){
+    assert.equal(id,'0');assert.equal(peer.chatType,1);assert.equal(peer.peerUid,'u_self');
+    assert.equal(options.size,0);assert.equal(elements.length,1);
+    selfSends++;
+    const text=elements[0].textElement.content;
+    const native='self-'+selfSends;
+    listener.onRecvMsg([selfRecord(1,text,native)]);
+    listener.onMsgInfoListUpdate([selfRecord(2,text,native)]);
+    return {result:0};
+  },
+  multiForwardMsgWithComment(infos,src,dst,comments,map){
+    forwardCalls++;
+    assert.equal(src.chatType,1);assert.equal(src.peerUid,'u_self');
+    assert.equal(dst.chatType,2);assert.equal(dst.peerUid,'30003');
+    assert.equal(comments.length,0);assert.equal(map.size,0);
+    assert.equal(infos.map(i=>i.msgId).join(','),'self-1,self-2');
+    listener.onRecvMsg([finalRecord(forwardEls())]);
+    listener.onMsgInfoListUpdate([finalRecord(forwardEls())]);
+    return undefined;
+  },
+  getMsgsByMsgId(){readbackCalls++;throw new Error('readback must not be used for forward');}
+};
+const session={getSessionId:()=>1,getMsgService:()=>service,getMSFService:()=>({getServerTime:()=> 'time'}),
+  getProfileService:()=>({getSelfStatus:()=>({uid:'u_self',uin:'10001',status:10}),getUidByUin:()=>new Map()})};
+const proc={_linkedBinding:()=>({NodeIQQNTWrapperSession:{getNTWrapperSession:()=>session}})};
+const c={process:proc,Buffer,Promise,Date,Map,Set,JSON,String,Object,Array,Number,caligoVoiceAccount:'10001'};
+vm.createContext(c);const run=x=>vm.runInContext(x,c),tick=()=>new Promise(r=>setImmediate(r));
+(async()=>{
+  assert.match(run(start),/^ARMED/);
+  cookie='custom-cookie';
+  assert.equal(JSON.parse(run(send)).fired,true);
+  for (let i=0;i<8;i++) await tick();
+  const result=JSON.parse(run(poll)).sendResults['custom-1'];
+  assert.equal(result.status,'done');assert.equal(result.msgId,msgId);
+  assert.equal(selfSends,2);assert.equal(forwardCalls,1);assert.equal(readbackCalls,0);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+"#
+    .replace("__START__", &serde_json::to_string(D8_START_JS).unwrap())
+    .replace("__POLL__", &serde_json::to_string(D8_POLL_JS).unwrap())
+    .replace("__SEND__", &serde_json::to_string(&script).unwrap());
 
     use std::io::Write;
     let mut child = std::process::Command::new("node")
