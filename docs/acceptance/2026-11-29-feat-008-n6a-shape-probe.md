@@ -1011,3 +1011,87 @@ feat-008 保持 `in-progress`，不把未验项外推为已完成。
 `media_tool_lab` 8 通过 / 1 ignored；新增 fake encoder 合同覆盖
 缺配置、真实命令参数、hash 变坏。该结果只证明本地转码，不证明 QQ 自动
 发送 WAV/OGG；发送仍要求外部先产出 SILK Base64。
+
+### 2026-12-06 N6c face / json(card) / markdown 消息段
+
+issue #26 的新增范围只实现无需 native 上传的原生纯数据元素；`forward`/`video`/`file`
+仍保持显式 `1404`，因为其发送依赖未取证的上传/resId 路径。
+
+取证（固定 QQNT 应用静态源，本机 `local-evidence/qqnt-core-map-20261016/`）：
+
+- 元素类型枚举：`kElemTypeFace=6`、`kElemTypeArk/ArkStruct=10`、
+  `kElemTypeMarkdown=14`、`kElemTypeMultiForward=16`，与既有 1/2/3/4/5/7 对齐；
+- 出站 face 构造来自 `<input>`/粘贴路径：
+  `{elementType:6, faceElement:{faceIndex:<int>, faceType:<int>}}`；
+- Ark 出站来自 guild share/forward 路径：
+  `{elementType:10, elementId:"", arkElement:{bytesData:<JSON string>}}`；
+- markdown 出站形状来自 streaming 测试：
+  `{elementType:14, markdownElement:{content:<string>}}`；
+- 这些是 wrapper 同构元素名，不是现场发送回执；QQ 服务端是否接受仍须现场验收。
+
+实现边界：
+
+| 段 | 入站 | 出站 | 校验 |
+|---|---|---|---|
+| `face` | elementType 6 → `{"type":"face","data":{"id":"<index>"}}` | 与 text/@/reply 有序混排，`faceType=1` | index `0..=2147483647`；faceType `0..=6` |
+| `json` | elementType 10 → `{"type":"json","data":{"data":"<bytesData>"}}` | 单独发送，`arkElement.bytesData` 原样 | `bytesData` 必须是合法 JSON 对象且 ≤48 KiB |
+| `markdown` | elementType 14 → `{"type":"markdown","data":{"content":"<content>"}}` | 单独发送 | 非空且 ≤48 KiB |
+| `forward`/`video`/`file` | 继续整条显式拒绝 | `1404`，不文本回退 | 回归覆盖 |
+
+发送回执仍使用既有闭环：native add/update 回调按元素逐项匹配（faceIndex/faceType、
+bytesData、content 精确相等），再用 `getMsgsByMsgId` 精确回读，回读不匹配即
+`1501`/unknown，不返回假 `message_id`。入站持久化与 `get_msg` 共用同一
+`wrapper_segments_value`，顺序保持。新增逐 chat 能力位
+`private_face/group_face/private_json/group_json/private_markdown/group_markdown`；
+未声明时动作层返回 `1404`，不会调用文本 sink。
+
+离线验证：
+
+- `caligo-model` lib 23/23（新增 face/ark/markdown 形状与拒绝）；
+- `caligo-core` lib 88/88（face/json/markdown 各 5 个正例、坏输入、未声明能力
+  与回执 unknown 反例；D8 与 `get_msg` 一致性）；
+- `capability_query_lab` 与 `onebot_private_send_lab` 全通过（能力位按 chat 隔离）；
+- `caligo-bridge --lib` 110/110；`wrapper_rich_send` 2/2（Node vm 精确回读与
+  回读不匹配）；
+- 以上是离线合同，不是真实 QQ 发送/渲染证据；`feat-008` 保持 in-progress。
+
+### 2026-12-06 N6c face/json/markdown 真实 QQ 现场
+
+构建 `target-harness/n6c-segments-release`：EXE `2201336A…36C1`、bridge
+`5FE22BAC…0FA5`；主根 PID `20624`（`2026-12-06T01:19:06.8728623Z`，Stella/
+1694717255），一次准入 attach、`login_ok=true`，仅向登记群 `629933025` 发送。
+
+| 项 | 结果 |
+|---|---|
+| face 5 条 | HTTP `ok/0`，均返回 message_id；`get_msg` 5/5 段一致 |
+| json 5 条 | HTTP `ok/0`，均返回 message_id；`get_msg` 5/5 段一致 |
+| markdown 5 条 | HTTP 全部 `1501` unknown；本地消息账本仍落 ID 14–18，重启后 `get_msg` 内容一致，但客户端不显示 |
+| 负例 8 条 | 越界/id 非法/JSON 非对象/混合段 → `1400`；forward/video/file → `1404`，无文本回退 |
+
+用户现场确认：face 的 `0/1/14` 正常显示，`255` 与 `2147483647` 为 QQ 不支持
+的表情占位符；json 卡片桌面端显示“请在手机 QQ 查看”，手机端可见异常卡片
+（符合卡片预期）；markdown 在群内不可见。
+
+结论与调整：
+
+- face/json 的发送、精确回执和 `get_msg` 在现场成立；5 个“QQ 实际支持”的
+  face ID 正例仍需下一次新代次补测（本轮两个高位 ID 只是语法正例）。
+- markdown 在普通群没有可渲染证据，且回执始终 unknown；生产 bridge 的
+  `supports_markdown` 已关闭，出站继续显式 `1404`（保留入站映射），直到
+  取得可用的上下文/协议证据。
+- 停止后 daemon 退出、bridge 保留、QQ 响应；没有重发、没有假成功。
+
+### 2026-12-06 N6c valid-face 补测与 markdown 关闭现场
+
+构建 `target-harness/n6c-segments-release2`：EXE `5398BB35…E6D4`、bridge
+`9781D462…FBD7`；主根 PID `30804`（`2026-12-06T01:33:45.5692100Z`，Stella/
+1694717255），一次准入 attach、`login_ok=true`，仅向登记群 `629933025` 发送。
+
+| 项 | 结果 |
+|---|---|
+| face ID 0/1/2/3/4 | 5/5 HTTP `ok/0`、message_id 1–5，`get_msg` 5/5 段一致；用户确认 5 条均为正常 QQ 表情 |
+| markdown | `1404`「当前宿主未声明绑定会话的该消息段能力」，未进入 native 发送 |
+
+停止后 daemon 退出、bridge 保留、QQ 响应。至此 face 的 5 个有效正例与
+json 的 5 个正例均有现场回执/`get_msg` 证据；markdown 出站按现场失败保持
+显式 `1404`，入站映射仍在。

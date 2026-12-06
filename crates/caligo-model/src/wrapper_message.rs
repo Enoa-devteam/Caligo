@@ -42,6 +42,40 @@ pub struct WrapperElement {
     pub image: Option<crate::capability::ImageInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply: Option<WrapperReply>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face: Option<WrapperFace>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ark: Option<WrapperArk>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markdown: Option<WrapperMarkdown>,
+}
+
+/// Native `faceElement` fields accepted from the wrapper (elementType 6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WrapperFace {
+    pub face_index: u32,
+    #[serde(default = "default_face_type")]
+    pub face_type: u32,
+}
+
+fn default_face_type() -> u32 {
+    1
+}
+
+/// Native Ark card payload (elementType 10). `bytesData` is the exact JSON
+/// document the client sends and renders; it is never re-encoded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WrapperArk {
+    pub bytes_data: String,
+}
+
+/// Native markdown body (elementType 14).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WrapperMarkdown {
+    pub content: String,
 }
 
 /// Reply reference observed on the pinned wrapper. The field names `replay*`
@@ -65,7 +99,8 @@ pub struct WrapperMention {
 }
 
 /// Ordered admitted segment. Text may carry a mention; reply is a separate
-/// wrapper element that can coexist with text.
+/// wrapper element that can coexist with text. Face, Ark and markdown are
+/// standalone native elements whose order relative to text is preserved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WrapperSegment {
     Text {
@@ -76,6 +111,16 @@ pub enum WrapperSegment {
         replay_msg_id: String,
         replay_msg_seq: String,
         source_msg_text: String,
+    },
+    Face {
+        face_index: u32,
+        face_type: u32,
+    },
+    Ark {
+        data: String,
+    },
+    Markdown {
+        content: String,
     },
 }
 
@@ -315,17 +360,65 @@ impl WrapperMessageEnvelope {
                         }
                     }
                 }
+                6 => {
+                    let Some(face) = element.face.as_ref() else {
+                        return Err("face_shape");
+                    };
+                    if element.text_element.is_some()
+                        || element.reply.is_some()
+                        || element.ark.is_some()
+                        || element.markdown.is_some()
+                        || face.face_type > 6
+                    {
+                        return Err("face_shape");
+                    }
+                    segments.push(WrapperSegment::Face {
+                        face_index: face.face_index,
+                        face_type: face.face_type,
+                    });
+                }
+                10 => {
+                    let Some(ark) = element.ark.as_ref() else {
+                        return Err("ark_shape");
+                    };
+                    if element.text_element.is_some()
+                        || element.reply.is_some()
+                        || element.face.is_some()
+                        || element.markdown.is_some()
+                        || ark.bytes_data.is_empty()
+                        || ark.bytes_data.len() > MAX_TEXT_BYTES
+                        || !matches!(
+                            serde_json::from_str::<serde_json::Value>(&ark.bytes_data),
+                            Ok(serde_json::Value::Object(_))
+                        )
+                    {
+                        return Err("ark_shape");
+                    }
+                    segments.push(WrapperSegment::Ark {
+                        data: ark.bytes_data.clone(),
+                    });
+                }
+                14 => {
+                    let Some(markdown) = element.markdown.as_ref() else {
+                        return Err("markdown_shape");
+                    };
+                    if element.text_element.is_some()
+                        || element.reply.is_some()
+                        || element.face.is_some()
+                        || element.ark.is_some()
+                        || markdown.content.is_empty()
+                        || markdown.content.len() > MAX_TEXT_BYTES
+                    {
+                        return Err("markdown_shape");
+                    }
+                    segments.push(WrapperSegment::Markdown {
+                        content: markdown.content.clone(),
+                    });
+                }
                 _ => return Err("unsupported_element"),
             }
         }
-        let has_text = segments.iter().any(|segment| match segment {
-            WrapperSegment::Text { content, mention } => !content.is_empty() || mention.is_some(),
-            WrapperSegment::Reply { .. } => false,
-        });
-        let has_reply = segments
-            .iter()
-            .any(|segment| matches!(segment, WrapperSegment::Reply { .. }));
-        if !has_text && !has_reply {
+        if segments.is_empty() {
             return Err("empty_text");
         }
         Ok(segments)
@@ -559,6 +652,56 @@ mod tests {
         assert_eq!(segments.len(), 1);
         assert!(matches!(&segments[0], WrapperSegment::Text { mention: Some(m), .. }
             if m.at_type == 1 && m.at_uid == "all" && m.at_nt_uid == "all"));
+    }
+
+    #[test]
+    fn face_ark_and_markdown_segments_are_ordered_and_bounded() {
+        let binding = WrapperBinding {
+            account: "10001".into(),
+            session_generation: 1,
+            host_nonce: 9,
+            wrapper_session: "nt_fixture".into(),
+        };
+        let base = serde_json::json!({"msgId":"90071992547409931234","msgSeq":"1","msgRandom":"2",
+            "msgTime":"1794567890","guildId":"","chatType":2,"msgType":2,"subMsgType":0,
+            "peerUid":"30003","peerUin":"30003","senderUid":"u_member","senderUin":"20002"});
+        let row = |elements| {
+            let mut record = base.clone();
+            record["elements"] = serde_json::Value::from(elements);
+            serde_json::json!({"source":"recv","observed_at_unix_ms":1,"record":record})
+        };
+        let batch = serde_json::json!({"schema":1,"sid":"nt_fixture","rejected":0,"overflow":0,
+            "items":[
+                row(serde_json::json!([
+                    {"elementType":1,"textElement":{"content":"hi ","atType":0,
+                        "atUid":"","atNtUid":"","atTinyId":""}},
+                    {"elementType":6,"face":{"faceIndex":14,"faceType":1}},
+                    {"elementType":10,"ark":{"bytesData":"{\"app\":\"com.tencent.miniapp_01\"}"}},
+                    {"elementType":14,"markdown":{"content":"# title"}}
+                ])),
+                row(serde_json::json!([{"elementType":6,"face":{"faceIndex":255,"faceType":2}}])),
+                row(serde_json::json!([{"elementType":10,"ark":{"bytesData":"[]"}}])),
+                row(serde_json::json!([{"elementType":10,"ark":{"bytesData":"not json"}}])),
+                row(serde_json::json!([{"elementType":14,"markdown":{"content":""}}])),
+                row(serde_json::json!([{"elementType":6,"face":{"faceIndex":1}}])),
+                row(serde_json::json!([{"elementType":6,"face":{"faceIndex":1,"faceType":1},
+                    "textElement":{"content":"x","atType":0,"atUid":"","atNtUid":"","atTinyId":""}}]))
+            ]});
+        let out = decode_d8_batch(&batch.to_string(), &binding).unwrap();
+        assert_eq!(out.events.len(), 3);
+        assert_eq!(out.stats.rejected, 4);
+        let segments = out.events[0].segments().unwrap();
+        assert_eq!(segments.len(), 4);
+        assert!(matches!(&segments[0], WrapperSegment::Text { content, .. } if content == "hi "));
+        assert!(matches!(&segments[1], WrapperSegment::Face { face_index: 14, face_type: 1 }));
+        assert!(matches!(&segments[2], WrapperSegment::Ark { data }
+            if data == "{\"app\":\"com.tencent.miniapp_01\"}"));
+        assert!(matches!(&segments[3], WrapperSegment::Markdown { content } if content == "# title"));
+        assert_eq!(out.events[0].plain_text().unwrap(), "hi ");
+        assert_eq!(out.events[1].segments().unwrap(),
+            vec![WrapperSegment::Face { face_index: 255, face_type: 2 }]);
+        assert_eq!(out.events[2].segments().unwrap(),
+            vec![WrapperSegment::Face { face_index: 1, face_type: 1 }]);
     }
 
     #[test]

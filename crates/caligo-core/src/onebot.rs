@@ -157,7 +157,7 @@ impl ActionInputSchema {
             ]
         });
         if matches!(self, Self::GroupMessage | Self::PrivateMessage | Self::Message) {
-            message["description"] = Value::from("Literal text, text segments, one mention/reply segment set, one Tencent SILK v3 record, or one ordinary PNG image in Base64");
+            message["description"] = Value::from("Literal text, text segments, face segments, one mention/reply segment set, one Ark json card, one markdown card, one Tencent SILK v3 record, or one ordinary PNG image in Base64");
             message["anyOf"].as_array_mut().unwrap().push(serde_json::json!({
                 "type":"array", "minItems":1, "maxItems":64, "items":{
                     "type":"object", "required":["type","data"],
@@ -182,6 +182,30 @@ impl ActionInputSchema {
             image["items"]["properties"]["data"]["properties"]["file"]["maxLength"] =
                 Value::from(9 + 4*caligo_model::png::MAX_SEND_BYTES.div_ceil(3));
             message["anyOf"].as_array_mut().unwrap().push(image);
+            message["anyOf"].as_array_mut().unwrap().push(serde_json::json!({
+                "type":"array", "minItems":1, "maxItems":64, "items":{
+                    "type":"object", "required":["type","data"],
+                    "properties":{"type":{"const":"face"}, "data":{
+                        "type":"object", "required":["id"], "properties":{
+                            "id":{"type":"integer", "minimum":0,
+                                "maximum":caligo_model::onebot_traits::MAX_FACE_INDEX}
+                        }
+                    }}
+                }
+            }));
+            for (kind, field) in [("json", "data"), ("markdown", "content")] {
+                message["anyOf"].as_array_mut().unwrap().push(serde_json::json!({
+                    "type":"array", "minItems":1, "maxItems":1, "items":{
+                        "type":"object", "required":["type","data"],
+                        "properties":{"type":{"const":kind}, "data":{
+                            "type":"object", "required":[field], "properties":{
+                                field:{"type":"string","minLength":1,
+                                    "maxLength":caligo_model::onebot_traits::MAX_RICH_TEXT_BYTES}
+                            }
+                        }}
+                    }
+                }));
+            }
         }
         let mut schema = serde_json::json!({"type":"object", "properties":{}});
         match self {
@@ -541,6 +565,55 @@ fn parse_send(
                 }
                 rich_mode = true;
                 segments.push(SendSegment::Reply { target: reference });
+            }
+            "face" => {
+                let id = match data.get("id") {
+                    Some(Value::Number(value)) => value.as_u64(),
+                    Some(Value::String(value)) => value.parse::<u64>().ok(),
+                    _ => None,
+                }
+                .and_then(|value| u32::try_from(value).ok())
+                .filter(|value| *value <= caligo_model::onebot_traits::MAX_FACE_INDEX)
+                .ok_or((
+                    RET_BAD_PARAMS,
+                    "face.data.id 必须是 0..=2147483647 的整数或十进制字符串".to_string(),
+                ))?;
+                rich_mode = true;
+                segments.push(SendSegment::Face { id });
+            }
+            "json" => {
+                let raw = data.get("data").and_then(Value::as_str).ok_or((
+                    RET_BAD_PARAMS,
+                    "json.data.data 必须是 JSON 字符串".to_string(),
+                ))?;
+                if raw.is_empty() || raw.len() > MAX_RICH_TEXT_BYTES {
+                    return Err((RET_BAD_PARAMS, "json.data.data 长度超出上限".to_string()));
+                }
+                if !matches!(serde_json::from_str::<Value>(raw), Ok(Value::Object(_))) {
+                    return Err((RET_BAD_PARAMS, "json.data.data 必须是一个 JSON 对象".to_string()));
+                }
+                if items.len() != 1 {
+                    return Err((RET_BAD_PARAMS, "json 段必须单独发送，不能与其它段混用".to_string()));
+                }
+                rich_mode = true;
+                segments.push(SendSegment::Json { data: raw.to_string() });
+            }
+            "markdown" => {
+                let content = data.get("content").and_then(Value::as_str).ok_or((
+                    RET_BAD_PARAMS,
+                    "markdown.data.content 必须是字符串".to_string(),
+                ))?;
+                if content.is_empty() || content.len() > MAX_RICH_TEXT_BYTES {
+                    return Err((RET_BAD_PARAMS, "markdown.data.content 长度超出上限".to_string()));
+                }
+                if items.len() != 1 {
+                    return Err((
+                        RET_BAD_PARAMS,
+                        "markdown 段必须单独发送，不能与其它段混用".to_string(),
+                    ));
+                }
+                rich_mode = true;
+                segments.push(SendSegment::Markdown { content: content.to_string() });
             }
             "image" | "record" => {
                 return Err((
@@ -1600,8 +1673,139 @@ mod tests {
             &RichStore,
             &FakeQueries,
         );
-        assert_eq!(response.retcode, RET_UNSUPPORTED);
-        assert!(sink.rich.is_empty());
+        assert_eq!(response.retcode, 0, "{response:?}");
+        assert_eq!(sink.rich.last().unwrap(), &vec![SendSegment::Face { id: 1 }]);
+    }
+
+    #[test]
+    fn face_json_markdown_are_bounded_and_explicitly_rejected() {
+        let send = |message: Value| {
+            let mut sink = RichSink::default();
+            let response = handle_action_with_queries(
+                "send_group_msg",
+                &serde_json::json!({"group_id":30003,"message":message}),
+                Value::Null,
+                &mut sink,
+                &RichStore,
+                &FakeQueries,
+            );
+            (response, sink.rich)
+        };
+
+        for id in [0u32, 1, 14, 255, caligo_model::onebot_traits::MAX_FACE_INDEX] {
+            let (response, rich) = send(serde_json::json!([{"type":"face","data":{"id":id}}]));
+            assert_eq!(response.retcode, 0, "face {id}: {response:?}");
+            assert_eq!(rich, vec![vec![SendSegment::Face { id }]]);
+        }
+        let (response, rich) = send(serde_json::json!([
+            {"type":"text","data":{"text":"a"}},
+            {"type":"face","data":{"id":"2"}},
+            {"type":"text","data":{"text":"b"}}
+        ]));
+        assert_eq!(response.retcode, 0);
+        assert_eq!(rich, vec![vec![
+            SendSegment::Text { text: "a".into() },
+            SendSegment::Face { id: 2 },
+            SendSegment::Text { text: "b".into() },
+        ]]);
+
+        for data in [
+            r#"{"app":"com.tencent.miniapp_01"}"#.to_string(),
+            r#"{"app":"com.tencent.structmsg","prompt":"[x]"}"#.to_string(),
+            r#"{"app":"a","config":{}}"#.to_string(),
+            r#"{"app":"b","meta":{}}"#.to_string(),
+            r#"{"app":"c","ver":"1.0.0.0"}"#.to_string(),
+        ] {
+            let (response, rich) = send(serde_json::json!([{"type":"json","data":{"data":data}}]));
+            assert_eq!(response.retcode, 0, "{response:?}");
+            assert_eq!(rich, vec![vec![SendSegment::Json { data }]]);
+        }
+
+        for content in ["# title", "**bold**", "a\nb", "| a | b |", "```rust\nx\n```"] {
+            let (response, rich) =
+                send(serde_json::json!([{"type":"markdown","data":{"content":content}}]));
+            assert_eq!(response.retcode, 0, "{response:?}");
+            assert_eq!(rich, vec![vec![SendSegment::Markdown { content: content.into() }]]);
+        }
+
+        for bad in [
+            serde_json::json!([{"type":"face","data":{"id":-1}}]),
+            serde_json::json!([{"type":"face","data":{"id":2147483648u32}}]),
+            serde_json::json!([{"type":"face","data":{"id":"1x"}}]),
+            serde_json::json!([{"type":"face","data":{}}]),
+            serde_json::json!([{"type":"json","data":{"data":{}}}]),
+            serde_json::json!([{"type":"json","data":{"data":"not json"}}]),
+            serde_json::json!([{"type":"json","data":{"data":""}}]),
+            serde_json::json!([{"type":"json","data":{"data":"[]"}}]),
+            serde_json::json!([{"type":"json","data":{"data":format!("{{\"x\":\"{}\"}}", "z".repeat(48*1024))}}]),
+            serde_json::json!([{"type":"markdown","data":{"content":""}}]),
+            serde_json::json!([{"type":"markdown","data":{"content":1}}]),
+            serde_json::json!([{"type":"markdown","data":{"content":"z".repeat(48*1024+1)}}]),
+            serde_json::json!([
+                {"type":"json","data":{"data":"{\"app\":\"x\"}"}},
+                {"type":"text","data":{"text":"tail"}}
+            ]),
+            serde_json::json!([
+                {"type":"markdown","data":{"content":"# x"}},
+                {"type":"face","data":{"id":1}}
+            ]),
+        ] {
+            let (response, rich) = send(bad.clone());
+            assert_eq!(response.retcode, RET_BAD_PARAMS, "{bad}: {response:?}");
+            assert!(rich.is_empty(), "{bad} must not reach the sink");
+        }
+
+        struct UnsupportedRich;
+        impl SendSink for UnsupportedRich {
+            fn send(&mut self, _: &SendPayload) -> Result<SendDisposition, String> {
+                panic!("rich segments must not fall back to plain text")
+            }
+            fn send_rich(&mut self, _: SendTarget, _: Vec<SendSegment>) -> Result<SendDisposition, String> {
+                Ok(SendDisposition::Unsupported { reason: "not advertised".into() })
+            }
+        }
+        for message in [
+            serde_json::json!([{"type":"face","data":{"id":1}}]),
+            serde_json::json!([{"type":"json","data":{"data":"{\"app\":\"x\"}"}}]),
+            serde_json::json!([{"type":"markdown","data":{"content":"# x"}}]),
+        ] {
+            let mut sink = UnsupportedRich;
+            let response = handle_action_with_queries(
+                "send_private_msg",
+                &serde_json::json!({"user_id":20002,"message":message}),
+                Value::Null,
+                &mut sink,
+                &RichStore,
+                &FakeQueries,
+            );
+            assert_eq!(response.retcode, RET_UNSUPPORTED, "{response:?}");
+        }
+
+        struct UnknownRich;
+        impl SendSink for UnknownRich {
+            fn send(&mut self, _: &SendPayload) -> Result<SendDisposition, String> {
+                panic!("rich segments must not fall back to plain text")
+            }
+            fn send_rich(&mut self, _: SendTarget, _: Vec<SendSegment>) -> Result<SendDisposition, String> {
+                Ok(SendDisposition::DeliveryUnknown { reason: "receipt deadline elapsed".into() })
+            }
+        }
+        for message in [
+            serde_json::json!([{"type":"face","data":{"id":1}}]),
+            serde_json::json!([{"type":"json","data":{"data":"{\"app\":\"x\"}"}}]),
+            serde_json::json!([{"type":"markdown","data":{"content":"# x"}}]),
+        ] {
+            let mut sink = UnknownRich;
+            let response = handle_action_with_queries(
+                "send_group_msg",
+                &serde_json::json!({"group_id":30003,"message":message}),
+                Value::Null,
+                &mut sink,
+                &RichStore,
+                &FakeQueries,
+            );
+            assert_eq!(response.retcode, RET_NOT_CONFIRMED, "{response:?}");
+        }
     }
 
     #[test]
@@ -2026,7 +2230,7 @@ mod tests {
 
     #[test]
     fn unsupported_segments_are_rejected_without_text_fallback() {
-        for segment in ["forward", "json", "face", "video", "file", "markdown"] {
+        for segment in ["forward", "video", "file"] {
             let mut sink = ConfirmedSink::default();
             let params = serde_json::json!({
                 "group_id": 7,

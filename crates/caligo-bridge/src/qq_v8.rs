@@ -758,6 +758,36 @@ pub const D8_START_JS: &str = r"
             elements.push(replyElement);
             continue;
           }
+          if (e && e.elementType === 6) {
+            var face = e.faceElement;
+            var faceType = face && face.faceType === undefined ? 1 : face && face.faceType;
+            if (t || e.replyElement || !face || !Number.isInteger(face.faceIndex) ||
+                face.faceIndex < 0 || face.faceIndex > 2147483647 ||
+                !Number.isInteger(faceType) || faceType < 0 || faceType > 6) {
+              R.rejected++; return;
+            }
+            elements.push({elementType:6, face:{faceIndex:face.faceIndex, faceType:faceType}});
+            continue;
+          }
+          if (e && e.elementType === 10) {
+            var ark = e.arkElement;
+            if (t || !ark || typeof ark.bytesData !== 'string' || ark.bytesData.length === 0 ||
+                utf8Bytes(ark.bytesData) > 49152) { R.rejected++; return; }
+            var arkParsed;
+            try { arkParsed = JSON.parse(ark.bytesData); } catch (_) { R.rejected++; return; }
+            if (!arkParsed || typeof arkParsed !== 'object' || Array.isArray(arkParsed)) {
+              R.rejected++; return;
+            }
+            elements.push({elementType:10, ark:{bytesData:ark.bytesData}});
+            continue;
+          }
+          if (e && e.elementType === 14) {
+            var md = e.markdownElement;
+            if (t || !md || typeof md.content !== 'string' || md.content.length === 0 ||
+                utf8Bytes(md.content) > 49152) { R.rejected++; return; }
+            elements.push({elementType:14, markdown:{content:md.content}});
+            continue;
+          }
           if (!e || e.elementType !== 1 || !t || typeof t.content !== 'string') { R.rejected++; return; }
           var atType = t.atType === undefined ? 0 : t.atType;
           if (!Number.isInteger(atType) || atType < 0 || atType > 2) { R.rejected++; return; }
@@ -823,6 +853,16 @@ pub const D8_START_JS: &str = r"
           if (!got.replyElement ||
               got.replyElement.replayMsgId !== want.replyElement.replayMsgId ||
               got.replyElement.replayMsgSeq !== want.replyElement.replayMsgSeq) return false;
+        } else if (want.elementType === 6) {
+          if (!got.faceElement ||
+              got.faceElement.faceIndex !== want.faceElement.faceIndex ||
+              got.faceElement.faceType !== want.faceElement.faceType) return false;
+        } else if (want.elementType === 10) {
+          if (!got.arkElement || got.arkElement.bytesData !== want.arkElement.bytesData)
+            return false;
+        } else if (want.elementType === 14) {
+          if (!got.markdownElement || got.markdownElement.content !== want.markdownElement.content)
+            return false;
         } else return false;
       }
       return true;
@@ -848,6 +888,17 @@ pub const D8_START_JS: &str = r"
           if (!got.replyElement) return 'rich_reply_missing';
           if (got.replyElement.replayMsgId !== want.replyElement.replayMsgId) return 'rich_reply_id';
           if (got.replyElement.replayMsgSeq !== want.replyElement.replayMsgSeq) return 'rich_reply_seq';
+        } else if (want.elementType === 6) {
+          if (!got.faceElement) return 'rich_face_missing';
+          if (got.faceElement.faceIndex !== want.faceElement.faceIndex) return 'rich_face_index';
+          if (got.faceElement.faceType !== want.faceElement.faceType) return 'rich_face_type';
+        } else if (want.elementType === 10) {
+          if (!got.arkElement) return 'rich_ark_missing';
+          if (got.arkElement.bytesData !== want.arkElement.bytesData) return 'rich_ark_data';
+        } else if (want.elementType === 14) {
+          if (!got.markdownElement) return 'rich_markdown_missing';
+          if (got.markdownElement.content !== want.markdownElement.content)
+            return 'rich_markdown_content';
         }
       }
       return 'rich_match';
@@ -4074,9 +4125,38 @@ pub fn build_rich_send_js(
                     return None;
                 }
             }
+            SendSegment::Face { id } => {
+                if *id > caligo_model::onebot_traits::MAX_FACE_INDEX {
+                    return None;
+                }
+            }
+            SendSegment::Json { data } => {
+                if data.is_empty()
+                    || data.len() > MAX_RICH_TEXT_BYTES
+                    || !matches!(
+                        serde_json::from_str::<serde_json::Value>(data),
+                        Ok(serde_json::Value::Object(_))
+                    )
+                {
+                    return None;
+                }
+                text_bytes = text_bytes.saturating_add(data.len());
+            }
+            SendSegment::Markdown { content } => {
+                if content.is_empty() || content.len() > MAX_RICH_TEXT_BYTES {
+                    return None;
+                }
+                text_bytes = text_bytes.saturating_add(content.len());
+            }
         }
     }
     if text_bytes > MAX_RICH_TEXT_BYTES {
+        return None;
+    }
+    let single_card = segments
+        .iter()
+        .any(|segment| matches!(segment, SendSegment::Json { .. } | SendSegment::Markdown { .. }));
+    if single_card && segments.len() != 1 {
         return None;
     }
     let args = serde_json::json!({

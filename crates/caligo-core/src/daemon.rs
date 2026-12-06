@@ -452,6 +452,21 @@ impl Daemon {
             .is_some_and(|scope| self.query_broker.supports_mention(&scope, chat_type))
     }
 
+    pub fn supports_face(&self, chat_type: u32) -> bool {
+        self.current_send_scope()
+            .is_some_and(|scope| self.query_broker.supports_face(&scope, chat_type))
+    }
+
+    pub fn supports_json(&self, chat_type: u32) -> bool {
+        self.current_send_scope()
+            .is_some_and(|scope| self.query_broker.supports_json(&scope, chat_type))
+    }
+
+    pub fn supports_markdown(&self, chat_type: u32) -> bool {
+        self.current_send_scope()
+            .is_some_and(|scope| self.query_broker.supports_markdown(&scope, chat_type))
+    }
+
     fn current_send_scope(&self) -> Option<QueryScope> {
         let Ok(actor) = self.actor.lock() else {
             return None;
@@ -745,6 +760,9 @@ impl Daemon {
         let mut text_bytes = 0usize;
         let mut has_reply = false;
         let mut has_mention = false;
+        let mut has_face = false;
+        let mut has_json = false;
+        let mut has_markdown = false;
         for segment in &segments {
             match segment {
                 SendSegment::Text { text } => text_bytes += text.len(),
@@ -778,7 +796,36 @@ impl Daemon {
                     }
                     has_reply = true;
                 }
+                SendSegment::Face { id } => {
+                    if *id > caligo_model::onebot_traits::MAX_FACE_INDEX {
+                        return Err("invalid face index".into());
+                    }
+                    has_face = true;
+                }
+                SendSegment::Json { data } => {
+                    if data.is_empty()
+                        || data.len() > MAX_RICH_TEXT_BYTES
+                        || !matches!(
+                            serde_json::from_str::<serde_json::Value>(data),
+                            Ok(serde_json::Value::Object(_))
+                        )
+                    {
+                        return Err("invalid json request".into());
+                    }
+                    text_bytes = text_bytes.saturating_add(data.len());
+                    has_json = true;
+                }
+                SendSegment::Markdown { content } => {
+                    if content.is_empty() || content.len() > MAX_RICH_TEXT_BYTES {
+                        return Err("invalid markdown request".into());
+                    }
+                    text_bytes = text_bytes.saturating_add(content.len());
+                    has_markdown = true;
+                }
             }
+        }
+        if (has_json || has_markdown) && segments.len() != 1 {
+            return Err("json/markdown must be sent alone".into());
         }
         if text_bytes > MAX_RICH_TEXT_BYTES {
             return Err("rich text exceeds limit".into());
@@ -795,8 +842,11 @@ impl Daemon {
         };
         if (has_reply && !self.query_broker.supports_reply(&scope, chat_type))
             || (has_mention && !self.query_broker.supports_mention(&scope, chat_type))
+            || (has_face && !self.query_broker.supports_face(&scope, chat_type))
+            || (has_json && !self.query_broker.supports_json(&scope, chat_type))
+            || (has_markdown && !self.query_broker.supports_markdown(&scope, chat_type))
         {
-            return Err("current bridge did not advertise this @/reply send".into());
+            return Err("current bridge did not advertise this rich send".into());
         }
         let sequence = self
             .api_request_seq
@@ -1254,13 +1304,28 @@ impl Daemon {
                         let has_mention = segments
                             .iter()
                             .any(|segment| matches!(segment, SendSegment::Mention { .. }));
+                        let has_face = segments
+                            .iter()
+                            .any(|segment| matches!(segment, SendSegment::Face { .. }));
+                        let has_json = segments
+                            .iter()
+                            .any(|segment| matches!(segment, SendSegment::Json { .. }));
+                        let has_markdown = segments
+                            .iter()
+                            .any(|segment| matches!(segment, SendSegment::Markdown { .. }));
                         let supported = (!has_reply
                             || self.query_broker.supports_reply(scope, *chat_type))
                             && (!has_mention
-                                || self.query_broker.supports_mention(scope, *chat_type));
+                                || self.query_broker.supports_mention(scope, *chat_type))
+                            && (!has_face
+                                || self.query_broker.supports_face(scope, *chat_type))
+                            && (!has_json
+                                || self.query_broker.supports_json(scope, *chat_type))
+                            && (!has_markdown
+                                || self.query_broker.supports_markdown(scope, *chat_type));
                         if remaining == 0 || !supported {
                             let _ = actor.bridge_result(request_id, NativeResult::Failure {
-                                reason: "@/reply expired or capability revoked before dispatch"
+                                reason: "rich segment expired or capability revoked before dispatch"
                                     .into(),
                             });
                             continue;
@@ -1314,6 +1379,12 @@ impl Daemon {
                         private_reply,
                         group_reply,
                         group_mention,
+                        private_face,
+                        group_face,
+                        private_json,
+                        group_json,
+                        private_markdown,
+                        group_markdown,
                     } => {
                         // A wrong-scope advertisement is ignored and cannot grant authority.
                         let _ = self.query_broker.advertise_send(
@@ -1328,6 +1399,12 @@ impl Daemon {
                             private_reply,
                             group_reply,
                             group_mention,
+                            private_face,
+                            group_face,
+                            private_json,
+                            group_json,
+                            private_markdown,
+                            group_markdown,
                         );
                     }
                     BridgeMsg::QueryResult {

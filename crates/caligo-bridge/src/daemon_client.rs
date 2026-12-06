@@ -920,6 +920,12 @@ fn capability_messages<A: crate::host_adapter::HostAdapter>(
             private_reply: resident.supports_reply(1),
             group_reply: resident.supports_reply(2),
             group_mention: resident.supports_mention(2),
+            private_face: resident.supports_face(1),
+            group_face: resident.supports_face(2),
+            private_json: resident.supports_json(1),
+            group_json: resident.supports_json(2),
+            private_markdown: resident.supports_markdown(1),
+            group_markdown: resident.supports_markdown(2),
         },
     ]
 }
@@ -1221,13 +1227,27 @@ fn session_loop<A: crate::host_adapter::HostAdapter>(
                 c.dispatches += 1;
                 let has_reply = segments.iter().any(|segment| matches!(segment, caligo_model::onebot_traits::SendSegment::Reply { .. }));
                 let has_mention = segments.iter().any(|segment| matches!(segment, caligo_model::onebot_traits::SendSegment::Mention { .. }));
+                let has_face = segments.iter().any(|segment| matches!(segment, caligo_model::onebot_traits::SendSegment::Face { .. }));
+                let has_json = segments.iter().any(|segment| matches!(segment, caligo_model::onebot_traits::SendSegment::Json { .. }));
+                let has_markdown = segments.iter().any(|segment| matches!(segment, caligo_model::onebot_traits::SendSegment::Markdown { .. }));
+                let total_text: usize = segments.iter().map(|segment| match segment {
+                    caligo_model::onebot_traits::SendSegment::Text { text } => text.len(),
+                    caligo_model::onebot_traits::SendSegment::Json { data } => data.len(),
+                    caligo_model::onebot_traits::SendSegment::Markdown { content } => content.len(),
+                    _ => 0,
+                }).sum();
                 let valid = scope == query_scope && wire_seq > 0 && (1..=30_000).contains(&timeout_ms)
                     && matches!(chat_type, 1 | 2) && caligo_model::capability::positive_decimal(&peer_uin)
                     && (chat_type == 2 || peer_uin != cfg.account)
                     && !segments.is_empty()
                     && segments.len() <= caligo_model::onebot_traits::MAX_SEND_SEGMENTS
+                    && total_text <= caligo_model::onebot_traits::MAX_RICH_TEXT_BYTES
+                    && !((has_json || has_markdown) && segments.len() != 1)
                     && (!has_reply || resident.supports_reply(chat_type))
                     && (!has_mention || resident.supports_mention(chat_type))
+                    && (!has_face || resident.supports_face(chat_type))
+                    && (!has_json || resident.supports_json(chat_type))
+                    && (!has_markdown || resident.supports_markdown(chat_type))
                     && segments.iter().all(|segment| match segment {
                         caligo_model::onebot_traits::SendSegment::Text { .. } => true,
                         caligo_model::onebot_traits::SendSegment::Mention { qq, uid, name } =>
@@ -1240,6 +1260,12 @@ fn session_loop<A: crate::host_adapter::HostAdapter>(
                         caligo_model::onebot_traits::SendSegment::Reply { target } =>
                             target.peer_chat_type == chat_type && target.peer_uin == peer_uin
                                 && (chat_type != 1 || target.reply_msg_client_seq.is_some()),
+                        caligo_model::onebot_traits::SendSegment::Face { id } =>
+                            *id <= caligo_model::onebot_traits::MAX_FACE_INDEX,
+                        caligo_model::onebot_traits::SendSegment::Json { data } =>
+                            !data.is_empty() && data.len() <= caligo_model::onebot_traits::MAX_RICH_TEXT_BYTES,
+                        caligo_model::onebot_traits::SendSegment::Markdown { content } =>
+                            !content.is_empty() && content.len() <= caligo_model::onebot_traits::MAX_RICH_TEXT_BYTES,
                     });
                 if valid && resident.submit(crate::resident::OwnedRequest::SendRich {
                     request_id:request_id.clone(),wire_seq,scope,peer_uin,chat_type,segments,

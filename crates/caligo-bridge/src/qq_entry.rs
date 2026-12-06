@@ -1380,6 +1380,15 @@ impl crate::host_adapter::HostAdapter for QqOwnerAdapter {
 
     fn supports_mention(&self, chat_type: u32) -> bool { self.voice_profile && chat_type == 2 }
 
+    fn supports_face(&self, chat_type: u32) -> bool { self.voice_profile && matches!(chat_type, 1 | 2) }
+
+    fn supports_json(&self, chat_type: u32) -> bool { self.voice_profile && matches!(chat_type, 1 | 2) }
+
+    // Field test 2026-12-06: regular group markdown was persisted locally but
+    // the desktop client rendered nothing and the send receipt stayed unknown
+    // (1501). Keep outbound markdown closed until a proven context/route exists.
+    fn supports_markdown(&self, _chat_type: u32) -> bool { false }
+
     fn supports_group_voice(&self) -> bool {
         self.voice_profile
     }

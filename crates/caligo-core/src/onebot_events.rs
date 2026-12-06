@@ -163,6 +163,19 @@ fn rich_event_segments(event: &MsgEvent) -> Option<(Value, String)> {
                 message.push(json!({"type":"reply", "data":{"id":replay_msg_id}}));
                 raw.push_str(&format!("[CQ:reply,id={replay_msg_id}]"));
             }
+            WrapperSegment::Face { face_index, .. } => {
+                let id = face_index.to_string();
+                message.push(json!({"type":"face", "data":{"id":id}}));
+                raw.push_str(&format!("[CQ:face,id={id}]"));
+            }
+            WrapperSegment::Ark { data } => {
+                message.push(json!({"type":"json", "data":{"data":data}}));
+                raw.push_str(&format!("[CQ:json,data={data}]"));
+            }
+            WrapperSegment::Markdown { content } => {
+                message.push(json!({"type":"markdown", "data":{"content":content}}));
+                raw.push_str(&format!("[CQ:markdown,content={content}]"));
+            }
         }
     }
     (!message.is_empty()).then(|| (Value::Array(message), raw))
@@ -253,6 +266,9 @@ mod tests {
             voice: None,
             image: None,
             reply,
+            face: None,
+            ark: None,
+            markdown: None,
         };
         let envelope = WrapperMessageEnvelope {
             binding: WrapperBinding {
@@ -334,6 +350,65 @@ mod tests {
         ]));
         assert_eq!(value["raw_message"],
             "[CQ:reply,id=9007199254740993][CQ:at,qq=20002] hi");
+    }
+
+    #[test]
+    fn face_json_markdown_events_keep_every_segment() {
+        use caligo_model::wrapper_message::{
+            WrapperArk, WrapperBinding, WrapperElement, WrapperFace, WrapperMarkdown,
+            WrapperMessage, WrapperMessageEnvelope, WrapperSource,
+        };
+        let element = |element_type, face, ark, markdown| WrapperElement {
+            element_type, text_element: None, voice: None, image: None, reply: None,
+            face, ark, markdown,
+        };
+        let make = |elements, text: String| {
+            let envelope = WrapperMessageEnvelope {
+                binding: WrapperBinding {
+                    account: "10001".into(), session_generation: 1, host_nonce: 9,
+                    wrapper_session: "nt_fixture".into(),
+                },
+                wrapper_session: "nt_fixture".into(), source: WrapperSource::Recv,
+                observed_at_unix_ms: 10,
+                record: WrapperMessage {
+                    msg_id: "9007199254740994".into(), msg_seq: "8".into(),
+                    msg_random: "9".into(), msg_time: "1794567891".into(), client_seq: None,
+                    guild_id: String::new(), chat_type: 2, msg_type: 2, sub_msg_type: 0,
+                    peer_uid: "30003".into(), peer_uin: "30003".into(),
+                    sender_uid: "u_member".into(), sender_uin: "20002".into(),
+                    send_status: None, elements,
+                },
+            };
+            MsgEvent {
+                event_seq: 1, session_generation: 1,
+                session: SessionKey::new("10001", SessionKind::Group, "30003"),
+                direction: Direction::Incoming, sender: "20002".into(),
+                native_id: NativeMessageId("9007199254740994".into()), text,
+                platform_time: Some(1_794_567_891), wrapper_message: Some(envelope),
+                onebot_projection: Some(OneBotMessageProjection {
+                    peer_id: 30003, sender_user_id: 20002, real_id: 9, time: 1_794_567_891,
+                    sender_nickname: None, sub_type: Some("normal".into()), font: Some(0),
+                }),
+                observed_at_unix_ms: 10, source: EventSource::Recv,
+            }
+        };
+        let face_only = make(vec![element(6, Some(WrapperFace { face_index: 14, face_type: 1 }),
+            None, None)], String::new());
+        let value: Value =
+            serde_json::from_str(&message_event_json(10001, 9, &face_only).unwrap()).unwrap();
+        assert_eq!(value["message"], json!([{"type":"face","data":{"id":"14"}}]));
+        assert_eq!(value["raw_message"], "[CQ:face,id=14]");
+
+        let cards = make(vec![
+            element(10, None, Some(WrapperArk { bytes_data: "{\"app\":\"x\"}".into() }), None),
+            element(14, None, None, Some(WrapperMarkdown { content: "# title".into() })),
+        ], String::new());
+        let value: Value =
+            serde_json::from_str(&message_event_json(10001, 9, &cards).unwrap()).unwrap();
+        assert_eq!(value["message"], json!([
+            {"type":"json","data":{"data":"{\"app\":\"x\"}"}},
+            {"type":"markdown","data":{"content":"# title"}}
+        ]));
     }
 
     #[test]

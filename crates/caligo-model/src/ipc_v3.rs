@@ -177,6 +177,18 @@ pub enum BridgeMsg {
         group_reply: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         group_mention: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        private_face: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        group_face: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        private_json: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        group_json: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        private_markdown: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        group_markdown: bool,
     },
     QueryResult {
         request_id: String,
@@ -325,6 +337,12 @@ mod tests {
             private_reply: false,
             group_reply: false,
             group_mention: false,
+            private_face: false,
+            group_face: false,
+            private_json: false,
+            group_json: false,
+            private_markdown: false,
+            group_markdown: false,
         };
         assert_eq!(
             serde_json::from_slice::<BridgeMsg>(&serde_json::to_vec(&send_capabilities).unwrap())
@@ -339,6 +357,12 @@ mod tests {
         assert!(legacy["d"].get("private_reply").is_none());
         assert!(legacy["d"].get("group_reply").is_none());
         assert!(legacy["d"].get("group_mention").is_none());
+        assert!(legacy["d"].get("private_face").is_none());
+        assert!(legacy["d"].get("group_face").is_none());
+        assert!(legacy["d"].get("private_json").is_none());
+        assert!(legacy["d"].get("group_json").is_none());
+        assert!(legacy["d"].get("private_markdown").is_none());
+        assert!(legacy["d"].get("group_markdown").is_none());
         assert!(matches!(serde_json::from_value::<BridgeMsg>(legacy.clone()).unwrap(),
             BridgeMsg::SendCapabilities {private_image:false,group_image:false,..}));
         let image = CoreToBridgeMsg::DispatchImage {scope:scope.clone(),request_id:"image-lab".into(),

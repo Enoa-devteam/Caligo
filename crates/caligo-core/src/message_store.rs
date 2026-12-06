@@ -59,6 +59,15 @@ fn wrapper_segments_value(
                 };
                 out.push(serde_json::json!({"type":"reply","data":{"id":id}}));
             }
+            WrapperSegment::Face { face_index, .. } => {
+                out.push(serde_json::json!({"type":"face","data":{"id":face_index.to_string()}}));
+            }
+            WrapperSegment::Ark { data } => {
+                out.push(serde_json::json!({"type":"json","data":{"data":data}}));
+            }
+            WrapperSegment::Markdown { content } => {
+                out.push(serde_json::json!({"type":"markdown","data":{"content":content}}));
+            }
         }
     }
     Value::Array(out)
@@ -464,10 +473,9 @@ impl MessageStore {
         let mut sender = serde_json::Map::new();
         sender.insert("user_id".into(), Value::from(sender_id));
         let rich_body = segments.iter().any(|segment| {
-            matches!(
+            !matches!(
                 segment,
-                caligo_model::wrapper_message::WrapperSegment::Reply { .. }
-                    | caligo_model::wrapper_message::WrapperSegment::Text { mention: Some(_), .. }
+                caligo_model::wrapper_message::WrapperSegment::Text { mention: None, .. }
             )
         });
         let body = if rich_body {
@@ -895,6 +903,9 @@ mod tests {
                     content: text.into(), at_type: 0, at_uid: String::new(),
                     at_nt_uid: String::new(), at_tiny_id: String::new(),
                 }),
+                face: None,
+                ark: None,
+                markdown: None,
             };
             let mut event = MsgEvent {
                 event_seq: 0,
@@ -976,6 +987,9 @@ mod tests {
                     replay_msg_seq: "7".into(),
                     source_msg_text: String::new(),
                 }),
+                face: None,
+                ark: None,
+                markdown: None,
             },
             WrapperElement {
                 element_type: 1,
@@ -983,6 +997,9 @@ mod tests {
                 voice: None,
                 image: None,
                 reply: None,
+                face: None,
+                ark: None,
+                markdown: None,
             },
             WrapperElement {
                 element_type: 1,
@@ -990,6 +1007,9 @@ mod tests {
                 voice: None,
                 image: None,
                 reply: None,
+                face: None,
+                ark: None,
+                markdown: None,
             },
         ];
         let envelope = WrapperMessageEnvelope {
@@ -1044,6 +1064,83 @@ mod tests {
         assert_eq!(store.projection_for_event(&event).unwrap().real_id, id);
         let view = store.get_msg(id).unwrap();
         assert_eq!(view.message, store.get(id).unwrap().message);
+    }
+
+    #[test]
+    fn wrapper_face_ark_and_markdown_get_msg_keeps_every_segment() {
+        use caligo_model::wrapper_message::{
+            WrapperArk, WrapperBinding, WrapperElement, WrapperFace, WrapperMarkdown,
+            WrapperMessage, WrapperMessageEnvelope, WrapperSource, WrapperText,
+        };
+        let mut store = MessageStore::in_memory(10001, None, None, 1);
+        let binding = WrapperBinding {
+            account: "10001".into(),
+            session_generation: 1,
+            host_nonce: 9,
+            wrapper_session: "nt_fixture".into(),
+        };
+        let text = |content: &str| WrapperText {
+            content: content.into(), at_type: 0, at_uid: String::new(),
+            at_nt_uid: String::new(), at_tiny_id: String::new(),
+        };
+        let insert = |store: &mut MessageStore, native_id: &str, seq: &str, elements: Vec<WrapperElement>| {
+            let envelope = WrapperMessageEnvelope {
+                binding: binding.clone(),
+                wrapper_session: "nt_fixture".into(),
+                source: WrapperSource::Recv,
+                observed_at_unix_ms: 10,
+                record: WrapperMessage {
+                    msg_id: native_id.into(), msg_seq: seq.into(), msg_random: "9".into(),
+                    msg_time: "1794567891".into(), client_seq: None, guild_id: String::new(),
+                    chat_type: 2, msg_type: 2, sub_msg_type: 0, peer_uid: "30003".into(),
+                    peer_uin: "30003".into(), sender_uid: "u_member".into(),
+                    sender_uin: "20002".into(), send_status: None, elements,
+                },
+            };
+            let event = MsgEvent {
+                event_seq: 0, session_generation: 1,
+                session: caligo_model::SessionKey::new("10001", SessionKind::Group, "30003"),
+                direction: caligo_model::Direction::Incoming, sender: "20002".into(),
+                native_id: caligo_model::NativeMessageId(native_id.into()),
+                text: envelope.plain_text().unwrap(), platform_time: Some(1_794_567_891),
+                wrapper_message: Some(envelope), onebot_projection: None,
+                observed_at_unix_ms: 10, source: EventSource::Recv,
+            };
+            let id = store.insert_event(&event).unwrap().unwrap();
+            assert_eq!(store.get_msg(id).unwrap().message, store.get(id).unwrap().message);
+            id
+        };
+        let face_id = insert(&mut store, "9007199254740995", "9", vec![
+            WrapperElement { element_type: 1, text_element: Some(text("hi ")), voice: None,
+                image: None, reply: None, face: None, ark: None, markdown: None },
+            WrapperElement { element_type: 6, text_element: None, voice: None, image: None,
+                reply: None, face: Some(WrapperFace { face_index: 14, face_type: 1 }),
+                ark: None, markdown: None },
+            WrapperElement { element_type: 1, text_element: Some(text("!")), voice: None,
+                image: None, reply: None, face: None, ark: None, markdown: None },
+        ]);
+        assert_eq!(store.get(face_id).unwrap().message, serde_json::json!([
+            {"type":"text","data":{"text":"hi "}},
+            {"type":"face","data":{"id":"14"}},
+            {"type":"text","data":{"text":"!"}}
+        ]));
+        let json = r#"{"app":"com.tencent.miniapp_01","prompt":"[card]"}"#;
+        let json_id = insert(&mut store, "9007199254740996", "10", vec![
+            WrapperElement { element_type: 10, text_element: None, voice: None, image: None,
+                reply: None, face: None, ark: Some(WrapperArk { bytes_data: json.into() }),
+                markdown: None },
+        ]);
+        assert_eq!(store.get(json_id).unwrap().message, serde_json::json!([
+            {"type":"json","data":{"data":json}}
+        ]));
+        let markdown_id = insert(&mut store, "9007199254740997", "11", vec![
+            WrapperElement { element_type: 14, text_element: None, voice: None, image: None,
+                reply: None, face: None, ark: None,
+                markdown: Some(WrapperMarkdown { content: "# title".into() }) },
+        ]);
+        assert_eq!(store.get(markdown_id).unwrap().message, serde_json::json!([
+            {"type":"markdown","data":{"content":"# title"}}
+        ]));
     }
 
     #[test]
@@ -1116,6 +1213,9 @@ mod tests {
                     voice: None,
                     image: None,
                     reply: None,
+                    face: None,
+                    ark: None,
+                    markdown: None,
                 }],
                 "target",
             ))
@@ -1147,6 +1247,9 @@ mod tests {
                             replay_msg_seq: "7".into(),
                             source_msg_text: String::new(),
                         }),
+                        face: None,
+                        ark: None,
+                        markdown: None,
                     },
                     WrapperElement {
                         element_type: 1,
@@ -1154,6 +1257,9 @@ mod tests {
                         voice: None,
                         image: None,
                         reply: None,
+                        face: None,
+                        ark: None,
+                        markdown: None,
                     },
                 ],
                 "quoted",

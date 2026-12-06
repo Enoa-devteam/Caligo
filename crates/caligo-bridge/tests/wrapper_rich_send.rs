@@ -225,3 +225,150 @@ vm.createContext(c);const run=x=>vm.runInContext(x,c),tick=()=>new Promise(r=>se
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn rich_send_builds_face_ark_and_markdown_and_requires_exact_readback() {
+    let face = vec![SendSegment::Face { id: 14 }];
+    let json = vec![SendSegment::Json { data: "{\"app\":\"x\"}".into() }];
+    let markdown = vec![SendSegment::Markdown { content: "# title".into() }];
+    let face_script = build_rich_send_js(2, "10001", "30003", "face-1", 51, 5000, &face).unwrap();
+    let json_script = build_rich_send_js(2, "10001", "30003", "json-1", 52, 5000, &json).unwrap();
+    let markdown_script =
+        build_rich_send_js(1, "10001", "20002", "md-1", 53, 5000, &markdown).unwrap();
+    let face_bad_script =
+        build_rich_send_js(2, "10001", "30003", "face-bad", 58, 5000, &face).unwrap();
+    assert!(build_rich_send_js(
+        2,
+        "10001",
+        "30003",
+        "mix-1",
+        54,
+        5000,
+        &[SendSegment::Json { data: "{\"app\":\"x\"}".into() }, SendSegment::Text { text: "x".into() }]
+    )
+    .is_none());
+    assert!(build_rich_send_js(
+        2,
+        "10001",
+        "30003",
+        "mix-2",
+        55,
+        5000,
+        &[SendSegment::Markdown { content: "# x".into() }, SendSegment::Face { id: 1 }]
+    )
+    .is_none());
+    assert!(build_rich_send_js(
+        2,
+        "10001",
+        "30003",
+        "bad-1",
+        56,
+        5000,
+        &[SendSegment::Json { data: "[]".into() }]
+    )
+    .is_none());
+    assert!(build_rich_send_js(
+        2,
+        "10001",
+        "30003",
+        "bad-2",
+        57,
+        5000,
+        &[SendSegment::Face { id: caligo_model::onebot_traits::MAX_FACE_INDEX + 1 }]
+    )
+    .is_none());
+
+    let fixture = r#"
+const assert=require('node:assert/strict'),vm=require('node:vm');
+const start=__START__,poll=__POLL__,faceSend=__FACE__,jsonSend=__JSON__,mdSend=__MD__,faceBadSend=__FACEBAD__,caligoVoiceAccount='10001';
+let listener,cookie='',promiseResolve,readbackElements=null;
+const msgId='9007199254740999';
+let activeChat=2,activePeer='30003',activeElements=null;
+function record(status, elements) {
+  return {msgId,msgSeq:'7',msgRandom:'8',msgTime:'1794567890',clientSeq:undefined,
+    guildId:cookie,chatType:activeChat,msgType:2,subMsgType:0,
+    peerUid:activeChat===2?activePeer:'u_peer',peerUin:activePeer,
+    senderUid:'u_self',senderUin:'10001',sendStatus:status,elements:elements};
+}
+const faceEls=()=>[{elementType:6,elementId:'',faceElement:{faceIndex:14,faceType:1}}];
+const jsonEls=()=>[{elementType:10,elementId:'',arkElement:{bytesData:'{"app":"x"}'}}];
+const mdEls=()=>[{elementType:14,elementId:'',markdownElement:{content:'# title'}}];
+const service={
+  addKernelMsgListener(value){listener=value;return 9;},
+  removeKernelMsgListener(){return true;},
+  generateMsgUniqueId(){return cookie;},
+  sendMsg(id,peer,elements,options){
+    const canon=v=>Array.isArray(v)?'['+v.map(canon).join(',')+']':v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canon(v[k])).join(',')+'}':JSON.stringify(v);
+    assert.equal(id,'0');assert.equal(options.size,0);
+    assert.equal(peer.chatType,activeChat);assert.equal(peer.guildId,cookie);
+    assert.equal(canon(elements),canon(activeElements));
+    elements.length=0;
+    return new Promise(resolve=>{promiseResolve=resolve;});
+  },
+  getMsgsByMsgId(peer,ids){
+    assert.equal(ids.length,1);assert.equal(ids[0],msgId);assert.equal(peer.guildId,cookie);
+    return {result:0,msgList:[record(2,readbackElements)]};
+  }
+};
+const session={getSessionId:()=>1,getMsgService:()=>service,getMSFService:()=>({getServerTime:()=> 'time'}),
+  getProfileService:()=>({getUidByUin:()=>new Map([['20002','u_peer']])})};
+const proc={_linkedBinding:()=>({NodeIQQNTWrapperSession:{getNTWrapperSession:()=>session}})};
+const c={process:proc,Buffer,Promise,Date,Map,Set,JSON,String,Object,Array,Number,caligoVoiceAccount:'10001'};
+vm.createContext(c);const run=x=>vm.runInContext(x,c),tick=()=>new Promise(r=>setImmediate(r));
+(async()=>{
+  assert.match(run(start),/^ARMED/);
+  async function send(script, requestId, chat, peer, elements) {
+    cookie='cookie-'+requestId;activeChat=chat;activePeer=peer;activeElements=elements;
+    assert.equal(JSON.parse(run(script)).fired,true);
+    listener.onRecvMsg([record(1,elements)]);
+    listener.onMsgInfoListUpdate([record(2,elements)]);
+    promiseResolve({result:0});readbackElements=elements;
+    await tick();await tick();await tick();
+    return JSON.parse(run(poll)).sendResults[requestId];
+  }
+  let result=await send(faceSend,'face-1',2,'30003',faceEls());
+  assert.equal(result.status,'done');assert.equal(result.msgId,msgId);
+  result=await send(jsonSend,'json-1',2,'30003',jsonEls());
+  assert.equal(result.status,'done');assert.equal(result.msgId,msgId);
+  result=await send(mdSend,'md-1',1,'20002',mdEls());
+  assert.equal(result.status,'done');assert.equal(result.msgId,msgId);
+
+  cookie='cookie-bad';activeChat=2;activePeer='30003';activeElements=faceEls();
+  assert.equal(JSON.parse(run(faceBadSend)).fired,true);
+  listener.onRecvMsg([record(1,faceEls())]);
+  listener.onMsgInfoListUpdate([record(2,faceEls())]);
+  promiseResolve({result:0});
+  readbackElements=[{elementType:6,elementId:'',faceElement:{faceIndex:15,faceType:1}}];
+  await tick();await tick();await tick();
+  result=JSON.parse(run(poll)).sendResults['face-bad'];
+  assert.equal(result.status,'unknown');
+  assert.equal(result.reason,'exact_query_identity_mismatch');
+})().catch(e=>{console.error(e);process.exitCode=1;});
+"#
+    .replace("__START__", &serde_json::to_string(D8_START_JS).unwrap())
+    .replace("__POLL__", &serde_json::to_string(D8_POLL_JS).unwrap())
+    .replace("__FACE__", &serde_json::to_string(&face_script).unwrap())
+    .replace("__JSON__", &serde_json::to_string(&json_script).unwrap())
+    .replace("__MD__", &serde_json::to_string(&markdown_script).unwrap())
+    .replace("__FACEBAD__", &serde_json::to_string(&face_bad_script).unwrap());
+
+    use std::io::Write;
+    let mut child = std::process::Command::new("node")
+        .arg("--unhandled-rejections=strict")
+        .stdin(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(fixture.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
