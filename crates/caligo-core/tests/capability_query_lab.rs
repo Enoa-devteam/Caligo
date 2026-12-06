@@ -768,7 +768,7 @@ fn image_dispatch_requires_current_advertisement_and_is_never_replayed() {
 }
 
 #[test]
-fn rich_dispatch_requires_current_reply_and_mention_advertisement() {
+fn rich_dispatch_requires_current_reply_mention_face_and_json_advertisement() {
     use caligo_model::onebot_traits::{ReplyReference, SendSegment};
     let lab = Lab::new();
     let (mut bridge, scope) = lab.bridge();
@@ -831,7 +831,7 @@ fn rich_dispatch_requires_current_reply_and_mention_advertisement() {
     assert!(submit(vec![SendSegment::Face { id: 14 }]).is_err());
     assert!(submit(vec![SendSegment::Json { data: "{\"app\":\"x\"}".into() }]).is_err());
     assert!(submit(vec![SendSegment::Markdown { content: "# x".into() }]).is_err());
-    advertise(&mut bridge, scope.clone(), true, false, true, true, true);
+    advertise(&mut bridge, scope.clone(), true, false, true, true, false);
     assert!(submit(vec![reply.clone()]).is_ok());
     let CoreToBridgeMsg::DispatchRich {
         segments,
@@ -851,7 +851,6 @@ fn rich_dispatch_requires_current_reply_and_mention_advertisement() {
     for segment in [
         SendSegment::Face { id: 14 },
         SendSegment::Json { data: "{\"app\":\"x\"}".into() },
-        SendSegment::Markdown { content: "# x".into() },
     ] {
         assert!(submit(vec![segment]).is_ok());
         let CoreToBridgeMsg::DispatchRich { segments, .. } = bridge.recv().unwrap() else {
@@ -859,12 +858,15 @@ fn rich_dispatch_requires_current_reply_and_mention_advertisement() {
         };
         assert_eq!(segments.len(), 1);
     }
+    // Field test 2026-12-06: regular-chat markdown had an unknown receipt and
+    // no client render, so the production bridge no longer advertises it.
+    assert!(submit(vec![SendSegment::Markdown { content: "# x".into() }]).is_err());
     assert!(submit(vec![
         SendSegment::Json { data: "{\"app\":\"x\"}".into() },
         SendSegment::Text { text: " tail".into() },
     ])
     .is_err());
-    advertise(&mut bridge, scope.clone(), true, true, true, true, true);
+    advertise(&mut bridge, scope.clone(), true, true, true, true, false);
     assert!(submit(vec![mention.clone(), SendSegment::Text { text: " hi".into() }]).is_ok());
     let CoreToBridgeMsg::DispatchRich { segments, .. } = bridge.recv().unwrap() else {
         panic!("expected rich dispatch")

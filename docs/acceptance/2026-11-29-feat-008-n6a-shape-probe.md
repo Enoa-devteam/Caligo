@@ -1054,3 +1054,29 @@ bytesData、content 精确相等），再用 `getMsgsByMsgId` 精确回读，回
 - `caligo-bridge --lib` 110/110；`wrapper_rich_send` 2/2（Node vm 精确回读与
   回读不匹配）；
 - 以上是离线合同，不是真实 QQ 发送/渲染证据；`feat-008` 保持 in-progress。
+
+### 2026-12-06 N6c face/json/markdown 真实 QQ 现场
+
+构建 `target-harness/n6c-segments-release`：EXE `2201336A…36C1`、bridge
+`5FE22BAC…0FA5`；主根 PID `20624`（`2026-12-06T01:19:06.8728623Z`，Stella/
+1694717255），一次准入 attach、`login_ok=true`，仅向登记群 `629933025` 发送。
+
+| 项 | 结果 |
+|---|---|
+| face 5 条 | HTTP `ok/0`，均返回 message_id；`get_msg` 5/5 段一致 |
+| json 5 条 | HTTP `ok/0`，均返回 message_id；`get_msg` 5/5 段一致 |
+| markdown 5 条 | HTTP 全部 `1501` unknown；本地消息账本仍落 ID 14–18，重启后 `get_msg` 内容一致，但客户端不显示 |
+| 负例 8 条 | 越界/id 非法/JSON 非对象/混合段 → `1400`；forward/video/file → `1404`，无文本回退 |
+
+用户现场确认：face 的 `0/1/14` 正常显示，`255` 与 `2147483647` 为 QQ 不支持
+的表情占位符；json 卡片桌面端显示“请在手机 QQ 查看”，手机端可见异常卡片
+（符合卡片预期）；markdown 在群内不可见。
+
+结论与调整：
+
+- face/json 的发送、精确回执和 `get_msg` 在现场成立；5 个“QQ 实际支持”的
+  face ID 正例仍需下一次新代次补测（本轮两个高位 ID 只是语法正例）。
+- markdown 在普通群没有可渲染证据，且回执始终 unknown；生产 bridge 的
+  `supports_markdown` 已关闭，出站继续显式 `1404`（保留入站映射），直到
+  取得可用的上下文/协议证据。
+- 停止后 daemon 退出、bridge 保留、QQ 响应；没有重发、没有假成功。
