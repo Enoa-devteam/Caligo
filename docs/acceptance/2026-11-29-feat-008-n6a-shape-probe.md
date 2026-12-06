@@ -1095,3 +1095,34 @@ bytesData、content 精确相等），再用 `getMsgsByMsgId` 精确回读，回
 停止后 daemon 退出、bridge 保留、QQ 响应。至此 face 的 5 个有效正例与
 json 的 5 个正例均有现场回执/`get_msg` 证据；markdown 出站按现场失败保持
 显式 `1404`，入站映射仍在。
+
+### 2026-12-06 N6c 合并转发（离线实现）
+
+固定 wrapper 方法表（`wrapper-msg-method-table.json`）确认 `MsgService` 暴露
+`buildMultiForwardMsg`、`multiForwardMsg`、`multiForwardMsgWithComment`、
+`getMultiMsg`；固定参考 `packages/snowcat-core/apis/msg.ts:286` 的实际路径为：
+
+```ts
+multiForwardMsgWithComment(
+  msgIds.map(id => ({msgId:id, senderShowName:nick})),
+  srcPeer, destPeer, [], new Map()
+)
+```
+
+并等待 `onMsgInfoListUpdate` 中出现目标会话、自发、`arkElement.bytesData.app =
+com.tencent.multimsg` 的卡片。本轮按该 wrapper 路径实现：
+
+- OneBot 输入：`send_group_msg`/`send_private_msg` 的 `message` 只包含
+  `{"type":"node","data":{"id":<本地消息ID>}}` 时，解析为单个
+  `SendSegment::Forward { native_ids }`；按输入顺序解析同会话已持久化消息，
+  保留原生 sender/order，最多 100 条。混合普通段、跨会话、未知/重复 ID
+  显式 `1400`；自定义 node 内容尚无自建/克隆路径，显式 `1404`。
+- 出站：`qq_rich_send.js` 调用 `multiForwardMsgWithComment`；add/update 或
+  `getMsgsByMsgId` 只接受目标会话、自发、elementType 16 或
+  `com.tencent.multimsg` Ark 卡片；无匹配即 `1501`，不返回假 ID。
+- 入站：elementType 16 与 `com.tencent.multimsg` Ark 映射为
+  `{"type":"forward","data":{"id":"<resId>"}}`，事件与 `get_msg` 共用。
+- 能力：新增 `private_forward`/`group_forward`；未声明返回 `1404`。
+
+离线验证：模型/包装段、store `get_msg`、事件段、node 解析、能力门、Node vm
+的 add/update + 回读路径均有回归。真实 QQ 发送/渲染仍待现场。

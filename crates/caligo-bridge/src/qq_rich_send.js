@@ -17,6 +17,12 @@ function (args) {
     return failure('send_capacity_or_duplicate');
 
   const deadline = Date.now() + args.timeoutMs;
+  const forwardSegment = args.segments.length === 1 && args.segments[0] &&
+    args.segments[0].type === 'forward' ? args.segments[0] : null;
+  // Multi-forward callbacks carry no cookie; allow only one in flight so an
+  // unrelated self-sent card cannot be mistaken for the requested receipt.
+  if (forwardSegment && Object.values(R.sends).some(send => send && send.forward))
+    return failure('forward_in_flight');
   let cookie, peerUid, elements = [], textBytes = 0;
   const positive = value => typeof value === 'string' && /^[1-9][0-9]{0,127}$/.test(value);
   const nativeUid = value => typeof value === 'string' && /^u_[A-Za-z0-9_-]{1,128}$/.test(value);
@@ -28,6 +34,12 @@ function (args) {
       peerUid = mapped instanceof Map && Map.prototype.get.call(mapped, args.peerUin);
       if (!nativeUid(peerUid)) return failure('private_uid_mapping_unavailable');
     }
+    if (forwardSegment) {
+      const ids = forwardSegment.native_ids;
+      if (!Array.isArray(ids) || ids.length < 1 || ids.length > 100 ||
+          ids.some(id => !positive(id)))
+        return failure('invalid_forward');
+    } else {
     for (let i = 0; i < args.segments.length; i++) {
       const segment = args.segments[i];
       if (!segment || typeof segment !== 'object') return failure('invalid_rich_segment');
@@ -93,6 +105,7 @@ function (args) {
       }
     }
     if (textBytes > 49152) return failure('rich_text_too_large');
+    }
   } catch (_) {
     return failure('rich_preparation_failed');
   }
@@ -157,7 +170,9 @@ function (args) {
     }
     return {elementType:element.elementType};
   });
-  const pending = {cookie, chat:chatType, peer:peerUid, peerUin:args.peerUin, rich:expected,
+  const pending = {cookie, chat:chatType, peer:peerUid, peerUin:args.peerUin,
+    rich:forwardSegment ? null : expected, forward:!!forwardSegment,
+    nativeIds:forwardSegment ? forwardSegment.native_ids : null,
     selfUin:args.account, wireSeq:args.wireSeq,
     traceSeq:typeof R.allocateTextTrace === 'function' ? R.allocateTextTrace() : 0,
     deadline, addId:null, updateId:null, done:false};
@@ -181,18 +196,39 @@ function (args) {
       reason:typeof reason === 'string' ? reason : 'rich_submit_unknown'});
   }
   try {
-    const promise = R.ms.sendMsg('0', {chatType, peerUid, guildId:cookie}, elements, new Map());
-    Promise.resolve(promise).then(value => {
-      if (value && value.result === 0) {
-        result('accepted', {status:'accepted'});
-      } else if (value && Number.isSafeInteger(value.result)) {
-        unknown('send_result_ambiguous=' + String(value.result));
-      } else {
-        unknown();
+    if (forwardSegment) {
+      if (typeof R.ms.multiForwardMsgWithComment !== 'function') {
+        unknown('forward_unavailable');
+        return reply({fired:true, mid:key});
       }
-    }, () => unknown());
+      const peer = {chatType, peerUid};
+      const msgInfos = forwardSegment.native_ids.map(id => ({msgId:id, senderShowName:''}));
+      const promise = R.ms.multiForwardMsgWithComment(msgInfos, peer, peer, [], new Map());
+      Promise.resolve(promise).then(value => {
+        if (value && value.result === 0) {
+          result('accepted', {status:'accepted'});
+        } else if (value && Number.isSafeInteger(value.result)) {
+          unknown('forward_result_ambiguous=' + String(value.result));
+        } else {
+          // The pinned wrapper commonly returns undefined here; the native
+          // update callback remains the only source of identity.
+          result('accepted', {status:'accepted'});
+        }
+      }, () => unknown('forward_submit_unknown'));
+    } else {
+      const promise = R.ms.sendMsg('0', {chatType, peerUid, guildId:cookie}, elements, new Map());
+      Promise.resolve(promise).then(value => {
+        if (value && value.result === 0) {
+          result('accepted', {status:'accepted'});
+        } else if (value && Number.isSafeInteger(value.result)) {
+          unknown('send_result_ambiguous=' + String(value.result));
+        } else {
+          unknown();
+        }
+      }, () => unknown());
+    }
   } catch (_) {
-    unknown();
+    unknown(forwardSegment ? 'forward_submit_unknown' : undefined);
   }
   return reply({fired:true, mid:key});
 }

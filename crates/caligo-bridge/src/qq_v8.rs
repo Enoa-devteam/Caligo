@@ -758,6 +758,21 @@ pub const D8_START_JS: &str = r"
             elements.push(replyElement);
             continue;
           }
+          if (e && e.elementType === 16) {
+            var forward = e.multiForwardMsgElement;
+            if (t || e.replyElement || !forward || typeof forward.resId !== 'string' ||
+                forward.resId.length === 0 || forward.resId.length > 512 ||
+                (forward.fileName !== undefined && typeof forward.fileName !== 'string') ||
+                (forward.xmlContent !== undefined && typeof forward.xmlContent !== 'string')) {
+              R.rejected++; return;
+            }
+            elements.push({elementType:16, multiForward:{
+              resId:forward.resId,
+              fileName:typeof forward.fileName === 'string' ? forward.fileName : '',
+              xmlContent:typeof forward.xmlContent === 'string' ? forward.xmlContent : ''
+            }});
+            continue;
+          }
           if (e && e.elementType === 6) {
             var face = e.faceElement;
             var faceType = face && face.faceType === undefined ? 1 : face && face.faceType;
@@ -841,6 +856,25 @@ pub const D8_START_JS: &str = r"
       // group card; target identity is atUid/atNtUid, not the sent content.
       return got.atUid === want.atUid && got.atNtUid === want.atNtUid;
     };
+    var isForwardElement = function (element) {
+      if (!element) return false;
+      if (element.elementType === 16 && element.multiForwardMsgElement &&
+          typeof element.multiForwardMsgElement.resId === 'string' &&
+          element.multiForwardMsgElement.resId.length > 0 &&
+          element.multiForwardMsgElement.resId.length <= 512) return true;
+      if (element.elementType === 10 && element.arkElement &&
+          typeof element.arkElement.bytesData === 'string') {
+        try {
+          var forwardJson = JSON.parse(element.arkElement.bytesData);
+          return forwardJson && forwardJson.app === 'com.tencent.multimsg' &&
+            forwardJson.meta && forwardJson.meta.detail &&
+            typeof forwardJson.meta.detail.resid === 'string' &&
+            forwardJson.meta.detail.resid.length > 0 &&
+            forwardJson.meta.detail.resid.length <= 512;
+        } catch (_) { return false; }
+      }
+      return false;
+    };
     var matchesRichElements = function (record, send) {
       if (!send.rich || !Array.isArray(record.elements) ||
           record.elements.length !== send.rich.length) return false;
@@ -905,6 +939,9 @@ pub const D8_START_JS: &str = r"
     };
     var matchesSendElement = function (record, send) {
       if (!record || !Array.isArray(record.elements)) return false;
+      if (send.forward) {
+        return record.elements.length === 1 && isForwardElement(record.elements[0]);
+      }
       if (send.rich) return matchesRichElements(record, send);
       if (record.elements.length !== 1 || !record.elements[0]) return false;
       var element = record.elements[0];
@@ -930,15 +967,19 @@ pub const D8_START_JS: &str = r"
       for (var k = 0; k < keys.length; k++) {
         var key = keys[k], send = R.sends[key];
         // Value-free first gate label for rich sends; surfaced only on timeout.
-        if (send && send.rich && !send.done && !send.failed && m.senderUin === send.selfUin && !send.corrReason) {
-          if (m.guildId !== send.cookie) send.corrReason = 'corr_cookie';
+        if (send && (send.rich || send.forward) && !send.done && !send.failed &&
+            m.senderUin === send.selfUin && !send.corrReason) {
+          if (send.forward) {
+            send.corrReason = matchesSendElement(m, send) ? 'corr_forward_ok' : 'corr_forward_miss';
+          } else if (m.guildId !== send.cookie) send.corrReason = 'corr_cookie';
           else if (m.chatType !== send.chat) send.corrReason = 'corr_chat';
           else if (m.peerUid !== send.peer) send.corrReason = 'corr_peer';
           else if (typeof m.msgId !== 'string' || !m.msgId || m.msgId === '0') send.corrReason = 'corr_msg';
           else send.corrReason = matchesRichElements(m, send) ? 'corr_ok' : richMismatchReason(m, send);
         }
-        if (!send || send.done || send.failed || m.guildId !== send.cookie || m.chatType !== send.chat ||
-            m.peerUid !== send.peer || typeof m.msgId !== 'string' || !m.msgId || m.msgId === '0' ||
+        if (!send || send.done || send.failed || (!send.forward && m.guildId !== send.cookie) ||
+            m.chatType !== send.chat || m.peerUid !== send.peer ||
+            typeof m.msgId !== 'string' || !m.msgId || m.msgId === '0' ||
             m.senderUin !== send.selfUin || !matchesSendElement(m, send) ||
             ((send.voice || send.image) && (m.peerUin !== send.peerUin ||
               !/^[0-9]{1,128}$/.test(m.msgId) || !/[1-9]/.test(m.msgId)))) continue;
@@ -4148,14 +4189,25 @@ pub fn build_rich_send_js(
                 }
                 text_bytes = text_bytes.saturating_add(content.len());
             }
+            SendSegment::Forward { native_ids } => {
+                if native_ids.is_empty()
+                    || native_ids.len() > caligo_model::onebot_traits::MAX_FORWARD_MESSAGES
+                    || native_ids.iter().any(|id| !positive(id))
+                {
+                    return None;
+                }
+            }
         }
     }
     if text_bytes > MAX_RICH_TEXT_BYTES {
         return None;
     }
-    let single_card = segments
-        .iter()
-        .any(|segment| matches!(segment, SendSegment::Json { .. } | SendSegment::Markdown { .. }));
+    let single_card = segments.iter().any(|segment| {
+        matches!(
+            segment,
+            SendSegment::Json { .. } | SendSegment::Markdown { .. } | SendSegment::Forward { .. }
+        )
+    });
     if single_card && segments.len() != 1 {
         return None;
     }

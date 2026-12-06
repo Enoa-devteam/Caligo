@@ -68,6 +68,9 @@ fn wrapper_segments_value(
             WrapperSegment::Markdown { content } => {
                 out.push(serde_json::json!({"type":"markdown","data":{"content":content}}));
             }
+            WrapperSegment::Forward { res_id } => {
+                out.push(serde_json::json!({"type":"forward","data":{"id":res_id}}));
+            }
         }
     }
     Value::Array(out)
@@ -746,6 +749,24 @@ impl StoreReader for MessageStore {
         reply_reference_valid(&reference).then_some(reference)
     }
 
+    fn forward_reference(
+        &self,
+        message_id: i32,
+    ) -> Option<caligo_model::onebot_traits::ForwardReference> {
+        let message = self.by_id.get(&message_id)?;
+        if message.identity.native_id.is_empty() {
+            return None;
+        }
+        Some(caligo_model::onebot_traits::ForwardReference {
+            native_id: message.identity.native_id.clone(),
+            peer_chat_type: match message.identity.chat_type {
+                ChatType::Private => 1,
+                ChatType::Group => 2,
+            },
+            peer_uin: message.identity.peer_id.clone(),
+        })
+    }
+
     fn get_msg(&self, message_id: i32) -> Option<StoredMessageView> {
         let m = self.by_id.get(&message_id)?;
         Some(StoredMessageView {
@@ -906,6 +927,7 @@ mod tests {
                 face: None,
                 ark: None,
                 markdown: None,
+                multi_forward: None,
             };
             let mut event = MsgEvent {
                 event_seq: 0,
@@ -990,6 +1012,7 @@ mod tests {
                 face: None,
                 ark: None,
                 markdown: None,
+                multi_forward: None,
             },
             WrapperElement {
                 element_type: 1,
@@ -1000,6 +1023,7 @@ mod tests {
                 face: None,
                 ark: None,
                 markdown: None,
+                multi_forward: None,
             },
             WrapperElement {
                 element_type: 1,
@@ -1010,6 +1034,7 @@ mod tests {
                 face: None,
                 ark: None,
                 markdown: None,
+                multi_forward: None,
             },
         ];
         let envelope = WrapperMessageEnvelope {
@@ -1070,7 +1095,8 @@ mod tests {
     fn wrapper_face_ark_and_markdown_get_msg_keeps_every_segment() {
         use caligo_model::wrapper_message::{
             WrapperArk, WrapperBinding, WrapperElement, WrapperFace, WrapperMarkdown,
-            WrapperMessage, WrapperMessageEnvelope, WrapperSource, WrapperText,
+            WrapperMessage, WrapperMessageEnvelope, WrapperMultiForward, WrapperSource,
+            WrapperText,
         };
         let mut store = MessageStore::in_memory(10001, None, None, 1);
         let binding = WrapperBinding {
@@ -1112,12 +1138,12 @@ mod tests {
         };
         let face_id = insert(&mut store, "9007199254740995", "9", vec![
             WrapperElement { element_type: 1, text_element: Some(text("hi ")), voice: None,
-                image: None, reply: None, face: None, ark: None, markdown: None },
+                image: None, reply: None, face: None, ark: None, markdown: None, multi_forward: None },
             WrapperElement { element_type: 6, text_element: None, voice: None, image: None,
                 reply: None, face: Some(WrapperFace { face_index: 14, face_type: 1 }),
-                ark: None, markdown: None },
+                ark: None, markdown: None, multi_forward: None },
             WrapperElement { element_type: 1, text_element: Some(text("!")), voice: None,
-                image: None, reply: None, face: None, ark: None, markdown: None },
+                image: None, reply: None, face: None, ark: None, markdown: None, multi_forward: None },
         ]);
         assert_eq!(store.get(face_id).unwrap().message, serde_json::json!([
             {"type":"text","data":{"text":"hi "}},
@@ -1128,7 +1154,7 @@ mod tests {
         let json_id = insert(&mut store, "9007199254740996", "10", vec![
             WrapperElement { element_type: 10, text_element: None, voice: None, image: None,
                 reply: None, face: None, ark: Some(WrapperArk { bytes_data: json.into() }),
-                markdown: None },
+                markdown: None, multi_forward: None },
         ]);
         assert_eq!(store.get(json_id).unwrap().message, serde_json::json!([
             {"type":"json","data":{"data":json}}
@@ -1136,11 +1162,26 @@ mod tests {
         let markdown_id = insert(&mut store, "9007199254740997", "11", vec![
             WrapperElement { element_type: 14, text_element: None, voice: None, image: None,
                 reply: None, face: None, ark: None,
-                markdown: Some(WrapperMarkdown { content: "# title".into() }) },
+                markdown: Some(WrapperMarkdown { content: "# title".into() }), multi_forward: None },
         ]);
         assert_eq!(store.get(markdown_id).unwrap().message, serde_json::json!([
             {"type":"markdown","data":{"content":"# title"}}
         ]));
+        let forward_id = insert(&mut store, "9007199254740998", "12", vec![
+            WrapperElement { element_type: 16, text_element: None, voice: None, image: None,
+                reply: None, face: None, ark: None, markdown: None,
+                multi_forward: Some(WrapperMultiForward {
+                    res_id: "res-1".into(), file_name: "f".into(), xml_content: String::new(),
+                }) },
+        ]);
+        assert_eq!(store.get(forward_id).unwrap().message, serde_json::json!([
+            {"type":"forward","data":{"id":"res-1"}}
+        ]));
+        let reference = store.forward_reference(face_id).unwrap();
+        assert_eq!(reference.native_id, "9007199254740995");
+        assert_eq!(reference.peer_chat_type, 2);
+        assert_eq!(reference.peer_uin, "30003");
+        assert!(store.forward_reference(9999).is_none());
     }
 
     #[test]
@@ -1216,6 +1257,7 @@ mod tests {
                     face: None,
                     ark: None,
                     markdown: None,
+                    multi_forward: None,
                 }],
                 "target",
             ))
@@ -1250,6 +1292,7 @@ mod tests {
                         face: None,
                         ark: None,
                         markdown: None,
+                        multi_forward: None,
                     },
                     WrapperElement {
                         element_type: 1,
@@ -1260,6 +1303,7 @@ mod tests {
                         face: None,
                         ark: None,
                         markdown: None,
+                        multi_forward: None,
                     },
                 ],
                 "quoted",

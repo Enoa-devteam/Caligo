@@ -176,6 +176,10 @@ fn rich_event_segments(event: &MsgEvent) -> Option<(Value, String)> {
                 message.push(json!({"type":"markdown", "data":{"content":content}}));
                 raw.push_str(&format!("[CQ:markdown,content={content}]"));
             }
+            WrapperSegment::Forward { res_id } => {
+                message.push(json!({"type":"forward", "data":{"id":res_id}}));
+                raw.push_str(&format!("[CQ:forward,id={res_id}]"));
+            }
         }
     }
     (!message.is_empty()).then(|| (Value::Array(message), raw))
@@ -269,6 +273,8 @@ mod tests {
             face: None,
             ark: None,
             markdown: None,
+
+            multi_forward: None,
         };
         let envelope = WrapperMessageEnvelope {
             binding: WrapperBinding {
@@ -361,6 +367,8 @@ mod tests {
         let element = |element_type, face, ark, markdown| WrapperElement {
             element_type, text_element: None, voice: None, image: None, reply: None,
             face, ark, markdown,
+
+            multi_forward: None,
         };
         let make = |elements, text: String| {
             let envelope = WrapperMessageEnvelope {
@@ -409,6 +417,40 @@ mod tests {
             {"type":"json","data":{"data":"{\"app\":\"x\"}"}},
             {"type":"markdown","data":{"content":"# title"}}
         ]));
+    }
+
+    #[test]
+    fn forward_wrapper_event_renders_forward_segment() {
+        use caligo_model::wrapper_message::{decode_d8_batch, WrapperBinding};
+        let binding = WrapperBinding {
+            account: "10001".into(), session_generation: 1, host_nonce: 9,
+            wrapper_session: "nt_fixture".into(),
+        };
+        let batch = serde_json::json!({"schema":1,"sid":"nt_fixture","rejected":0,"overflow":0,
+            "items":[{"source":"recv","observed_at_unix_ms":10,"record":{
+                "msgId":"9007199254740994","msgSeq":"8","msgRandom":"9","msgTime":"1794567891",
+                "guildId":"","chatType":2,"msgType":2,"subMsgType":0,
+                "peerUid":"30003","peerUin":"30003","senderUid":"u_member","senderUin":"20002",
+                "elements":[{"elementType":16,"multiForward":{
+                    "resId":"res-1","fileName":"f","xmlContent":""}}]
+            }}]});
+        let mut envelope = decode_d8_batch(&batch.to_string(), &binding).unwrap().events.remove(0);
+        let event = MsgEvent {
+            event_seq: 1, session_generation: 1,
+            session: SessionKey::new("10001", SessionKind::Group, "30003"),
+            direction: Direction::Incoming, sender: "20002".into(),
+            native_id: NativeMessageId("9007199254740994".into()),
+            text: envelope.plain_text().unwrap(), platform_time: Some(1_794_567_891),
+            wrapper_message: Some(envelope), onebot_projection: Some(OneBotMessageProjection {
+                peer_id: 30003, sender_user_id: 20002, real_id: 9, time: 1_794_567_891,
+                sender_nickname: None, sub_type: Some("normal".into()), font: Some(0),
+            }),
+            observed_at_unix_ms: 10, source: EventSource::Recv,
+        };
+        let value: Value =
+            serde_json::from_str(&message_event_json(10001, 9, &event).unwrap()).unwrap();
+        assert_eq!(value["message"], json!([{"type":"forward","data":{"id":"res-1"}}]));
+        assert_eq!(value["raw_message"], "[CQ:forward,id=res-1]");
     }
 
     #[test]

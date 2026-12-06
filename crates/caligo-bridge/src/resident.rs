@@ -473,6 +473,10 @@ impl<A: HostAdapter> Resident<A> {
         self.adapter.lock().unwrap().supports_markdown(chat_type)
     }
 
+    pub fn supports_forward(&self, chat_type: u32) -> bool {
+        self.adapter.lock().unwrap().supports_forward(chat_type)
+    }
+
     pub fn set_bridge_scope(&self, scope: Option<QueryScope>) {
         let _adapter = self.adapter.lock().unwrap();
         // Revocation must survive a rebind before the owner gets to drain.
@@ -741,6 +745,7 @@ impl<A: HostAdapter> Resident<A> {
                         let has_face = segments.iter().any(|segment| matches!(segment, caligo_model::onebot_traits::SendSegment::Face { .. }));
                         let has_json = segments.iter().any(|segment| matches!(segment, caligo_model::onebot_traits::SendSegment::Json { .. }));
                         let has_markdown = segments.iter().any(|segment| matches!(segment, caligo_model::onebot_traits::SendSegment::Markdown { .. }));
+                        let has_forward = segments.iter().any(|segment| matches!(segment, caligo_model::onebot_traits::SendSegment::Forward { .. }));
                         let total_text: usize = segments.iter().map(|segment| match segment {
                             caligo_model::onebot_traits::SendSegment::Text { text } => text.len(),
                             caligo_model::onebot_traits::SendSegment::Json { data } => data.len(),
@@ -750,7 +755,7 @@ impl<A: HostAdapter> Resident<A> {
                         !segments.is_empty()
                             && segments.len() <= caligo_model::onebot_traits::MAX_SEND_SEGMENTS
                             && total_text <= caligo_model::onebot_traits::MAX_RICH_TEXT_BYTES
-                            && !((has_json || has_markdown) && segments.len() != 1)
+                            && !((has_json || has_markdown || has_forward) && segments.len() != 1)
                             && matches!(chat_type, 1 | 2)
                             && caligo_model::capability::positive_decimal(peer_uin)
                             && (*chat_type == 2 || peer_uin != &scope.account)
@@ -759,6 +764,7 @@ impl<A: HostAdapter> Resident<A> {
                             && (!has_face || adapter.supports_face(*chat_type))
                             && (!has_json || adapter.supports_json(*chat_type))
                             && (!has_markdown || adapter.supports_markdown(*chat_type))
+                            && (!has_forward || adapter.supports_forward(*chat_type))
                             && segments.iter().all(|segment| match segment {
                                 caligo_model::onebot_traits::SendSegment::Text { .. } => true,
                                 caligo_model::onebot_traits::SendSegment::Mention { qq, uid, name } =>
@@ -777,6 +783,10 @@ impl<A: HostAdapter> Resident<A> {
                                     !data.is_empty() && data.len() <= caligo_model::onebot_traits::MAX_RICH_TEXT_BYTES,
                                 caligo_model::onebot_traits::SendSegment::Markdown { content } =>
                                     !content.is_empty() && content.len() <= caligo_model::onebot_traits::MAX_RICH_TEXT_BYTES,
+                                caligo_model::onebot_traits::SendSegment::Forward { native_ids } =>
+                                    !native_ids.is_empty()
+                                        && native_ids.len() <= caligo_model::onebot_traits::MAX_FORWARD_MESSAGES
+                                        && native_ids.iter().all(|id| caligo_model::capability::positive_decimal(id) && id.len() <= 128),
                             })
                     } else { match chat_type {
                         1 => adapter.supports_private_voice(),

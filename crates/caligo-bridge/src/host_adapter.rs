@@ -153,6 +153,9 @@ pub trait HostAdapter {
     fn supports_markdown(&self, _chat_type: u32) -> bool {
         false
     }
+    fn supports_forward(&self, _chat_type: u32) -> bool {
+        false
+    }
     /// Cancel a pending wrapper query on the owner thread.
     fn cancel_query(&mut self, _request_id: &str, _scope: &QueryScope) {}
     /// Execute one fixed read-only query on the owner thread.

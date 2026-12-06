@@ -372,3 +372,92 @@ vm.createContext(c);const run=x=>vm.runInContext(x,c),tick=()=>new Promise(r=>se
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn rich_send_builds_forward_and_requires_native_card_readback() {
+    let forward = vec![SendSegment::Forward {
+        native_ids: vec!["9001".into(), "9002".into()],
+    }];
+    let script = build_rich_send_js(2, "10001", "30003", "fwd-1", 61, 5000, &forward).unwrap();
+    let ark_script = build_rich_send_js(2, "10001", "30003", "fwd-2", 62, 5000, &forward).unwrap();
+    assert!(build_rich_send_js(2, "10001", "30003", "bad-1", 63, 5000,
+        &[SendSegment::Forward { native_ids: vec![] }]).is_none());
+    assert!(build_rich_send_js(2, "10001", "30003", "bad-2", 64, 5000,
+        &[SendSegment::Forward { native_ids: vec!["0".into()] }]).is_none());
+    assert!(build_rich_send_js(2, "10001", "30003", "bad-3", 65, 5000,
+        &[SendSegment::Forward { native_ids: (0..101).map(|i| (i + 1).to_string()).collect() }]).is_none());
+    assert!(build_rich_send_js(2, "10001", "30003", "bad-4", 66, 5000,
+        &[SendSegment::Forward { native_ids: vec!["9001".into()] }, SendSegment::Text { text: "x".into() }]).is_none());
+
+    let fixture = r#"
+const assert=require('node:assert/strict'),vm=require('node:vm');
+const start=__START__,poll=__POLL__,send=__SEND__,arkSend=__ARK__,caligoVoiceAccount='10001';
+let listener,cookie='',readbackElements=null,sendMsgCalls=0,forwardCalls=0;
+const msgId='9007199254740998';
+function record(status, elements) {
+  return {msgId,msgSeq:'7',msgRandom:'8',msgTime:'1794567890',clientSeq:undefined,
+    guildId:cookie,chatType:2,msgType:2,subMsgType:0,peerUid:'30003',peerUin:'30003',
+    senderUid:'u_self',senderUin:'10001',sendStatus:status,elements:elements};
+}
+const forwardEls=()=>[{elementType:16,elementId:'',multiForwardMsgElement:{resId:'res-1',fileName:'f',xmlContent:''}}];
+const arkEls=()=>[{elementType:10,elementId:'',arkElement:{bytesData:JSON.stringify({app:'com.tencent.multimsg',meta:{detail:{resid:'res-1'}}})}}];
+const service={
+  addKernelMsgListener(value){listener=value;return 9;},
+  removeKernelMsgListener(){return true;},
+  generateMsgUniqueId(){return cookie;},
+  sendMsg(){sendMsgCalls++;throw new Error('sendMsg must not be used for forward');},
+  multiForwardMsgWithComment(infos,src,dst,comments,map){
+    forwardCalls++;
+    assert.equal(infos.length,2);
+    assert.equal(infos.map(i=>i.msgId).join(','),'9001,9002');
+    assert.equal(src.chatType,2);assert.equal(src.peerUid,'30003');
+    assert.equal(dst.chatType,2);assert.equal(dst.peerUid,'30003');
+    assert.equal(comments.length,0);assert.equal(map.size,0);
+    return undefined;
+  },
+  getMsgsByMsgId(peer,ids){
+    assert.equal(ids.length,1);assert.equal(ids[0],msgId);assert.equal(peer.guildId,cookie);
+    return {result:0,msgList:[record(2,readbackElements)]};
+  }
+};
+const session={getSessionId:()=>1,getMsgService:()=>service,getMSFService:()=>({getServerTime:()=> 'time'}),
+  getProfileService:()=>({getUidByUin:()=>new Map()})};
+const proc={_linkedBinding:()=>({NodeIQQNTWrapperSession:{getNTWrapperSession:()=>session}})};
+const c={process:proc,Buffer,Promise,Date,Map,Set,JSON,String,Object,Array,Number,caligoVoiceAccount:'10001'};
+vm.createContext(c);const run=x=>vm.runInContext(x,c),tick=()=>new Promise(r=>setImmediate(r));
+(async()=>{
+  assert.match(run(start),/^ARMED/);
+  cookie='fwd-cookie';readbackElements=forwardEls();
+  assert.equal(JSON.parse(run(send)).fired,true);
+  listener.onRecvMsg([record(1,forwardEls())]);
+  listener.onMsgInfoListUpdate([record(2,forwardEls())]);
+  await tick();await tick();await tick();
+  let result=JSON.parse(run(poll)).sendResults['fwd-1'];
+  assert.equal(result.status,'done');assert.equal(result.msgId,msgId);
+
+  cookie='fwd-cookie2';readbackElements=arkEls();
+  assert.equal(JSON.parse(run(arkSend)).fired,true);
+  listener.onRecvMsg([record(1,arkEls())]);
+  listener.onMsgInfoListUpdate([record(2,arkEls())]);
+  await tick();await tick();await tick();
+  result=JSON.parse(run(poll)).sendResults['fwd-2'];
+  assert.equal(result.status,'done');assert.equal(result.msgId,msgId);
+  assert.equal(sendMsgCalls,0);assert.equal(forwardCalls,2);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+"#
+    .replace("__START__", &serde_json::to_string(D8_START_JS).unwrap())
+    .replace("__POLL__", &serde_json::to_string(D8_POLL_JS).unwrap())
+    .replace("__SEND__", &serde_json::to_string(&script).unwrap())
+    .replace("__ARK__", &serde_json::to_string(&ark_script).unwrap());
+
+    use std::io::Write;
+    let mut child = std::process::Command::new("node")
+        .arg("--unhandled-rejections=strict")
+        .stdin(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(fixture.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}

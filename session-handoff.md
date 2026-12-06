@@ -1,5 +1,7 @@
 # Session handoff
 
+2026-12-06 N6c 合并转发离线：按固定 wrapper `multiForwardMsgWithComment` 路径实现同会话已持久化消息的 `node` 转发（≤100、顺序保持）；出站 add/update + getMsgsByMsgId 收敛 elementType16/`com.tencent.multimsg` 卡片，入站映射 `forward` 段，新增 private/group forward 能力。自定义 node、跨会话、未知/重复/混合段显式拒绝。离线回归通过，真实 QQ 现场待做；新分支 `codex/feat-008-n6c-forward`。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
+
 2026-12-06 N6c valid-face 补测：主根 30804（1694717255）在群 629933025 发送 face 0–4，5/5 HTTP ok + get_msg 匹配，用户确认 5 条正常表情；markdown 现场 1404，符合降级边界。daemon 已停、bridge 保留、QQ 响应。face/json 正例齐；markdown 出站仍关闭，等待可用上下文/协议证据。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
 
 2026-12-06 N6c 真实 QQ 现场：主根 20624（1694717255）向群 629933025 发送。face 5/5、json 5/5 HTTP ok + get_msg 一致；face 0/1/14 正常显示，255/2147483647 为 QQ 不支持占位符；json 桌面端“请在手机QQ查看”、手机端异常卡片（预期）；markdown 5/5 均 1501，虽然本地落 ID 14–18 且 get_msg 内容一致但客户端不显示。已关闭生产 bridge 的 `supports_markdown`，出站继续 1404。下一步：新 QQ 代次补 5 个有效 face ID 正例；markdown 需可用上下文/协议证据再启用。daemon 已停、bridge 保留、QQ 响应。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)

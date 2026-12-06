@@ -42,9 +42,23 @@ pub enum SendSegment {
     Json { data: String },
     /// One markdown card body. Sent alone, never mixed with other segments.
     Markdown { content: String },
+    /// Forward existing persisted messages from the same conversation.
+    /// `native_ids` are resolved from local OneBot message IDs in order; the
+    /// native multi-forward call preserves their sender identity and order.
+    /// Custom node content is not accepted here.
+    Forward { native_ids: Vec<String> },
 }
 
 pub const MAX_FACE_INDEX: u32 = i32::MAX as u32;
+pub const MAX_FORWARD_MESSAGES: usize = 100;
+
+/// Native identity of one persisted message referenced by a merged forward.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForwardReference {
+    pub native_id: String,
+    pub peer_chat_type: u32,
+    pub peer_uin: String,
+}
 
 /// Native identity of one persisted message that can be quoted. The pinned
 /// reference constructs `replyElement` from these fields; no preview text is
@@ -171,6 +185,11 @@ pub trait StoreReader {
     /// Native identity of a persisted message for an outbound reply. Absent
     /// when the ID is unknown or its wrapper record lacked the required fields.
     fn reply_reference(&self, _message_id: i32) -> Option<ReplyReference> {
+        None
+    }
+    /// Native identity of a persisted message for a merged forward. Absent
+    /// when the local ID is unknown.
+    fn forward_reference(&self, _message_id: i32) -> Option<ForwardReference> {
         None
     }
 }

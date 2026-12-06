@@ -2,6 +2,8 @@
 
 ## Current State
 
+2026-12-06 feat-008 N6c 合并转发（离线）：固定 wrapper 方法表与参考 `multiForwardMsgWithComment` 路径，新增 `node` → `SendSegment::Forward`（仅同会话已持久化消息、按顺序、≤100）；出站 JS 走 `multiForwardMsgWithComment` 并以 add/update + `getMsgsByMsgId` 的 elementType16/`com.tencent.multimsg` 卡片收敛回执；入站同形状映射 `forward` 段与 `get_msg`；新增 `private_forward`/`group_forward` 能力。自定义 node 内容、跨会话/未知/重复/混合段显式拒绝。离线 model/core/bridge 回归通过；真实 QQ 发送/渲染待验。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
+
 2026-12-06 N6c valid-face 补测：release2（EXE `5398BB35…E6D4`、bridge `9781D462…FBD7`）在主根 PID `30804`（Stella/1694717255）一次准入 attach，向登记群 629933025 发送 face 0–4；5/5 HTTP ok、message_id 1–5、get_msg 全部匹配，用户确认 5 条均为正常表情。markdown 现场返回 `1404 当前宿主未声明绑定会话的该消息段能力`，符合降级后的边界。停止后 daemon 退出、bridge 保留、QQ 响应。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
 
 2026-12-06 feat-008 N6c face/json/markdown 真实 QQ 现场：固定 release（EXE `2201336A…36C1`、bridge `5FE22BAC…0FA5`）在主根 PID `20624`（Stella/1694717255）一次准入 attach，向登记群 629933025 发送。face 5/5、json 5/5 HTTP ok 且 `get_msg` 段一致；json 桌面端显示“请在手机QQ查看”、手机端异常卡片（预期）；markdown 5/5 均 `1501` unknown，但本地落 ID 14–18 且重启后 `get_msg` 内容一致，客户端不显示。负例 8/8（1400/1404，无文本回退）。用户确认 face 0/1/14 正常、255/2147483647 为 QQ 不支持占位符。据此生产 bridge 关闭 `supports_markdown`，出站继续 1404；5 个 QQ 实际支持的 face ID 正例待新代次补测。停止后 daemon 退出、bridge 保留、QQ 响应。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)

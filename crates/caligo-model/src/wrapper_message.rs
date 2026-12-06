@@ -48,6 +48,37 @@ pub struct WrapperElement {
     pub ark: Option<WrapperArk>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub markdown: Option<WrapperMarkdown>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multi_forward: Option<WrapperMultiForward>,
+}
+
+/// Native merged-forward card (elementType 16). `resId` identifies the
+/// server-side message bundle; `fileName`/`xmlContent` are optional echoes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WrapperMultiForward {
+    pub res_id: String,
+    #[serde(default)]
+    pub file_name: String,
+    #[serde(default)]
+    pub xml_content: String,
+}
+
+/// Extract the truthy `resId` from an Ark `com.tencent.multimsg` card. Other
+/// Ark cards return None and stay ordinary json segments.
+pub fn multimsg_res_id(bytes: &str) -> Option<String> {
+    if bytes.is_empty() || bytes.len() > MAX_TEXT_BYTES {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(bytes).ok()?;
+    if value.get("app")?.as_str()? != "com.tencent.multimsg" {
+        return None;
+    }
+    let res_id = value.get("meta")?.get("detail")?.get("resid")?.as_str()?;
+    if res_id.is_empty() || res_id.len() > 512 || res_id.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some(res_id.to_string())
 }
 
 /// Native `faceElement` fields accepted from the wrapper (elementType 6).
@@ -121,6 +152,9 @@ pub enum WrapperSegment {
     },
     Markdown {
         content: String,
+    },
+    Forward {
+        res_id: String,
     },
 }
 
@@ -368,6 +402,7 @@ impl WrapperMessageEnvelope {
                         || element.reply.is_some()
                         || element.ark.is_some()
                         || element.markdown.is_some()
+                        || element.multi_forward.is_some()
                         || face.face_type > 6
                     {
                         return Err("face_shape");
@@ -385,6 +420,7 @@ impl WrapperMessageEnvelope {
                         || element.reply.is_some()
                         || element.face.is_some()
                         || element.markdown.is_some()
+                        || element.multi_forward.is_some()
                         || ark.bytes_data.is_empty()
                         || ark.bytes_data.len() > MAX_TEXT_BYTES
                         || !matches!(
@@ -394,8 +430,31 @@ impl WrapperMessageEnvelope {
                     {
                         return Err("ark_shape");
                     }
-                    segments.push(WrapperSegment::Ark {
-                        data: ark.bytes_data.clone(),
+                    if let Some(res_id) = multimsg_res_id(&ark.bytes_data) {
+                        segments.push(WrapperSegment::Forward { res_id });
+                    } else {
+                        segments.push(WrapperSegment::Ark {
+                            data: ark.bytes_data.clone(),
+                        });
+                    }
+                }
+                16 => {
+                    let Some(forward) = element.multi_forward.as_ref() else {
+                        return Err("forward_shape");
+                    };
+                    if element.text_element.is_some()
+                        || element.reply.is_some()
+                        || element.face.is_some()
+                        || element.ark.is_some()
+                        || element.markdown.is_some()
+                        || forward.res_id.is_empty()
+                        || forward.res_id.len() > 512
+                        || forward.res_id.chars().any(char::is_whitespace)
+                    {
+                        return Err("forward_shape");
+                    }
+                    segments.push(WrapperSegment::Forward {
+                        res_id: forward.res_id.clone(),
                     });
                 }
                 14 => {
@@ -406,6 +465,7 @@ impl WrapperMessageEnvelope {
                         || element.reply.is_some()
                         || element.face.is_some()
                         || element.ark.is_some()
+                        || element.multi_forward.is_some()
                         || markdown.content.is_empty()
                         || markdown.content.len() > MAX_TEXT_BYTES
                     {
@@ -702,6 +762,46 @@ mod tests {
             vec![WrapperSegment::Face { face_index: 255, face_type: 2 }]);
         assert_eq!(out.events[2].segments().unwrap(),
             vec![WrapperSegment::Face { face_index: 1, face_type: 1 }]);
+    }
+
+    #[test]
+    fn forward_elements_and_multimsg_ark_normalize_to_forward() {
+        let binding = WrapperBinding {
+            account: "10001".into(),
+            session_generation: 1,
+            host_nonce: 9,
+            wrapper_session: "nt_fixture".into(),
+        };
+        let base = serde_json::json!({"msgId":"90071992547409931234","msgSeq":"1","msgRandom":"2",
+            "msgTime":"1794567890","guildId":"","chatType":2,"msgType":2,"subMsgType":0,
+            "peerUid":"30003","peerUin":"30003","senderUid":"u_member","senderUin":"20002"});
+        let row = |elements| {
+            let mut record = base.clone();
+            record["elements"] = serde_json::Value::from(elements);
+            serde_json::json!({"source":"recv","observed_at_unix_ms":1,"record":record})
+        };
+        let multimsg = serde_json::json!({
+            "app":"com.tencent.multimsg",
+            "meta":{"detail":{"resid":"res-abc","uniseq":"u1"}},
+            "extra":{"filename":"u1"}
+        }).to_string();
+        let batch = serde_json::json!({"schema":1,"sid":"nt_fixture","rejected":0,"overflow":0,
+            "items":[
+                row(serde_json::json!([
+                    {"elementType":16,"multiForward":{"resId":"res-16","fileName":"f","xmlContent":"<x/>"}},
+                    {"elementType":10,"ark":{"bytesData":multimsg}}
+                ])),
+                row(serde_json::json!([{"elementType":16,"multiForward":{"resId":"","fileName":"","xmlContent":""}}])),
+                row(serde_json::json!([{"elementType":16,"multiForward":{"resId":"res-x"},"textElement":{"content":"x","atType":0,"atUid":"","atNtUid":"","atTinyId":""}}]))
+            ]});
+        let out = decode_d8_batch(&batch.to_string(), &binding).unwrap();
+        assert_eq!(out.events.len(), 1);
+        assert_eq!(out.stats.rejected, 2);
+        assert_eq!(out.events[0].segments().unwrap(), vec![
+            WrapperSegment::Forward { res_id: "res-16".into() },
+            WrapperSegment::Forward { res_id: "res-abc".into() },
+        ]);
+        assert_eq!(out.events[0].plain_text().unwrap(), "");
     }
 
     #[test]
