@@ -54,46 +54,50 @@ pub enum SendSegment {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ForwardNode {
-    Existing { native_id: String },
+    Existing {
+        native_id: String,
+        chat_type: u32,
+        peer_uid: String,
+    },
     Custom { text: String },
 }
 
 pub const MAX_FACE_INDEX: u32 = i32::MAX as u32;
 pub const MAX_FORWARD_MESSAGES: usize = 100;
 
-/// Validate a homogeneous forward node list. Existing nodes must be positive
-/// native decimals; custom nodes must be non-empty bounded text. Mixing both
-/// kinds is rejected until cross-conversation cloning is implemented.
+/// Validate an ordered forward node list. Existing nodes must carry a positive
+/// native id and a bounded source peer; custom nodes must be non-empty bounded
+/// text. Mixed lists are allowed when the bridge must clone to self first.
 pub fn validate_forward_nodes(nodes: &[ForwardNode]) -> bool {
     if nodes.is_empty() || nodes.len() > MAX_FORWARD_MESSAGES {
         return false;
     }
-    let mut existing = 0usize;
-    let mut custom = 0usize;
     let mut total_text = 0usize;
     for node in nodes {
         match node {
-            ForwardNode::Existing { native_id } => {
+            ForwardNode::Existing {
+                native_id,
+                chat_type,
+                peer_uid,
+            } => {
                 if native_id.is_empty()
                     || native_id.len() > 128
                     || native_id.starts_with('0')
                     || !native_id.bytes().all(|byte| byte.is_ascii_digit())
+                    || !matches!(chat_type, 1 | 2)
+                    || peer_uid.is_empty()
+                    || peer_uid.len() > 128
                 {
                     return false;
                 }
-                existing += 1;
             }
             ForwardNode::Custom { text } => {
                 if text.is_empty() || text.len() > MAX_RICH_TEXT_BYTES {
                     return false;
                 }
                 total_text = total_text.saturating_add(text.len());
-                custom += 1;
             }
         }
-    }
-    if existing > 0 && custom > 0 {
-        return false;
     }
     total_text <= MAX_RICH_TEXT_BYTES
 }
@@ -104,6 +108,7 @@ pub struct ForwardReference {
     pub native_id: String,
     pub peer_chat_type: u32,
     pub peer_uin: String,
+    pub peer_uid: String,
 }
 
 /// Native identity of one persisted message that can be quoted. The pinned

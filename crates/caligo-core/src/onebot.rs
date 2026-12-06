@@ -525,7 +525,6 @@ fn parse_send(
             return Err((RET_BAD_PARAMS, "合并转发节点数超过上限".to_string()));
         }
         let mut nodes = Vec::with_capacity(items.len());
-        let mut existing_kind: Option<bool> = None;
         let mut total_text = 0usize;
         for item in items {
             let data = item
@@ -540,13 +539,6 @@ fn parse_send(
                 ));
             }
             if has_id {
-                if existing_kind == Some(false) {
-                    return Err((
-                        RET_UNSUPPORTED,
-                        "混合已有消息与自定义 node 尚未支持；请分开发送".to_string(),
-                    ));
-                }
-                existing_kind = Some(true);
                 let local_id = match data.get("id") {
                     Some(Value::Number(value)) => value.as_i64(),
                     Some(Value::String(value)) => value.parse::<i64>().ok(),
@@ -559,24 +551,10 @@ fn parse_send(
                     RET_BAD_PARAMS,
                     "转发目标不存在或缺少原生身份，禁止编造引用".to_string(),
                 ))?;
-                let same_chat = match target {
-                    SendTarget::Group { group_id } => {
-                        reference.peer_chat_type == 2 && reference.peer_uin == group_id.to_string()
-                    }
-                    SendTarget::Private { user_id } => {
-                        reference.peer_chat_type == 1 && reference.peer_uin == user_id.to_string()
-                    }
-                };
-                if !same_chat {
-                    return Err((
-                        RET_BAD_PARAMS,
-                        "合并转发只能引用当前会话中已持久化的消息".to_string(),
-                    ));
-                }
                 if !positive_decimal(&reference.native_id)
                     || nodes.iter().any(|node| matches!(
                         node,
-                        caligo_model::onebot_traits::ForwardNode::Existing { native_id }
+                        caligo_model::onebot_traits::ForwardNode::Existing { native_id, .. }
                             if native_id == &reference.native_id
                     ))
                 {
@@ -584,15 +562,10 @@ fn parse_send(
                 }
                 nodes.push(caligo_model::onebot_traits::ForwardNode::Existing {
                     native_id: reference.native_id,
+                    chat_type: reference.peer_chat_type,
+                    peer_uid: reference.peer_uid,
                 });
             } else {
-                if existing_kind == Some(true) {
-                    return Err((
-                        RET_UNSUPPORTED,
-                        "混合已有消息与自定义 node 尚未支持；请分开发送".to_string(),
-                    ));
-                }
-                existing_kind = Some(false);
                 let content = data.get("content").expect("checked above");
                 let mut text = String::new();
                 match content {
@@ -1714,6 +1687,7 @@ mod tests {
                 native_id: native_id.into(),
                 peer_chat_type: 2,
                 peer_uin: "30003".into(),
+                peer_uid: "30003".into(),
             };
             match message_id {
                 11 => Some(group("9001")),
@@ -1723,6 +1697,7 @@ mod tests {
                     native_id: "9101".into(),
                     peer_chat_type: 1,
                     peer_uin: "20002".into(),
+                    peer_uid: "u_peer".into(),
                 }),
                 _ => None,
             }
@@ -1982,9 +1957,9 @@ mod tests {
             sink.rich,
             vec![vec![SendSegment::Forward {
                 nodes: vec![
-                    caligo_model::onebot_traits::ForwardNode::Existing { native_id: "9001".into() },
-                    caligo_model::onebot_traits::ForwardNode::Existing { native_id: "9002".into() },
-                    caligo_model::onebot_traits::ForwardNode::Existing { native_id: "9003".into() },
+                    caligo_model::onebot_traits::ForwardNode::Existing { native_id: "9001".into(), chat_type: 2, peer_uid: "30003".into() },
+                    caligo_model::onebot_traits::ForwardNode::Existing { native_id: "9002".into(), chat_type: 2, peer_uid: "30003".into() },
+                    caligo_model::onebot_traits::ForwardNode::Existing { native_id: "9003".into(), chat_type: 2, peer_uid: "30003".into() },
                 ]
             }]]
         );
@@ -2004,7 +1979,7 @@ mod tests {
         assert_eq!(
             sink.rich,
             vec![vec![SendSegment::Forward {
-                nodes: vec![caligo_model::onebot_traits::ForwardNode::Existing { native_id: "9101".into() }]
+                nodes: vec![caligo_model::onebot_traits::ForwardNode::Existing { native_id: "9101".into(), chat_type: 1, peer_uid: "u_peer".into() }]
             }]]
         );
 
@@ -2031,14 +2006,52 @@ mod tests {
             }]]
         );
 
+
+        let mut sink = RichSink::default();
+        let response = handle_action_with_queries(
+            "send_group_msg",
+            &serde_json::json!({"group_id":30003,"message":[
+                {"type":"node","data":{"id":11}},
+                {"type":"node","data":{"content":"mixed-custom"}}
+            ]}),
+            Value::Null,
+            &mut sink,
+            &RichStore,
+            &FakeQueries,
+        );
+        assert_eq!(response.retcode, 0, "{response:?}");
+        assert_eq!(
+            sink.rich,
+            vec![vec![SendSegment::Forward {
+                nodes: vec![
+                    caligo_model::onebot_traits::ForwardNode::Existing {
+                        native_id: "9001".into(), chat_type: 2, peer_uid: "30003".into()
+                    },
+                    caligo_model::onebot_traits::ForwardNode::Custom { text: "mixed-custom".into() },
+                ]
+            }]]
+        );
+
+        let mut sink = RichSink::default();
+        let response = handle_action_with_queries(
+            "send_group_msg",
+            &serde_json::json!({"group_id":30003,"message":[{"type":"node","data":{"id":21}}]}),
+            Value::Null,
+            &mut sink,
+            &RichStore,
+            &FakeQueries,
+        );
+        assert_eq!(response.retcode, 0, "{response:?}");
+        assert_eq!(
+            sink.rich,
+            vec![vec![SendSegment::Forward {
+                nodes: vec![caligo_model::onebot_traits::ForwardNode::Existing {
+                    native_id: "9101".into(), chat_type: 1, peer_uid: "u_peer".into()
+                }]
+            }]]
+        );
+
         for (params, expected) in [
-            (
-                serde_json::json!({"group_id":30003,"message":[
-                    {"type":"node","data":{"id":11}},
-                    {"type":"node","data":{"content":"custom"}}
-                ]}),
-                RET_UNSUPPORTED,
-            ),
             (
                 serde_json::json!({"group_id":30003,"message":[
                     {"type":"node","data":{"content":[{"type":"face","data":{"id":1}}]}}
@@ -2061,12 +2074,6 @@ mod tests {
                 serde_json::json!({"group_id":30003,"message":[
                     {"type":"node","data":{"id":11}},
                     {"type":"text","data":{"text":"tail"}}
-                ]}),
-                RET_BAD_PARAMS,
-            ),
-            (
-                serde_json::json!({"group_id":30003,"message":[
-                    {"type":"node","data":{"id":21}}
                 ]}),
                 RET_BAD_PARAMS,
             ),

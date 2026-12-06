@@ -677,15 +677,15 @@ pub const D8_START_JS: &str = r"
     };
     R.resolveSelfSend = function (m) {
       if (!Array.isArray(R.selfSendWaiters) || R.selfSendWaiters.length === 0) return;
-      if (!m || m.chatType !== 1 || !Array.isArray(m.elements) || m.elements.length !== 1) return;
+      if (!m || m.chatType !== 1 || !Array.isArray(m.elements) || m.elements.length === 0) return;
       if (typeof m.peerUid !== 'string' || m.senderUid !== m.peerUid) return;
       if (typeof m.msgId !== 'string' || !m.msgId || m.msgId === '0') return;
+      if (typeof m.guildId !== 'string' || !m.guildId) return;
       if (m.sendStatus !== 2 && m.sendStatus !== 3) return;
-      var e = m.elements[0], t = e && e.textElement;
-      if (!e || e.elementType !== 1 || !t || typeof t.content !== 'string') return;
       for (var i = 0; i < R.selfSendWaiters.length; i++) {
         var waiter = R.selfSendWaiters[i];
-        if (waiter && !waiter.done && waiter.selfUid === m.peerUid && waiter.text === t.content) {
+        if (waiter && !waiter.done && waiter.selfUid === m.peerUid &&
+            waiter.cookie === m.guildId) {
           waiter.done = true;
           R.selfSendWaiters.splice(i, 1);
           waiter.resolve(m.msgId);

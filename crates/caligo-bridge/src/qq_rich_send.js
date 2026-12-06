@@ -23,7 +23,7 @@ function (args) {
   // unrelated self-sent card cannot be mistaken for the requested receipt.
   if (forwardSegment && Object.values(R.sends).some(send => send && send.forward))
     return failure('forward_in_flight');
-  let cookie, peerUid, elements = [], textBytes = 0;
+  let cookie, peerUid, elements = [], textBytes = 0, directForward = false;
   const positive = value => typeof value === 'string' && /^[1-9][0-9]{0,127}$/.test(value);
   const nativeUid = value => typeof value === 'string' && /^u_[A-Za-z0-9_-]{1,128}$/.test(value);
   try {
@@ -38,20 +38,26 @@ function (args) {
       const nodes = forwardSegment.nodes;
       if (!Array.isArray(nodes) || nodes.length < 1 || nodes.length > 100)
         return failure('invalid_forward');
-      const kinds = new Set(nodes.map(node => node && node.kind));
-      if (kinds.size !== 1) return failure('mixed_forward_nodes');
-      if (kinds.has('existing')) {
-        if (nodes.some(node => !positive(node.native_id))) return failure('invalid_forward');
-      } else if (kinds.has('custom')) {
-        let total = 0;
-        for (const node of nodes) {
-          if (typeof node.text !== 'string' || node.text.length === 0) return failure('invalid_forward');
+      let total = 0;
+      directForward = true;
+      for (const node of nodes) {
+        if (!node || typeof node !== 'object') return failure('invalid_forward');
+        if (node.kind === 'existing') {
+          if (!positive(node.native_id) || (node.chat_type !== 1 && node.chat_type !== 2) ||
+              typeof node.peer_uid !== 'string' || node.peer_uid.length === 0 ||
+              node.peer_uid.length > 128)
+            return failure('invalid_forward');
+          if (node.chat_type !== chatType || node.peer_uid !== peerUid) directForward = false;
+        } else if (node.kind === 'custom') {
+          if (typeof node.text !== 'string' || node.text.length === 0)
+            return failure('invalid_forward');
           total += Buffer.byteLength(node.text, 'utf8');
+          directForward = false;
+        } else {
+          return failure('invalid_forward');
         }
-        if (total > 49152) return failure('forward_text_too_large');
-      } else {
-        return failure('invalid_forward');
       }
+      if (total > 49152) return failure('forward_text_too_large');
     } else {
     for (let i = 0; i < args.segments.length; i++) {
       const segment = args.segments[i];
@@ -232,7 +238,7 @@ function (args) {
           }, () => unknown('forward_submit_unknown'));
         } catch (_) { unknown('forward_submit_unknown'); }
       }
-      if (forwardSegment.nodes[0].kind === 'existing') {
+      if (directForward) {
         sendForward(forwardSegment.nodes.map(node => node.native_id), {chatType, peerUid});
       } else {
         R.selfSendWaiters = Array.isArray(R.selfSendWaiters) ? R.selfSendWaiters : [];
@@ -243,24 +249,48 @@ function (args) {
           if (index >= 0) R.selfSendWaiters.splice(index, 1);
           if (msgId) waiter.resolve(msgId); else waiter.reject();
         }
-        function sendSelfText(text, selfUid) {
+        function sendSelfElements(elements, selfUid) {
           return new Promise((resolve, reject) => {
             if (R.selfSendWaiters.length >= 128) { reject(); return; }
-            const waiter = {text, selfUid, resolve, reject, done:false};
+            let cookie;
+            try {
+              cookie = R.ms.generateMsgUniqueId(1, R.session.getMSFService().getServerTime());
+            } catch (_) { reject(); return; }
+            if (typeof cookie !== 'string' || !/^[1-9][0-9]{0,19}$/.test(cookie)) {
+              reject(); return;
+            }
+            const waiter = {cookie, selfUid, resolve, reject, done:false};
             R.selfSendWaiters.push(waiter);
             try {
-              const promise = R.ms.sendMsg('0', {chatType:1, peerUid:selfUid},
-                [{elementType:1, elementId:'', textElement:{
-                  content:text, atType:0, atUid:'', atTinyId:'', atNtUid:''
-                }}], new Map());
-              // The native self-send promise is not a reliable identity source;
-              // the add/update callback is authoritative. A rejected promise is
-              // a definite failure, a fulfilled one still waits for the event.
+              const promise = R.ms.sendMsg('0', {chatType:1, peerUid:selfUid, guildId:cookie},
+                elements, new Map());
+              // The callback carrying this cookie is authoritative. A fulfilled
+              // promise still waits for the update; a rejection is terminal.
               Promise.resolve(promise).then(() => {
                 if (R.stopped || Date.now() >= deadline) finishSelfSend(waiter, null);
               }, () => finishSelfSend(waiter, null));
             } catch (_) { finishSelfSend(waiter, null); }
           });
+        }
+        function sendSelfText(text, selfUid) {
+          return sendSelfElements([{elementType:1, elementId:'', textElement:{
+            content:text, atType:0, atUid:'', atTinyId:'', atNtUid:''
+          }}], selfUid);
+        }
+        function fetchCloneElements(node) {
+          try {
+            if (typeof R.ms.getMsgsByMsgId !== 'function') return Promise.resolve(null);
+            return Promise.resolve(R.ms.getMsgsByMsgId(
+              {chatType:node.chat_type, peerUid:node.peer_uid}, [node.native_id]
+            )).then(value => {
+              if (!value || value.result !== 0 || !Array.isArray(value.msgList) ||
+                  value.msgList.length !== 1) return null;
+              const record = value.msgList[0];
+              if (!record || record.msgId !== node.native_id ||
+                  !Array.isArray(record.elements) || record.elements.length === 0) return null;
+              return record.elements;
+            }, () => null);
+          } catch (_) { return Promise.resolve(null); }
         }
         function resolveSelfUid() {
           try {
@@ -298,10 +328,21 @@ function (args) {
               sendForward(ids, selfPeer, forwardSegment.nodes.map(() => 'QQ用户'));
               return;
             }
-            sendSelfText(forwardSegment.nodes[index].text, selfUid).then(
-              id => sendNext(index + 1, ids.concat([id])),
-              () => unknown('forward_self_send_failed')
-            );
+            const node = forwardSegment.nodes[index];
+            if (node.kind === 'custom') {
+              sendSelfText(node.text, selfUid).then(
+                id => sendNext(index + 1, ids.concat([id])),
+                () => unknown('forward_self_send_failed')
+              );
+              return;
+            }
+            fetchCloneElements(node).then(elements => {
+              if (!elements) { unknown('forward_source_unavailable'); return; }
+              sendSelfElements(elements, selfUid).then(
+                id => sendNext(index + 1, ids.concat([id])),
+                () => unknown('forward_clone_send_failed')
+              );
+            }, () => unknown('forward_source_unavailable'));
           };
           sendNext(0, []);
         }, () => unknown('forward_self_uid_unavailable'));

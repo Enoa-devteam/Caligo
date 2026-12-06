@@ -764,6 +764,7 @@ impl StoreReader for MessageStore {
                 ChatType::Group => 2,
             },
             peer_uin: message.identity.peer_id.clone(),
+            peer_uid: message.native_peer_uid.clone()?,
         })
     }
 
