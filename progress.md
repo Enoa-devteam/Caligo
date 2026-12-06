@@ -2,6 +2,8 @@
 
 ## Current State
 
+2026-12-06 feat-008 N6c 自定义 node 自发/合并转发现场:release7(EXE `6CEF4F64...1853`、bridge `A55AE30D...B237`)在 PID `44280`(Stella)一次 attach,两个自定义 text node 先自发到自身 C2C,等 update 成功后合并转发到群 629933025;HTTP `ok/0`、message_id 3、get_msg 为 forward 段,操作者确认卡片可展开且内容正确。早期 add_send 后立即转发触发 native `2004001` unknown,已改为等待自发成功;未重发/假成功。混合已有+自定义或非 text 内容仍 1404。feat-008 保持 in-progress。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
+
 2026-12-06 feat-008 N6c 合并转发现场：release4（EXE `320FC765…A36`、bridge `D475440B…EA9A`）在主根 PID `45168`（Stella/1694717255）一次准入 attach，向群 629933025 发送两条文本（ID 1/3）后按顺序转发。HTTP `ok/0`、message_id 4，`get_msg` 返回 forward 段（resId `kjHOV…`）；自定义 node 1404。收起回执改为 add/update 卡片 status 2/3 收敛 + core 持久 get_msg，不再要求逐字回读。停止后 daemon 退出、bridge 保留、QQ 响应。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
 
 2026-12-06 feat-008 N6c 合并转发（离线）：固定 wrapper 方法表与参考 `multiForwardMsgWithComment` 路径，新增 `node` → `SendSegment::Forward`（仅同会话已持久化消息、按顺序、≤100）；出站 JS 走 `multiForwardMsgWithComment` 并以 add/update 的 elementType16/`com.tencent.multimsg` 卡片（status 2/3）收敛回执，core 持久 `get_msg` 校验；入站同形状映射 `forward` 段与 `get_msg`；新增 `private_forward`/`group_forward` 能力。自定义 node 内容、跨会话/未知/重复/混合段显式拒绝。离线 model/core/bridge 回归通过；真实 QQ 发送/渲染待验。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)

@@ -1,5 +1,7 @@
 # Session handoff
 
+2026-12-06 N6c 自定义 node 自发/合并转发现场通过:两个自定义 text node 先自发 C2C,等 update 成功后 multiForwardMsgWithComment 到群;HTTP ok/0、message_id 3、get_msg 为 forward 段,操作者确认内容。add 后立即转发会 native 2004001,已改为等自发成功。混合已有+自定义/非 text 仍 1404。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
+
 2026-12-06 N6c 合并转发现场通过：主根 45168（1694717255）在群 629933025 发送两条文本后按序转发，HTTP ok/0、message_id 4、get_msg 为 forward 段（resId `kjHOV…`）；自定义 node 1404；前一现场代次用户确认卡片可展开。回执改为 add/update status 2/3 收敛 + core 持久 get_msg。daemon 已停、bridge 保留、QQ 响应。PR #31。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
 
 2026-12-06 N6c 合并转发离线：按固定 wrapper `multiForwardMsgWithComment` 路径实现同会话已持久化消息的 `node` 转发（≤100、顺序保持）；出站 add/update 卡片 status 2/3 收敛，core 持久 get_msg 校验，入站映射 `forward` 段，新增 private/group forward 能力。自定义 node、跨会话、未知/重复/混合段显式拒绝。离线回归通过，真实 QQ 现场待做；新分支 `codex/feat-008-n6c-forward`。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)

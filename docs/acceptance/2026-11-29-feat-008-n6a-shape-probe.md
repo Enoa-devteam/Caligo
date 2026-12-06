@@ -1147,3 +1147,20 @@ Stella/1694717255），一次准入 attach、`login_ok=true`，目标登记群
 现场确认 add/update 的 elementType 16 / `com.tencent.multimsg` 卡片（status 2/3）
 即为 native 受理，core 再以持久 `get_msg` 返回的 forward 段/IP 作为最终读回，
 不再要求逐字卡片回读。停止后 daemon 退出、bridge 保留、QQ 响应。
+
+### 2026-12-06 N6c 自定义 node 自发/合并转发现场
+
+构建 `target-harness/n6c-forward-release7`:EXE `6CEF4F64...1853`、bridge
+`A55AE30D...B237`;主根 PID `44280`(`2026-12-06T03:38:40.7125244Z`,Stella/
+1694717255),一次准入 attach。
+
+- 发送两个自定义 node(`custom-self-A`、`custom-self-B`,text 段),Caligo
+  先将它们自发到自身 C2C 会话,等 update 成功(sendStatus 2/3)后再调用
+  `multiForwardMsgWithComment` 转发到群 `629933025`;
+- HTTP 返回 `ok/0`,message_id `3`;`get_msg 3` 返回
+  `[{"type":"forward","data":{"id":"7BEvE4..."}}]`;
+- 操作者确认卡片可展开,内容为 `custom-self-A` / `custom-self-B`;
+- 早期在 add_send(status 1)后立即转发时 native 返回 `2004001`,收敛记录为
+  unknown;改为等待自发 update 成功后通过。没有自动重发、没有假成功;
+- 混合已有消息与自定义 node、非 text 自定义内容继续显式 `1404`;
+- 停止后 daemon 退出、bridge 保留、QQ 响应。
