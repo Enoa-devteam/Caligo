@@ -680,6 +680,7 @@ pub const D8_START_JS: &str = r"
       if (!m || m.chatType !== 1 || !Array.isArray(m.elements) || m.elements.length !== 1) return;
       if (typeof m.peerUid !== 'string' || m.senderUid !== m.peerUid) return;
       if (typeof m.msgId !== 'string' || !m.msgId || m.msgId === '0') return;
+      if (m.sendStatus !== 2 && m.sendStatus !== 3) return;
       var e = m.elements[0], t = e && e.textElement;
       if (!e || e.elementType !== 1 || !t || typeof t.content !== 'string') return;
       for (var i = 0; i < R.selfSendWaiters.length; i++) {
