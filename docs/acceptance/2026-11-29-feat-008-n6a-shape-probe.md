@@ -1117,12 +1117,33 @@ com.tencent.multimsg` 的卡片。本轮按该 wrapper 路径实现：
   `SendSegment::Forward { native_ids }`；按输入顺序解析同会话已持久化消息，
   保留原生 sender/order，最多 100 条。混合普通段、跨会话、未知/重复 ID
   显式 `1400`；自定义 node 内容尚无自建/克隆路径，显式 `1404`。
-- 出站：`qq_rich_send.js` 调用 `multiForwardMsgWithComment`；add/update 或
-  `getMsgsByMsgId` 只接受目标会话、自发、elementType 16 或
-  `com.tencent.multimsg` Ark 卡片；无匹配即 `1501`，不返回假 ID。
+- 出站：`qq_rich_send.js` 调用 `multiForwardMsgWithComment`；add/update 只接受
+  目标会话、自发、elementType 16 或 `com.tencent.multimsg` Ark 卡片，
+  `sendStatus` 2/3 即收敛；卡片内容由 core 的持久 `get_msg` 校验，无匹配
+  即 `1501`，不返回假 ID。
 - 入站：elementType 16 与 `com.tencent.multimsg` Ark 映射为
   `{"type":"forward","data":{"id":"<resId>"}}`，事件与 `get_msg` 共用。
 - 能力：新增 `private_forward`/`group_forward`；未声明返回 `1404`。
 
 离线验证：模型/包装段、store `get_msg`、事件段、node 解析、能力门、Node vm
 的 add/update + 回读路径均有回归。真实 QQ 发送/渲染仍待现场。
+
+
+### 2026-12-06 N6c 合并转发现场
+
+构建 `target-harness/n6c-forward-release4`：EXE `320FC765…A36`、bridge
+`D475440B…EA9A`；主根 PID `45168`（`2026-12-06T02:17:25.8638259Z`，
+Stella/1694717255），一次准入 attach、`login_ok=true`，目标登记群
+`629933025`。
+
+| 项 | 结果 |
+|---|---|
+| 两条普通消息 | `ok/0`，message_id 1/3 |
+| 顺序合并转发（node 1,3） | HTTP `ok/0`，message_id 4；`get_msg` 返回 `{"type":"forward","data":{"id":"kjHOV…"}}` |
+| 自定义 node 内容 | `1404` |
+| 卡片渲染 | 前一现场代次同一实现下用户确认可展开并看到三条消息 |
+
+回执实现修正：转发卡片的 native 回调没有 cookie，且卡片内容由服务端生成；
+现场确认 add/update 的 elementType 16 / `com.tencent.multimsg` 卡片（status 2/3）
+即为 native 受理，core 再以持久 `get_msg` 返回的 forward 段/IP 作为最终读回，
+不再要求逐字卡片回读。停止后 daemon 退出、bridge 保留、QQ 响应。
