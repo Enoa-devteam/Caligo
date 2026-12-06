@@ -32,6 +32,12 @@ struct State {
     send_private_reply: bool,
     send_group_reply: bool,
     send_group_mention: bool,
+    send_private_face: bool,
+    send_group_face: bool,
+    send_private_json: bool,
+    send_group_json: bool,
+    send_private_markdown: bool,
+    send_group_markdown: bool,
     pending: HashMap<String, Pending>,
     stale_results: u64,
 }
@@ -64,6 +70,12 @@ impl CapabilityBroker {
         state.send_private_reply = false;
         state.send_group_reply = false;
         state.send_group_mention = false;
+        state.send_private_face = false;
+        state.send_group_face = false;
+        state.send_private_json = false;
+        state.send_group_json = false;
+        state.send_private_markdown = false;
+        state.send_group_markdown = false;
     }
 
     pub(crate) fn bind(&self, scope: QueryScope) {
@@ -80,6 +92,12 @@ impl CapabilityBroker {
             state.send_private_reply = false;
             state.send_group_reply = false;
             state.send_group_mention = false;
+            state.send_private_face = false;
+            state.send_group_face = false;
+            state.send_private_json = false;
+            state.send_group_json = false;
+            state.send_private_markdown = false;
+            state.send_group_markdown = false;
         }
     }
 
@@ -96,6 +114,12 @@ impl CapabilityBroker {
         private_reply: bool,
         group_reply: bool,
         group_mention: bool,
+        private_face: bool,
+        group_face: bool,
+        private_json: bool,
+        group_json: bool,
+        private_markdown: bool,
+        group_markdown: bool,
     ) -> bool {
         let mut state = self.state.lock().unwrap();
         if epoch != state.epoch || state.scope.as_ref() != Some(scope) || scope.validate().is_err()
@@ -111,6 +135,12 @@ impl CapabilityBroker {
         state.send_private_reply = private_reply;
         state.send_group_reply = group_reply;
         state.send_group_mention = group_mention;
+        state.send_private_face = private_face;
+        state.send_group_face = group_face;
+        state.send_private_json = private_json;
+        state.send_group_json = group_json;
+        state.send_private_markdown = private_markdown;
+        state.send_group_markdown = group_markdown;
         true
     }
 
@@ -146,6 +176,27 @@ impl CapabilityBroker {
     pub(crate) fn supports_mention(&self, scope: &QueryScope, chat_type: u32) -> bool {
         let state = self.state.lock().unwrap();
         state.scope.as_ref() == Some(scope) && chat_type == 2 && state.send_group_mention
+    }
+
+    pub(crate) fn supports_face(&self, scope: &QueryScope, chat_type: u32) -> bool {
+        let state = self.state.lock().unwrap();
+        state.scope.as_ref() == Some(scope) && match chat_type {
+            1 => state.send_private_face, 2 => state.send_group_face, _ => false,
+        }
+    }
+
+    pub(crate) fn supports_json(&self, scope: &QueryScope, chat_type: u32) -> bool {
+        let state = self.state.lock().unwrap();
+        state.scope.as_ref() == Some(scope) && match chat_type {
+            1 => state.send_private_json, 2 => state.send_group_json, _ => false,
+        }
+    }
+
+    pub(crate) fn supports_markdown(&self, scope: &QueryScope, chat_type: u32) -> bool {
+        let state = self.state.lock().unwrap();
+        state.scope.as_ref() == Some(scope) && match chat_type {
+            1 => state.send_private_markdown, 2 => state.send_group_markdown, _ => false,
+        }
     }
 
     pub(crate) fn advertise(
@@ -379,6 +430,37 @@ mod tests {
         assert!(broker.advertise(2, 1, &scope, vec![QueryCapability::FriendList]));
         (broker, scope, Mutex::new(vec![]))
     }
+    #[test]
+    fn rich_element_capabilities_are_per_chat_and_revoked_explicitly() {
+        let (broker, scope, _queue) = setup();
+        assert!(broker.advertise_send(
+            2, &scope, true, true, false, false, false, false, false, false, false,
+            false, false, false, false, false, false,
+        ));
+        assert!(!broker.supports_face(&scope, 1));
+        assert!(!broker.supports_face(&scope, 2));
+        assert!(!broker.supports_json(&scope, 1));
+        assert!(!broker.supports_markdown(&scope, 2));
+        assert!(broker.advertise_send(
+            2, &scope, true, true, false, false, false, false, false, false, false,
+            true, true, true, true, true, true,
+        ));
+        assert!(broker.supports_face(&scope, 1));
+        assert!(broker.supports_face(&scope, 2));
+        assert!(broker.supports_json(&scope, 1));
+        assert!(broker.supports_json(&scope, 2));
+        assert!(broker.supports_markdown(&scope, 1));
+        assert!(broker.supports_markdown(&scope, 2));
+        let mut wrong = scope.clone();
+        wrong.connection_epoch += 1;
+        assert!(!broker.advertise_send(
+            2, &wrong, true, true, false, false, false, false, false, false, false,
+            true, true, true, true, true, true,
+        ));
+        assert!(!broker.supports_face(&wrong, 2), "wrong scope must not grant");
+        assert!(broker.supports_face(&scope, 2));
+    }
+
     #[test]
     fn capacity_drop_and_early_reply_are_bounded() {
         let (broker, scope, queue) = setup();

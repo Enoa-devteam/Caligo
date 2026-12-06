@@ -98,6 +98,12 @@ fn advertise(bridge: &mut BridgeClient, scope: QueryScope, private_voice: bool) 
             private_reply: false,
             group_reply: false,
             group_mention: false,
+            private_face: true,
+            group_face: true,
+            private_json: true,
+            group_json: true,
+            private_markdown: true,
+            group_markdown: true,
         })
         .unwrap();
     bridge
@@ -139,6 +145,9 @@ fn event(native_id: &str) -> EventPayload {
                 at_nt_uid: String::new(),
                 at_tiny_id: String::new(),
             }),
+            face: None,
+            ark: None,
+            markdown: None,
         }],
     };
     EventPayload {
@@ -343,6 +352,9 @@ fn private_record_waits_for_exact_readback_to_be_persisted() {
             element_id: "90071992547409931235".into(), size: silk.len() as u32,
             md5: "0123456789abcdef0123456789abcdef".into(),
         }),
+        face: None,
+        ark: None,
+        markdown: None,
     }];
     let mut group = readback.clone();
     group.event_seq = 2;
@@ -430,6 +442,12 @@ fn group_record_requires_group_capability_and_exact_group_projection() {
             private_reply: false,
             group_reply: false,
             group_mention: false,
+            private_face: true,
+            group_face: true,
+            private_json: true,
+            group_json: true,
+            private_markdown: true,
+            group_markdown: true,
         }).unwrap();
     bridge.send(&BridgeMsg::Health { ingress_pending: 0, native_ops_total: 0 }).unwrap();
     assert!(matches!(bridge.recv().unwrap(), CoreToBridgeMsg::HealthAck {}));
@@ -460,6 +478,9 @@ fn group_record_requires_group_capability_and_exact_group_projection() {
             element_id: "90071992547409931235".into(), size: silk.len() as u32,
             md5: "0123456789abcdef0123456789abcdef".into(),
         }),
+        face: None,
+        ark: None,
+        markdown: None,
     }];
     bridge.send(&BridgeMsg::Event { event: readback.clone() }).unwrap();
     assert!(matches!(bridge.recv().unwrap(), CoreToBridgeMsg::EventAck { suppressed: false, .. }));
@@ -541,6 +562,12 @@ fn uploaded_png_id_sends_once_and_persists_the_public_image_id() {
                 private_reply: false,
                 group_reply: false,
                 group_mention: false,
+                private_face: true,
+                group_face: true,
+                private_json: true,
+                group_json: true,
+                private_markdown: true,
+                group_markdown: true,
             })
             .unwrap();
         bridge
@@ -618,6 +645,9 @@ fn uploaded_png_id_sends_once_and_persists_the_public_image_id() {
             height: 1,
             pic_type: 1000, file_uuid: None,
         }),
+        face: None,
+        ark: None,
+        markdown: None,
     }];
     bridge.send(&BridgeMsg::Event { event: readback }).unwrap();
     assert!(matches!(
@@ -688,6 +718,12 @@ fn png_send_requires_scoped_capability_and_persisted_private_or_group_readback()
                     private_reply: false,
                     group_reply: false,
                     group_mention: false,
+                    private_face: true,
+                    group_face: true,
+                    private_json: true,
+                    group_json: true,
+                    private_markdown: true,
+                    group_markdown: true,
                 })
                 .unwrap();
             bridge
@@ -796,6 +832,9 @@ fn png_send_requires_scoped_capability_and_persisted_private_or_group_readback()
                 height: 1,
                 pic_type: 1000, file_uuid: None,
             }),
+            face: None,
+            ark: None,
+            markdown: None,
         }];
         bridge.send(&BridgeMsg::Event { event: readback }).unwrap();
         assert!(matches!(

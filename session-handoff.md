@@ -1,5 +1,7 @@
 # Session handoff
 
+2026-12-06 N6c face/json(card)/markdown 消息段（issue #26，离线）：按固定 QQNT 静态元素形状（elementType 6/10/14）实现入站保留、OneBot 有序段、出站精确回执与逐 chat 能力位；json/markdown 单独发送，坏输入 1400、未声明 1404、回执不匹配 1501/unknown，不文本回退；forward/video/file 继续显式 1404。离线 model 23/23、core lib 88/88、capability_query_lab 14/14、onebot_private_send_lab 7/7、bridge lib 110/110、wrapper_rich_send 2/2。下一步需真实 QQ 现场验证三类元素的发送/渲染与 get_msg 一致；feat-008 保持 in-progress。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
+
 2026-12-05 N6c 收口：放弃 native SSO/OIDB（0x11E9/0x11C5 145，native hook 缺 52230 STRING_FILL/SSO 返回点），保留已验 wrapper 图片/语音；文件/视频/转发/卡片/表情显式 1404。feat-008 仍 in-progress。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
 
 2026-12-05 N6c：只读枚举 RichMediaService 方法发现 `uploadRMFileWithoutMsg`（argc==1）及 downloadFile*/getGroupFile*/getVideoPlayUrl*；MsgService 无 sendFile/uploadFile。未调用/未猜参数，上传合同待取证，视频/文件/转发/卡片/表情保持 1404。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)

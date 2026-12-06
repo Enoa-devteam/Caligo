@@ -13,6 +13,11 @@ pub enum SendTarget {
 
 /// One bounded ordered segment accepted by the rich send path. Mention and
 /// reply are separate native elements; text stays byte-for-byte as given.
+/// `face` is the native `faceElement` shape (elementType 6). `json` is one
+/// bounded Ark card payload stored verbatim in `arkElement.bytesData`
+/// (elementType 10). `markdown` is one bounded `markdownElement.content`
+/// (elementType 14). The latter two are native element privileges: a host
+/// that does not advertise them rejects before dispatch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SendSegment {
@@ -28,7 +33,18 @@ pub enum SendSegment {
         name: String,
     },
     Reply { target: ReplyReference },
+    /// Native face index. Outbound uses `faceType=1`; the native wrapper may
+    /// normalize different inbound face types, which the exact readback check
+    /// accepts only when it matches.
+    Face { id: u32 },
+    /// One Ark card JSON document. Must parse as a JSON object and stay within
+    /// `MAX_RICH_TEXT_BYTES`; sent alone, never mixed with other segments.
+    Json { data: String },
+    /// One markdown card body. Sent alone, never mixed with other segments.
+    Markdown { content: String },
 }
+
+pub const MAX_FACE_INDEX: u32 = i32::MAX as u32;
 
 /// Native identity of one persisted message that can be quoted. The pinned
 /// reference constructs `replyElement` from these fields; no preview text is

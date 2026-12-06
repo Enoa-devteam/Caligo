@@ -2,6 +2,7 @@
 
 ## Current State
 
+2026-12-06 feat-008 N6c face/json/markdown 消息段（issue #26，离线）：固定 QQNT 静态源确认 elementType 6/10/14 及 `faceElement`/`arkElement.bytesData`/`markdownElement.content` 出站构造；实现入站保留、OneBot `face`/`json`/`markdown` 有序段、出站精确回执读回与逐 chat 能力位。JSON card 必须为对象且 ≤48 KiB、markdown 非空且 ≤48 KiB，二者单独发送；未声明能力返回 1404，坏输入 1400，回执不匹配 1501/unknown，不文本回退。`forward`/`video`/`file` 仍显式 1404。离线：model 23/23、core lib 88/88、capability_query_lab 14/14、onebot_private_send_lab 7/7、bridge lib 110/110、wrapper_rich_send 2/2；真实 QQ 发送/渲染未验，feat-008 保持 in-progress。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
 2026-12-05 feat-008 N6c 出站语音转码：新增可选 `silk_encoder` 与 `wav-silk`/`ogg-silk`；真实 rust-silk/FFmpeg 将 187 KB WAV 编为 470 B SILK、14 KB OGG 编为 581 B SILK，均腾讯头；`media_tool_lab` 8 通过/1 ignored。仅本地转码，QQ 自动发送仍走 SILK Base64。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
 
 2026-12-05 feat-008 N6c 收口：放弃 native SSO/OIDB 上传，保留已验 wrapper 图片/语音路径；文件/视频/转发/卡片/表情统一显式 1404，不假成功。临时探针已回退，feat-008 保持 in-progress。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)

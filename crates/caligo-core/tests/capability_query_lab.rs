@@ -169,6 +169,12 @@ fn send_capabilities_are_scoped_and_cleared_on_reconnect() {
             private_reply: false,
             group_reply: false,
             group_mention: false,
+            private_face: true,
+            group_face: true,
+            private_json: true,
+            group_json: true,
+            private_markdown: true,
+            group_markdown: true,
         })
         .unwrap();
     bridge
@@ -196,6 +202,12 @@ fn send_capabilities_are_scoped_and_cleared_on_reconnect() {
             private_reply: false,
             group_reply: false,
             group_mention: false,
+            private_face: true,
+            group_face: true,
+            private_json: true,
+            group_json: true,
+            private_markdown: true,
+            group_markdown: true,
         })
         .unwrap();
     bridge
@@ -233,6 +245,12 @@ fn private_voice_dispatch_requires_current_advertisement_and_is_never_replayed()
             private_reply: false,
             group_reply: false,
             group_mention: false,
+            private_face: true,
+            group_face: true,
+            private_json: true,
+            group_json: true,
+            private_markdown: true,
+            group_markdown: true,
         }).unwrap();
         bridge.send(&BridgeMsg::Health { ingress_pending: 0, native_ops_total: 0 }).unwrap();
         assert!(matches!(bridge.recv().unwrap(), CoreToBridgeMsg::HealthAck {}));
@@ -657,6 +675,12 @@ fn image_dispatch_requires_current_advertisement_and_is_never_replayed() {
                 private_reply: false,
                 group_reply: false,
                 group_mention: false,
+                private_face: true,
+                group_face: true,
+                private_json: true,
+                group_json: true,
+                private_markdown: true,
+                group_markdown: true,
             })
             .unwrap();
         bridge
@@ -768,7 +792,8 @@ fn rich_dispatch_requires_current_reply_and_mention_advertisement() {
         lab.daemon
             .submit_rich(caligo_model::SessionKind::Group, "30003", segments, 10_000)
     };
-    let advertise = |bridge: &mut BridgeClient, scope: QueryScope, reply: bool, mention: bool| {
+    let advertise = |bridge: &mut BridgeClient, scope: QueryScope, reply: bool, mention: bool,
+                      face: bool, json: bool, markdown: bool| {
         bridge
             .send(&BridgeMsg::SendCapabilities {
                 scope,
@@ -781,6 +806,12 @@ fn rich_dispatch_requires_current_reply_and_mention_advertisement() {
                 private_reply: false,
                 group_reply: reply,
                 group_mention: mention,
+                private_face: face,
+                group_face: face,
+                private_json: json,
+                group_json: json,
+                private_markdown: markdown,
+                group_markdown: markdown,
             })
             .unwrap();
         bridge
@@ -795,9 +826,12 @@ fn rich_dispatch_requires_current_reply_and_mention_advertisement() {
         ));
     };
     assert!(submit(vec![mention.clone()]).is_err());
-    advertise(&mut bridge, scope.clone(), false, false);
+    advertise(&mut bridge, scope.clone(), false, false, false, false, false);
     assert!(submit(vec![mention.clone()]).is_err());
-    advertise(&mut bridge, scope.clone(), true, false);
+    assert!(submit(vec![SendSegment::Face { id: 14 }]).is_err());
+    assert!(submit(vec![SendSegment::Json { data: "{\"app\":\"x\"}".into() }]).is_err());
+    assert!(submit(vec![SendSegment::Markdown { content: "# x".into() }]).is_err());
+    advertise(&mut bridge, scope.clone(), true, false, true, true, true);
     assert!(submit(vec![reply.clone()]).is_ok());
     let CoreToBridgeMsg::DispatchRich {
         segments,
@@ -814,7 +848,23 @@ fn rich_dispatch_requires_current_reply_and_mention_advertisement() {
     assert_eq!(peer_uin, "30003");
     assert_eq!(segments, vec![reply.clone()]);
     assert!(wire_seq > 0 && (1..=10_000).contains(&timeout_ms));
-    advertise(&mut bridge, scope.clone(), true, true);
+    for segment in [
+        SendSegment::Face { id: 14 },
+        SendSegment::Json { data: "{\"app\":\"x\"}".into() },
+        SendSegment::Markdown { content: "# x".into() },
+    ] {
+        assert!(submit(vec![segment]).is_ok());
+        let CoreToBridgeMsg::DispatchRich { segments, .. } = bridge.recv().unwrap() else {
+            panic!("expected rich dispatch")
+        };
+        assert_eq!(segments.len(), 1);
+    }
+    assert!(submit(vec![
+        SendSegment::Json { data: "{\"app\":\"x\"}".into() },
+        SendSegment::Text { text: " tail".into() },
+    ])
+    .is_err());
+    advertise(&mut bridge, scope.clone(), true, true, true, true, true);
     assert!(submit(vec![mention.clone(), SendSegment::Text { text: " hi".into() }]).is_ok());
     let CoreToBridgeMsg::DispatchRich { segments, .. } = bridge.recv().unwrap() else {
         panic!("expected rich dispatch")

@@ -1380,6 +1380,12 @@ impl crate::host_adapter::HostAdapter for QqOwnerAdapter {
 
     fn supports_mention(&self, chat_type: u32) -> bool { self.voice_profile && chat_type == 2 }
 
+    fn supports_face(&self, chat_type: u32) -> bool { self.voice_profile && matches!(chat_type, 1 | 2) }
+
+    fn supports_json(&self, chat_type: u32) -> bool { self.voice_profile && matches!(chat_type, 1 | 2) }
+
+    fn supports_markdown(&self, chat_type: u32) -> bool { self.voice_profile && matches!(chat_type, 1 | 2) }
+
     fn supports_group_voice(&self) -> bool {
         self.voice_profile
     }

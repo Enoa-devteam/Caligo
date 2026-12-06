@@ -72,6 +72,22 @@ function (args) {
           replyElement.replyMsgClientSeq = target.reply_msg_client_seq;
         }
         elements.push({elementType:7, elementId:'', replyElement:replyElement});
+      } else if (segment.type === 'face') {
+        if (!Number.isInteger(segment.id) || segment.id < 0 || segment.id > 2147483647)
+          return failure('invalid_face');
+        elements.push({elementType:6, elementId:'', faceElement:{
+          faceIndex:segment.id, faceType:1
+        }});
+      } else if (segment.type === 'json') {
+        if (typeof segment.data !== 'string' || segment.data.length === 0)
+          return failure('invalid_json');
+        textBytes += Buffer.byteLength(segment.data, 'utf8');
+        elements.push({elementType:10, elementId:'', arkElement:{bytesData:segment.data}});
+      } else if (segment.type === 'markdown') {
+        if (typeof segment.content !== 'string' || segment.content.length === 0)
+          return failure('invalid_markdown');
+        textBytes += Buffer.byteLength(segment.content, 'utf8');
+        elements.push({elementType:14, elementId:'', markdownElement:{content:segment.content}});
       } else {
         return failure('unsupported_rich_segment');
       }
@@ -127,6 +143,17 @@ function (args) {
         replayMsgId:element.replyElement.replayMsgId,
         replayMsgSeq:element.replyElement.replayMsgSeq
       }};
+    }
+    if (element.elementType === 6) {
+      return {elementType:6, faceElement:{
+        faceIndex:element.faceElement.faceIndex, faceType:element.faceElement.faceType
+      }};
+    }
+    if (element.elementType === 10) {
+      return {elementType:10, arkElement:{bytesData:element.arkElement.bytesData}};
+    }
+    if (element.elementType === 14) {
+      return {elementType:14, markdownElement:{content:element.markdownElement.content}};
     }
     return {elementType:element.elementType};
   });
