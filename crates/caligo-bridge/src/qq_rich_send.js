@@ -215,9 +215,10 @@ function (args) {
         unknown('forward_unavailable');
         return reply({fired:true, mid:key});
       }
-      function sendForward(nodeIds, srcPeer) {
+      function sendForward(nodeIds, srcPeer, senderNames) {
         try {
-          const msgInfos = nodeIds.map(id => ({msgId:id, senderShowName:''}));
+          const msgInfos = nodeIds.map((id, index) => ({msgId:id,
+            senderShowName:senderNames ? (senderNames[index] || 'QQ用户') : ''}));
           const promise = R.ms.multiForwardMsgWithComment(
             msgInfos, srcPeer, {chatType, peerUid}, [], new Map());
           Promise.resolve(promise).then(value => {
@@ -252,11 +253,11 @@ function (args) {
                 [{elementType:1, elementId:'', textElement:{
                   content:text, atType:0, atUid:'', atTinyId:'', atNtUid:''
                 }}], new Map());
-              Promise.resolve(promise).then(value => {
-                if (value && value.result !== undefined && value.result !== 0)
-                  finishSelfSend(waiter, null);
-                else if (R.stopped || Date.now() >= deadline)
-                  finishSelfSend(waiter, null);
+              // The native self-send promise is not a reliable identity source;
+              // the add/update callback is authoritative. A rejected promise is
+              // a definite failure, a fulfilled one still waits for the event.
+              Promise.resolve(promise).then(() => {
+                if (R.stopped || Date.now() >= deadline) finishSelfSend(waiter, null);
               }, () => finishSelfSend(waiter, null));
             } catch (_) { finishSelfSend(waiter, null); }
           });
@@ -294,7 +295,7 @@ function (args) {
             if (R.stopped || R.sends[key] !== pending) return;
             if (Date.now() >= deadline) { unknown('forward_preparation_expired'); return; }
             if (index >= forwardSegment.nodes.length) {
-              sendForward(ids, selfPeer);
+              sendForward(ids, selfPeer, forwardSegment.nodes.map(() => 'QQ用户'));
               return;
             }
             sendSelfText(forwardSegment.nodes[index].text, selfUid).then(
