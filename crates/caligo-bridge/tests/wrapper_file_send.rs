@@ -123,7 +123,7 @@ const service = {
     assert.deepEqual(ids, [msgId]);
     assert.equal(peer.guildId, cookie);
     return {result: 0, msgList: [record(2, mode === 'bad_readback'
-      ? {elementId: '999'} : {})]};
+      ? {msgId: '999'} : {})]};
   }
 };
 const session = {getSessionId: () => 1, getMsgService: () => service,
@@ -200,9 +200,8 @@ function notify() {
   assert.deepEqual(fs.readFileSync(dest), fileBytes);
   assert.equal(path.basename(dest), fileName);
   notify(); await flush();
-  assert.equal(outcome().status, 'pending');
-  settle({result: 0, msgId: 'promise-id'}); await flush();
   assert.deepEqual(outcome(true), {status: 'done', msgId});
+  settle({result: 0, msgId: 'promise-id'}); await flush();
   assert.equal(submits, 1); assert.equal(reads, 1);
   const inbound = record(2, {peerUid: 'u_friend', peerUin: '20002', senderUin: '20002'});
   listener.onRecvMsg({...inbound, senderUid: 'u_friend'});
@@ -215,11 +214,12 @@ function notify() {
   const profileBefore = profileCalls;
   assert.equal(JSON.parse(eval(sendGroup)).fired, true);
   listener.onAddSendMsg({...record(1), chatType: 1});
-  listener.onMsgInfoListUpdate([record(2)]);
+  listener.onMsgInfoListUpdate([record(2, {peerUid: 'other', peerUin: 'other'})]);
   await flush();
   assert.equal(reads, 0);
-  notify(); settle({result: 0}); await flush();
+  notify(); await flush();
   assert.deepEqual(outcome(true), {status: 'done', msgId});
+  settle({result: 0}); await flush();
   assert.equal(submits, 1); assert.equal(reads, 1);
   assert.equal(profileCalls, profileBefore);
   chatType = 1; peerUid = 'u_peer'; peerUin = '20002';

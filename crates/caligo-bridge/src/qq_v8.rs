@@ -561,12 +561,14 @@ pub const D8_START_JS: &str = r"
     };
     var utf8Bytes = function (s) { return Buffer.byteLength(s, 'utf8'); };
     var settleSendResult = function (R, key, pending) {
-      if (R.stopped || !pending || R.sends[key] !== pending || pending.done ||
-          !pending.promiseDone || !pending.readback) return;
+      if (R.stopped || !pending || R.sends[key] !== pending || pending.done || !pending.readback) return;
+      var fileReadback = !!(pending.file && pending.readback.status === 'readback');
+      if (!pending.promiseDone && !fileReadback) return;
+      var promiseAccepted = pending.promiseDone ? pending.promiseStatus === 'accepted' : fileReadback;
       if (!pending.voice && !pending.image && !pending.video && !pending.file) R.noteTextSend('settled', pending.traceSeq);
-      if (pending.ambiguous || pending.promiseStatus !== 'accepted' || pending.readback.status !== 'readback') {
+      if (pending.ambiguous || !promiseAccepted || pending.readback.status !== 'readback') {
         R.sendResults[key] = {status:'unknown', reason:pending.ambiguous ? 'multiple_add_send_ids' :
-          (pending.promiseStatus !== 'accepted' ? (pending.unknownReason || 'promise_event_conflict') : pending.readback.reason)};
+          (!promiseAccepted ? (pending.unknownReason || 'promise_event_conflict') : pending.readback.reason)};
       } else if ((pending.voice || pending.image || pending.video || pending.file) && !push('add_send', pending.readback.record, true)) {
         R.sendResults[key] = {status:'unknown', reason:'verified_voice_projection_rejected'};
       } else {
@@ -1124,12 +1126,16 @@ pub const D8_START_JS: &str = r"
             settleSendResult(R, key, send);
           }
         }
-        if (src === 'update' && !send.forward && send.addId === m.msgId &&
+        if (src === 'update' && !send.forward &&
             m.sendStatus === 2 && !send.readbackStarted &&
+            (send.file || send.addId === m.msgId) &&
             (!(send.voice || send.image || send.video || send.file) ||
-              (send.file ? (!send.addElementId || !m.elements[0].elementId || send.addElementId === m.elements[0].elementId) :
+              (send.file ? true :
                 send.addElementId === m.elements[0].elementId))) {
-          if (send.file && !send.addElementId && m.elements[0].elementId) send.addElementId = m.elements[0].elementId;
+          if (send.file) {
+            send.addId = m.msgId;
+            send.addElementId = m.elements[0].elementId || '';
+          }
           if (!send.voice && !send.image && !send.video && !send.file) {
             if (traceText) observeCallback('matched_update', 'matched', key, send);
             R.noteTextSend('matched_update', send.traceSeq);
@@ -1159,8 +1165,7 @@ pub const D8_START_JS: &str = r"
                     matchesSendElement(record, pending) &&
                     (!(pending.voice || pending.image || pending.video || pending.file) ||
                       (record.peerUin === pending.peerUin &&
-                        (pending.file ? (!pending.addElementId || record.elements[0].elementId === pending.addElementId) :
-                          record.elements[0].elementId === pending.addElementId)));
+                        (pending.file ? true : record.elements[0].elementId === pending.addElementId)));
                   var owned;
                   if (matched && pending.image && Array.isArray(R.mediaDiagnostics) &&
                       R.mediaDiagnostics.length < 8 && record.elements && record.elements[0]) {
@@ -1188,7 +1193,7 @@ pub const D8_START_JS: &str = r"
                       if (typeof value === 'string' || typeof value === 'number') owned[fields[f]] = value;
                     }
                     if (pending.file) {
-                      if (!pending.addElementId && record.elements[0].elementId) pending.addElementId = record.elements[0].elementId;
+                      pending.addElementId = record.elements[0].elementId || '';
                       var nativeFile = record.elements[0].fileElement || {};
                       var fileUuid = typeof nativeFile.fileUuid === 'string' &&
                         nativeFile.fileUuid.length > 0 && nativeFile.fileUuid.length <= 256
@@ -1378,7 +1383,13 @@ pub const D8_POLL_JS: &str = r"
       var key = keys[k], send = R.sends[key];
       if (send && !send.done && !send.timedOut && Date.now() >= send.deadline) {
         send.timedOut = true;
-        R.sendResults[key] = {status:'unknown', reason:send.corrReason || 'timeout'};
+        var timeoutReason = send.corrReason || 'timeout';
+        if (send.file && send.corrReason) {
+          timeoutReason += ':p' + (send.promiseDone ? 1 : 0) +
+            ':r' + (send.readback ? (send.readback.status === 'readback' ? 'ok' : 'bad') : '0') +
+            ':u' + (send.readbackStarted ? 1 : 0);
+        }
+        R.sendResults[key] = {status:'unknown', reason:timeoutReason};
       }
       if (send && Date.now() >= send.deadline + 30000) delete R.sends[key];
     }
