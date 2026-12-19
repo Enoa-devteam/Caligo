@@ -105,7 +105,7 @@ function outcome(projected=false) {
   if (projected) {
     assert.equal(batch.items[0].source,'add_send');
     assert.deepEqual(batch.items[0].record.elements,[{elementType:2,image:{chat_type:chatType,peer_uid:peerUid,sender_uin:'10001',message_id:msgId,element_id:elementId,
-      size:bytes.length,md5,width:1,height:1,pic_type:1000}}]);
+      size:bytes.length,md5,width:1,height:1,pic_type:1000,format:'png'}}]);
   }
   assert.ok(!JSON.stringify(batch).includes('sourcePath'));
   if (projected) process.stdout.write(JSON.stringify(batch)+'\n');

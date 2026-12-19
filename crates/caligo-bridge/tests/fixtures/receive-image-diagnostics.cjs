@@ -15,16 +15,17 @@ function row(picType = 1001) {
       picElement:{picType,picSubType:0,fileSize:'70',picWidth:1,picHeight:1,
         md5HexStr:'e605ef58c3bb5f33463782ab90d58295',filePath:'SECRET-path',fileUuid:'SECRET-token'}}]};
 }
-// The existing PNG-only inbound gate remains unchanged; the default type is observed but rejected.
-listener.onRecvMsg([row(), row(1000)]);
+// PNG and the admitted JPEG default type pass; unverified types are observed and rejected.
+listener.onRecvMsg([row(), row(1000), row(1005)]);
 let batch = JSON.parse(vm.runInContext(scripts.poll, sandbox));
-assert.equal(batch.items.length, 1);
+assert.equal(batch.items.length, 2);
 assert.equal(batch.rejected, 1);
-assert.equal(batch.imageShapes.length, 2);
+assert.equal(batch.imageShapes.length, 3);
 assert.equal(batch.imageShapes[0].pic_type, 'png');
 assert.equal(batch.imageShapes[1].pic_type, 'default');
 assert.equal(batch.imageShapes[1].peer_matches, true);
 assert.equal(batch.imageShapes[1].size_valid, true);
+assert.equal(batch.imageShapes[2].pic_type, 'other');
 assert.ok(!JSON.stringify(batch.imageShapes).includes('SECRET'));
 assert.deepEqual(JSON.parse(vm.runInContext(scripts.poll, sandbox)).imageShapes, []);
 // Rejection before element parsing, mixed elements and private identity mismatch are distinguishable.

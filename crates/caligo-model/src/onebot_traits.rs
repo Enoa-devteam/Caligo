@@ -161,10 +161,13 @@ pub trait SendSink {
     fn send_image(&mut self, _target: SendTarget, _png: Vec<u8>) -> Result<SendDisposition, String> {
         Ok(SendDisposition::Unsupported {reason:"当前宿主未支持图片发送".into()})
     }
-    /// Upload a bounded PNG into the daemon resource store. Separate from send;
-    /// the returned id can be referenced by a later image message.
-    fn upload_image(&mut self, _png: Vec<u8>) -> Result<crate::capability::ImageUpload, String> {
-        Err("当前宿主未支持图片上传".into())
+    /// Upload a bounded ordinary image into the daemon resource store. Separate
+    /// from send; the returned id can be referenced by a later image message.
+    fn upload_image(
+        &mut self,
+        _image: Vec<u8>,
+    ) -> Result<crate::capability::ImageUpload, crate::capability::ImageUploadError> {
+        Err(crate::capability::ImageUploadError::Unsupported)
     }
     fn resolve_image_upload(&mut self, _upload_id: &str) -> Result<Vec<u8>, String> {
         Err("当前宿主未支持图片上传资源".into())

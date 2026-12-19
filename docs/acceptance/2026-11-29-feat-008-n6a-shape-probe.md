@@ -1356,3 +1356,51 @@ Stella/1694717255），一次准入 attach、`login_ok=true`，目标登记群
   （文件最终 update 直接触发精确回读、回读成立即收敛，不以偶发 Promise 延迟否定
   已持久消息），证据包 `feat008-n6c-file-field3-20261219`。
 - 所有失败代次保持 bridge 保留、不重接；历史包仅本机 ignored 保存。
+
+## 2026-12-19 N6b 非 PNG 图片格式离线切片（issue #27，现场待验收）
+
+### 固定格式清单与 wrapper 证据
+
+固定普通图片准入清单为 **PNG / JPEG / GIF / WebP**。证据来自固定私有参考
+`7cf025f` 的静态合同与类型定义（只读，不引入参考代码或新依赖）：
+
+- `packages/snowcat-core/types/msg.ts`：`PicType` 定义 `NEWPIC_JPEG=1000`、
+  `NEWPIC_PNG=1001`、`NEWPIC_WEBP=1002`、`NEWPIC_PROGERSSIV_JPEG=1003`、
+  `NEWPIC_GIF=2000`；`NEWPIC_APNG=2001`、`NEWPIC_SHARPP=1004`、
+  `NEWPIC_BMP=1005` 不在本轮准入清单，继续显式拒绝。
+- `packages/snowcat-core/helper/msg.ts`：发送参考默认 `NEWPIC_JPEG=1000`，
+  当前主动映射为 `gif -> 2000`；Caligo 依检测到的真实 magic 选择扩展名与
+  `picType`（PNG/JPEG 发送 `1000`，GIF `2000`，WebP `1002`），不信任文件名。
+- `packages/snowcat-image-size`：JPEG/GIF/WebP 尺寸解析器形态；Caligo 以纯
+  Rust 有界结构校验实现，不调用外部程序或网络。
+
+### 实现与边界
+
+- **校验/模型**：`image.rs` 限定单文件 ≤128 KiB、边长 ≤32768、像素积 ≤1e8；
+  PNG 复用原 chunk/CRC/IHDR/IDAT/IEND 校验，JPEG 校验 SOI/SOF/SOS/EOI 与
+  尾随数据，GIF 校验头/扩展/图像块/终止符与子块边界，WebP 校验 RIFF 长度、
+  已知块与 VP8/VP8L/VP8X 尺寸；APNG/动画 WebP 与 BMP/TIFF/SVG 等显式
+  `UnsupportedFormat`。`ImageInfo`/`ImageUpload` 携带 `format`（旧记录默认
+  PNG），`ImageDownload` 返回 `image_hex` 并按格式校验字节/尺寸/格式。
+- **按方向/格式独立准入**：新增 `BridgeMsg::ImageCapabilities`（私聊/群聊 ×
+  入站/出站 × 四格式）；缺省 advertisement 仅保留旧 PNG 合同。D8 入站按
+  `picType` 推导格式并拒绝未准入格式；D9 发送、查询回读与 daemon 事件/查询
+  分别按方向与格式门控。未准入或未验格式返回显式 `1404`，不走文本回退。
+- **上传/发送/下载**：`upload_image` 接受四格式 Base64 与 `caligo-upload` 引用；
+  坏文件/坏 Base64/过大 `1400`、不支持格式 `1404`、容量满 `1440`、未知/过期/
+  跨账号 `1404`；资源仍为账号隔离 8 个/1 MiB/10 分钟 TTL。发送脚本按检测格式
+  生成 `<md5>.<ext>` 缓存名与元素 `picType`；查询/下载缓存与临时文件同样按
+  格式扩展名，输出校验字节/尺寸/md5；PNG 的 self-sent `chatType=null` 例外
+  仅保留给 PNG，不借给 JPEG/GIF/WebP。`get_image` 返回 `image.<ext>` 与原始
+  字节，失败仍映射 `1440/1404/1501`。
+- **离线回归**：model 31/31、core lib 101/101、bridge lib 111/111；
+  `wrapper_image_formats` 5/5（D8 入站 4 格式 × 2 会话 × 5 正例、D9 出站同
+  维度 5 正例、格式/会话独立准入负例、坏文件/坏格式/超时/缺失/未准入显式失败、
+  查询下载四格式正例与失败码）；`wrapper_image_contract` 5/5、
+  `wrapper_image_send` 3/3、`wrapper_media_result` 2/2、
+  `capability_query_lab` 17/17、`wrapper_image_chain` 1/1；`./init.sh -Mode all`
+  PASS（docs 15 live docs/764 links，default 576 passed/74 suites，research 636
+  passed/74 suites，0 failed；日志 `target-harness/init-all-image-formats.log`）。
+- **未闭合**：真实 QQ 私聊/群聊各格式 5 正例、实际渲染与缓存行为、真实超时/
+  过期/原生资源寿命仍待现场窗口；未验格式继续拒绝，issue #27 未关闭，
+  `feat-008` 保持 in-progress。

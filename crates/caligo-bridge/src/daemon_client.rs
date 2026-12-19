@@ -901,7 +901,7 @@ fn pop_event_window(
 fn capability_messages<A: crate::host_adapter::HostAdapter>(
     resident: &Resident<A>,
     scope: &caligo_model::capability::QueryScope,
-) -> [BridgeMsg; 2] {
+) -> [BridgeMsg; 3] {
     let (capabilities, (private_text, group_text)) = resident.capability_metadata();
     [
         BridgeMsg::QueryCapabilities {
@@ -932,6 +932,10 @@ fn capability_messages<A: crate::host_adapter::HostAdapter>(
             group_video: resident.supports_video(2),
             private_file: resident.supports_file(1),
             group_file: resident.supports_file(2),
+        },
+        BridgeMsg::ImageCapabilities {
+            scope: scope.clone(),
+            capabilities: resident.image_capabilities(),
         },
     ]
 }
@@ -1218,9 +1222,11 @@ fn session_loop<A: crate::host_adapter::HostAdapter>(
             Ok(CoreToBridgeMsg::DispatchImage { scope,request_id,wire_seq,timeout_ms,chat_type,peer_uin,png }) => {
                 c.dispatches += 1;
                 let valid=scope == query_scope && wire_seq > 0 && (1..=30_000).contains(&timeout_ms)
-                    && matches!(chat_type, 1 | 2) && resident.supports_image(chat_type) && caligo_model::capability::positive_decimal(&peer_uin)
+                    && matches!(chat_type, 1 | 2) && caligo_model::capability::positive_decimal(&peer_uin)
                     && (chat_type == 2 || peer_uin != cfg.account)
-                    && caligo_model::png::dimensions(&png).is_some();
+                    && caligo_model::image::inspect(&png).ok().is_some_and(|metadata| {
+                        resident.image_capabilities().allows_outbound(chat_type, metadata.format)
+                    });
                 if valid && resident.submit(crate::resident::OwnedRequest::SendImage {
                     request_id:request_id.clone(),wire_seq,scope,peer_uin,chat_type,png,
                     deadline:Instant::now()+Duration::from_millis(timeout_ms),
@@ -1684,14 +1690,17 @@ mod tests {
             let [
                 BridgeMsg::QueryCapabilities { revision, scope: query_scope, capabilities },
                 BridgeMsg::SendCapabilities { scope: send_scope, private_text, group_text, private_voice: false, group_voice: false, private_image: false, group_image: false, .. },
+                BridgeMsg::ImageCapabilities { scope: image_scope, capabilities: image_capabilities },
             ] = capability_messages(&resident, &expected_scope) else {
-                panic!("query and send capability announcements missing");
+                panic!("query, send and image capability announcements missing");
             };
             assert_eq!(revision, CAPABILITY_QUERY_REVISION);
             assert_eq!(query_scope, expected_scope);
             assert_eq!(send_scope, expected_scope);
+            assert_eq!(image_scope, expected_scope);
             assert_eq!(capabilities, queries);
             assert_eq!((private_text, group_text), sends);
+            assert_eq!(image_capabilities, caligo_model::image::ImageCapabilities::default());
         }
     }
 }

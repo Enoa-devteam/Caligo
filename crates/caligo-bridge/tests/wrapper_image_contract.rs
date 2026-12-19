@@ -21,6 +21,7 @@ fn query(download: bool, chat_type: u32, peer: &str, sender: &str) -> HostQuery 
             sender_uin: sender.into(),
             message_id: "90071992547409939999".into(),
             element_id: "9007199254740994".into(),
+            format: caligo_model::image::ImageFormat::Png,
         }
     } else {
         HostQuery::ImageInfo {
@@ -29,6 +30,7 @@ fn query(download: bool, chat_type: u32, peer: &str, sender: &str) -> HostQuery 
             sender_uin: sender.into(),
             message_id: "90071992547409939999".into(),
             element_id: "9007199254740994".into(),
+            format: caligo_model::image::ImageFormat::Png,
         }
     }
 }
@@ -277,7 +279,7 @@ function finish(data=png,extra={}){const target=requested;fs.writeFileSync(targe
   assert.equal(call(poll).status,'rejected');assert.equal(fs.existsSync(path.dirname(rejectPath)),false);
   mode='reject';await begin();assert.equal(call(poll).status,'invalid_response');assert.equal(call(start).code,409);finish();
   mode='sync';await begin();const success=call(poll);assert.equal(success.status,'success');
-  assert.equal(success.data.data.png_hex,png.toString('hex'));assert.equal(fs.existsSync(path.dirname(requested)),false);
+  assert.equal(success.data.data.image_hex,png.toString('hex'));assert.equal(fs.existsSync(path.dirname(requested)),false);
   chatType=2;peerUid=peerUin='30003';mode='pending';
   mutate=m=>m.peerUin='999';await begin(group);assert.equal(call(poll).status,'rejected');assert.equal(call(poll).code,404);mutate=m=>{};
   await begin(group);finish();assert.equal(call(poll).data.data.info.chat_type,2);
@@ -285,7 +287,7 @@ function finish(data=png,extra={}){const target=requested;fs.writeFileSync(targe
   mutate=m=>m.sendStatus=1;await begin(sent);assert.equal(call(poll).status,'rejected');assert.equal(call(poll).code,404);mutate=m=>{};
   mode='sync';mutate=m=>m.elements[0].picElement.picType=1000;
   await begin(sent);const own=call(poll);assert.equal(own.data.data.info.sender_uin,'10001');
-  assert.equal(own.data.data.info.pic_type,1000);assert.equal(own.data.data.png_hex,png.toString('hex'));mutate=m=>{};
+  assert.equal(own.data.data.info.pic_type,1000);assert.equal(own.data.data.image_hex,png.toString('hex'));mutate=m=>{};
   mode='pending';mutate=m=>m.elements[0].picElement.picType=1000;
   await begin(sentPilot);fs.writeFileSync(cachePath,png);
   for(const wrong of [{msgId:'wrong'},{msgElementId:'wrong'},{chatType:undefined},{chatType:'1'},
@@ -325,7 +327,7 @@ function finish(data=png,extra={}){const target=requested;fs.writeFileSync(targe
   listener.onRichMediaDownloadComplete(complete({filePath:cachePath,chatType:null}));
   const ownGroup=call(poll);assert.equal(ownGroup.status,'success','pinned self-sent group PNG cached callback may have chatType=null');
   assert.equal(ownGroup.data.data.info.chat_type,2);assert.equal(ownGroup.data.data.info.peer_uid,'30003');
-  assert.equal(ownGroup.data.data.png_hex,png.toString('hex'));assert.equal(fs.existsSync(cachePath),true);
+  assert.equal(ownGroup.data.data.image_hex,png.toString('hex'));assert.equal(fs.existsSync(cachePath),true);
   assert.equal(fs.existsSync(path.dirname(requested)),false);
   await begin(sentGroup);listener.onRichMediaDownloadComplete(complete({filePath:cachePath,chatType:null}));
   assert.equal(call(poll).status,'pending','unverified group profile keeps strict chat');
@@ -390,7 +392,7 @@ function finish(data=png,extra={}){const target=requested;fs.writeFileSync(targe
     else {
         panic!("owned PNG missing")
     };
-    assert_eq!(download.png_hex.len(), download.info.size as usize * 2);
+    assert_eq!(download.image_hex.len(), download.info.size as usize * 2);
     let mut wrong = download;
     wrong.info.width = 2;
     assert!(QueryData::ImageDownload(wrong)

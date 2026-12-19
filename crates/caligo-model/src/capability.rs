@@ -118,13 +118,14 @@ pub enum HostQuery {
         message_id: String,
         element_id: String,
     },
-    /// One ordinary PNG element, identified by its exact conversation and sender.
+    /// One admitted image element, identified by its exact conversation, sender and format.
     ImageInfo {
         chat_type: u32,
         peer_uid: String,
         sender_uin: String,
         message_id: String,
         element_id: String,
+        format: crate::image::ImageFormat,
     },
     ImageDownload {
         chat_type: u32,
@@ -132,6 +133,7 @@ pub enum HostQuery {
         sender_uin: String,
         message_id: String,
         element_id: String,
+        format: crate::image::ImageFormat,
     },
 }
 
@@ -249,6 +251,7 @@ impl HostQuery {
                 sender_uin,
                 message_id,
                 element_id,
+                format: _,
             }
             | Self::ImageDownload {
                 chat_type,
@@ -256,6 +259,7 @@ impl HostQuery {
                 sender_uin,
                 message_id,
                 element_id,
+                format: _,
             } if !match *chat_type {
                 1 => native_uid(peer_uid),
                 2 => positive_decimal(peer_uid),
@@ -426,6 +430,9 @@ pub struct ImageInfo {
     pub width: u32,
     pub height: u32,
     pub pic_type: u32,
+    /// Admitted ordinary format. Older PNG-only stores default to PNG.
+    #[serde(default)]
+    pub format: crate::image::ImageFormat,
     /// Native media id when the wrapper exposes one. It is metadata, not part
     /// of message identity; older stores may omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -444,6 +451,7 @@ impl ImageInfo {
             && self.width == other.width
             && self.height == other.height
             && self.pic_type == other.pic_type
+            && self.format == other.format
             && match (&self.file_uuid, &other.file_uuid) {
                 (Some(left), Some(right)) => left == right,
                 _ => true,
@@ -456,6 +464,7 @@ impl ImageInfo {
             sender_uin,
             message_id,
             element_id,
+            format,
         }
         | HostQuery::ImageDownload {
             chat_type,
@@ -463,6 +472,7 @@ impl ImageInfo {
             sender_uin,
             message_id,
             element_id,
+            format,
         }) = query
         else {
             return false;
@@ -470,7 +480,7 @@ impl ImageInfo {
         query.validate().is_ok()
             && self.chat_type == *chat_type
             && self.sender_uin == *sender_uin
-            && self.size >= 33
+            && self.size >= self.format.min_bytes()
             && self.peer_uid == *peer_uid
             && self.message_id == *message_id
             && self.element_id == *element_id
@@ -480,7 +490,8 @@ impl ImageInfo {
                 .md5
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-            && matches!(self.pic_type, 1000 | 1001)
+            && self.format == *format
+            && self.format.accepts_pic_type(self.pic_type)
             && (1..=32768).contains(&self.width)
             && (1..=32768).contains(&self.height)
             && self.file_uuid.as_ref().is_none_or(|id| {
@@ -727,13 +738,30 @@ pub struct ImageUpload {
     pub sha256: String,
     pub width: u32,
     pub height: u32,
+    pub format: crate::image::ImageFormat,
     pub created_at_unix_ms: u64,
     pub expires_at_unix_ms: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageUploadError {
+    /// Bad magic, truncated or malformed image bytes.
+    Invalid,
+    /// Recognized but unverified image format (BMP/APNG/SharpP/etc).
+    UnsupportedFormat,
+    /// Input exceeds the admitted byte bound.
+    TooLarge,
+    /// This host does not implement image upload.
+    Unsupported,
+    /// Upload store capacity is exhausted.
+    Capacity,
+    /// Upload store lock/storage unavailable.
+    Storage,
+}
+
 pub const MAX_IMAGE_UPLOADS: usize = 8;
 pub const IMAGE_UPLOAD_TTL_MS: u64 = 10 * 60 * 1000;
-pub const MAX_IMAGE_UPLOAD_TOTAL_BYTES: usize = MAX_IMAGE_UPLOADS * crate::png::MAX_SEND_BYTES;
+pub const MAX_IMAGE_UPLOAD_TOTAL_BYTES: usize = MAX_IMAGE_UPLOADS * crate::image::MAX_SEND_BYTES;
 
 pub fn image_upload_id(value: &str) -> bool {
     value.len() <= 128 && value.starts_with("caligo-upload:")
@@ -743,15 +771,48 @@ pub fn image_upload_id(value: &str) -> bool {
 #[serde(deny_unknown_fields)]
 pub struct ImageDownload {
     pub info: ImageInfo,
-    pub png_hex: String,
+    pub image_hex: String,
+}
+
+fn direction_pic_type_valid(info: &ImageInfo, account: &str) -> bool {
+    if info.sender_uin == account {
+        info.format.accepts_self_pic_type(info.pic_type)
+    } else {
+        info.format.accepts_inbound_pic_type(info.pic_type)
+    }
+}
+
+fn image_hex_bytes(download: &ImageDownload) -> Option<Vec<u8>> {
+    let length = download.info.size as usize;
+    if download.image_hex.len() != length.checked_mul(2)?
+        || !download.image_hex.is_ascii()
+    {
+        return None;
+    }
+    if !download
+        .image_hex
+        .bytes()
+        .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    {
+        return None;
+    }
+    (0..download.image_hex.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&download.image_hex[index..index + 2], 16).ok())
+        .collect()
 }
 
 impl ImageDownload {
-    fn valid_png_header(&self) -> bool {
-        self.png_hex.len() >= 66
-            && self.png_hex.starts_with("89504e470d0a1a0a0000000d49484452")
-            && u32::from_str_radix(&self.png_hex[32..40], 16) == Ok(self.info.width)
-            && u32::from_str_radix(&self.png_hex[40..48], 16) == Ok(self.info.height)
+    fn valid_payload(&self) -> bool {
+        let Some(bytes) = image_hex_bytes(self) else {
+            return false;
+        };
+        let Ok(metadata) = crate::image::inspect(&bytes) else {
+            return false;
+        };
+        metadata.format == self.info.format
+            && metadata.width == self.info.width
+            && metadata.height == self.info.height
     }
 }
 
@@ -835,17 +896,13 @@ impl QueryData {
             }
             (HostQuery::UidToUin { .. }, Self::Uin(uin)) => positive_decimal(uin),
             (HostQuery::ImageInfo { .. }, Self::ImageInfo(info)) => {
-                info.matches(query, MAX_IMAGE_BYTES) && (info.pic_type == 1001 || info.sender_uin == scope.account)
+                info.matches(query, MAX_IMAGE_BYTES)
+                    && direction_pic_type_valid(info, &scope.account)
             }
             (HostQuery::ImageDownload { .. }, Self::ImageDownload(download)) => {
                 download.info.matches(query, MAX_IMAGE_DOWNLOAD_BYTES)
-                    && (download.info.pic_type == 1001 || download.info.sender_uin == scope.account)
-                    && download.png_hex.len() == download.info.size as usize * 2
-                    && download
-                        .png_hex
-                        .bytes()
-                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-                    && download.valid_png_header()
+                    && direction_pic_type_valid(&download.info, &scope.account)
+                    && download.valid_payload()
             }
             (
                 HostQuery::VoiceInfo {
@@ -999,5 +1056,99 @@ mod tests {
         let empty = QueryData::FriendList(vec![]);
         assert!(empty.validate_for(&HostQuery::FriendList, &scope).is_ok());
         assert!(empty.validate_for(&HostQuery::GroupList, &scope).is_err());
+    }
+
+    #[test]
+    fn image_format_direction_and_legacy_defaults_are_enforced() {
+        use crate::image::ImageFormat;
+        let scope = QueryScope {
+            account: "10001".into(),
+            host_nonce: 1,
+            session_generation: 1,
+            connection_epoch: 2,
+        };
+        let base = ImageInfo {
+            chat_type: 1,
+            peer_uid: "u_peer".into(),
+            sender_uin: "20002".into(),
+            message_id: "100".into(),
+            element_id: "200".into(),
+            size: 36,
+            md5: "0123456789abcdef0123456789abcdef".into(),
+            width: 1,
+            height: 1,
+            pic_type: 1000,
+            format: ImageFormat::Jpeg,
+            file_uuid: None,
+        };
+        let query = |format, sender_uin: &str| HostQuery::ImageInfo {
+            chat_type: 1,
+            peer_uid: "u_peer".into(),
+            sender_uin: sender_uin.into(),
+            message_id: "100".into(),
+            element_id: "200".into(),
+            format,
+        };
+        assert!(QueryData::ImageInfo(base.clone())
+            .validate_for(&query(ImageFormat::Jpeg, "20002"), &scope)
+            .is_ok());
+        let mut foreign_png = base.clone();
+        foreign_png.format = ImageFormat::Png;
+        foreign_png.pic_type = 1000;
+        assert!(QueryData::ImageInfo(foreign_png)
+            .validate_for(&query(ImageFormat::Png, "20002"), &scope)
+            .is_err());
+        let mut self_png = base.clone();
+        self_png.sender_uin = "10001".into();
+        self_png.format = ImageFormat::Png;
+        self_png.pic_type = 1000;
+        assert!(QueryData::ImageInfo(self_png)
+            .validate_for(&query(ImageFormat::Png, "10001"), &scope)
+            .is_ok());
+        let mut wrong_format = base.clone();
+        assert!(QueryData::ImageInfo(wrong_format.clone())
+            .validate_for(&query(ImageFormat::Webp, "20002"), &scope)
+            .is_err());
+        wrong_format.format = ImageFormat::Gif;
+        wrong_format.pic_type = 2000;
+        assert!(QueryData::ImageInfo(wrong_format)
+            .validate_for(&query(ImageFormat::Gif, "20002"), &scope)
+            .is_ok());
+        let legacy: ImageInfo = serde_json::from_value(serde_json::json!({
+            "chat_type":1,"peer_uid":"u_peer","sender_uin":"20002","message_id":"100",
+            "element_id":"200","size":70,"md5":"e605ef58c3bb5f33463782ab90d58295",
+            "width":1,"height":1,"pic_type":1001
+        }))
+        .unwrap();
+        assert_eq!(legacy.format, ImageFormat::Png);
+        assert!(QueryData::ImageInfo(legacy)
+            .validate_for(&query(ImageFormat::Png, "20002"), &scope)
+            .is_ok());
+
+        let webp_hex = "524946461c000000574542505650384c0f0000002f000000000710fd8ffe0722a2ff0100";
+        let mut webp = base;
+        webp.format = ImageFormat::Webp;
+        webp.pic_type = 1002;
+        webp.size = 36;
+        let download_query = HostQuery::ImageDownload {
+            chat_type: 1,
+            peer_uid: "u_peer".into(),
+            sender_uin: "20002".into(),
+            message_id: "100".into(),
+            element_id: "200".into(),
+            format: ImageFormat::Webp,
+        };
+        let good = ImageDownload {
+            info: webp.clone(),
+            image_hex: webp_hex.into(),
+        };
+        assert!(QueryData::ImageDownload(good.clone())
+            .validate_for(&download_query, &scope)
+            .is_ok());
+        let mut wrong_bytes = good;
+        wrong_bytes.image_hex = "474946383761010001008000000000000000002c000000000100010000080400010404003b".into();
+        assert!(QueryData::ImageDownload(wrong_bytes)
+            .validate_for(&download_query, &scope)
+            .is_err());
     }
 }

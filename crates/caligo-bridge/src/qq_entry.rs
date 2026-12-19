@@ -1205,9 +1205,12 @@ impl crate::host_adapter::HostAdapter for QqOwnerAdapter {
             }
             // D8:真实监听器接线(K3 现场验证脚本,经 V8 阶梯执行;
             // 零 current / 轮转点条件不满足时显式失败,由调用方重试)。
-            HostOp::ListenerAdd => match crate::qq_v8::start_listener_with_voice(
-                self.voice_profile.then_some(self.account.as_str()),
-            ) {
+            HostOp::ListenerAdd => {
+                let image_capabilities = crate::host_adapter::HostAdapter::image_capabilities(self);
+                match crate::qq_v8::start_listener_with_voice(
+                    self.voice_profile.then_some(self.account.as_str()),
+                    self.voice_profile.then_some(&image_capabilities),
+                ) {
                 Ok(s) if s.starts_with("ARMED") => {
                     let token = s
                         .split("lidRet=")
@@ -1225,11 +1228,12 @@ impl crate::host_adapter::HostAdapter for QqOwnerAdapter {
                     append_stage_simple("listener_err", false, &s);
                     Err(HostError::Native { code: 1 })
                 }
-                Err(e) => {
-                    append_stage_simple("listener_v8_err", false, &format!("{e:?}"));
-                    match e {
-                        crate::qq_v8::V8Error::NoCurrentContext => Err(HostError::NoCurrentContext),
-                        _ => Err(HostError::EnvInvalid),
+                    Err(e) => {
+                        append_stage_simple("listener_v8_err", false, &format!("{e:?}"));
+                        match e {
+                            crate::qq_v8::V8Error::NoCurrentContext => Err(HostError::NoCurrentContext),
+                            _ => Err(HostError::EnvInvalid),
+                        }
                     }
                 }
             },
@@ -1487,6 +1491,14 @@ impl crate::host_adapter::HostAdapter for QqOwnerAdapter {
     }
 
     fn supports_image(&self, chat_type: u32) -> bool { self.voice_profile && matches!(chat_type,1|2) }
+
+    fn image_capabilities(&self) -> caligo_model::image::ImageCapabilities {
+        if self.voice_profile {
+            caligo_model::image::ImageCapabilities::all()
+        } else {
+            caligo_model::image::ImageCapabilities::default()
+        }
+    }
 
     fn supports_video(&self, chat_type: u32) -> bool { self.voice_profile && matches!(chat_type,1|2) }
 

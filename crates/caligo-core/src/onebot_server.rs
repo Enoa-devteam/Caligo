@@ -159,26 +159,45 @@ impl SendSink for DaemonSendSink {
         self.wait_for_receipt(&request_id, &target)
     }
 
-    fn send_image(&mut self, target: SendTarget, png: Vec<u8>) -> Result<SendDisposition, String> {
+    fn send_image(&mut self, target: SendTarget, image: Vec<u8>) -> Result<SendDisposition, String> {
         let (kind, peer, chat_type) = match target {
             SendTarget::Private { user_id } => (SessionKind::Private, user_id, 1),
             SendTarget::Group { group_id } => (SessionKind::Group, group_id, 2),
         };
-        if !self.daemon.supports_image(chat_type) {
+        let metadata = match caligo_model::image::inspect(&image) {
+            Ok(metadata) => metadata,
+            Err(caligo_model::image::ImageError::UnsupportedFormat) => {
+                return Ok(SendDisposition::Unsupported {
+                    reason: "图片格式不受支持".into(),
+                })
+            }
+            Err(_) => {
+                return Ok(SendDisposition::Unsupported {
+                    reason: "图片内容无效或超出大小上限".into(),
+                })
+            }
+        };
+        if !self.daemon.supports_image_format(chat_type, metadata.format) {
             return Ok(SendDisposition::Unsupported {
-                reason: "当前宿主未声明绑定会话的图片发送能力".into(),
+                reason: format!(
+                    "当前宿主未声明绑定会话的 {} 图片发送能力",
+                    metadata.format.as_str()
+                ),
             });
         }
         let peer = peer.to_string();
         let target = SessionKey::new(&self.daemon.config.account, kind, &peer);
         let request_id = self
             .daemon
-            .submit_image(kind, &peer, png, SEND_DEADLINE_MS)?;
+            .submit_image(kind, &peer, image, SEND_DEADLINE_MS)?;
         self.wait_for_receipt(&request_id, &target)
     }
 
-    fn upload_image(&mut self, png: Vec<u8>) -> Result<caligo_model::capability::ImageUpload, String> {
-        self.daemon.upload_image(png)
+    fn upload_image(
+        &mut self,
+        image: Vec<u8>,
+    ) -> Result<caligo_model::capability::ImageUpload, caligo_model::capability::ImageUploadError> {
+        self.daemon.upload_image(image)
     }
 
     fn resolve_image_upload(&mut self, upload_id: &str) -> Result<Vec<u8>, String> {

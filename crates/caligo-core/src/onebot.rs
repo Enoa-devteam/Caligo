@@ -165,7 +165,7 @@ impl ActionInputSchema {
             ]
         });
         if matches!(self, Self::GroupMessage | Self::PrivateMessage | Self::Message) {
-            message["description"] = Value::from("Literal text, text segments, face segments, one mention/reply segment set, one Ark json card, one markdown card, one merged-forward node set, one Tencent SILK v3 record, one ordinary PNG image, one bounded MP4 video, or one bounded ordinary file");
+            message["description"] = Value::from("Literal text, text segments, face segments, one mention/reply segment set, one Ark json card, one markdown card, one merged-forward node set, one Tencent SILK v3 record, one ordinary PNG/JPEG/GIF/WebP image, one bounded MP4 video, or one bounded ordinary file");
             message["anyOf"].as_array_mut().unwrap().push(serde_json::json!({
                 "type":"array", "minItems":1, "maxItems":64, "items":{
                     "type":"object", "required":["type","data"],
@@ -188,7 +188,7 @@ impl ActionInputSchema {
             let mut image = message["anyOf"][3].clone();
             image["items"]["properties"]["type"]["const"] = Value::from("image");
             image["items"]["properties"]["data"]["properties"]["file"]["maxLength"] =
-                Value::from(9 + 4*caligo_model::png::MAX_SEND_BYTES.div_ceil(3));
+                Value::from(9 + 4*caligo_model::image::MAX_SEND_BYTES.div_ceil(3));
             message["anyOf"].as_array_mut().unwrap().push(image);
             let mut video = message["anyOf"][3].clone();
             video["items"]["properties"]["type"]["const"] = Value::from("video");
@@ -312,8 +312,8 @@ impl ActionInputSchema {
             Self::ImageUpload => {
                 schema["properties"] = serde_json::json!({
                     "file":{"type":"string", "pattern":"^base64://",
-                        "maxLength":9 + 4*caligo_model::png::MAX_SEND_BYTES.div_ceil(3),
-                        "description":"Bounded ordinary PNG in Base64; upload is separate from send"}
+                        "maxLength":9 + 4*caligo_model::image::MAX_SEND_BYTES.div_ceil(3),
+                        "description":"Bounded ordinary PNG/JPEG/GIF/WebP in Base64; unsupported formats are rejected explicitly"}
                 });
                 schema["required"] = serde_json::json!(["file"]);
             }
@@ -987,24 +987,28 @@ fn send_payload(
             let Some(file) = item.get("data").and_then(|data| data.get("file")).and_then(Value::as_str) else {
                 return ActionResponse::failed(RET_BAD_PARAMS, "图片 file 须为 base64:// 或 caligo-upload 标识", echo);
             };
-            if let Some(encoded) = file.strip_prefix("base64://") {
-                let Some(png) = Some(encoded)
-                    .filter(|encoded| encoded.len() <= 4 * caligo_model::png::MAX_SEND_BYTES.div_ceil(3))
-                    .and_then(|encoded| STANDARD.decode(encoded).ok())
-                    .filter(|bytes| caligo_model::png::dimensions(bytes).is_some())
-                else {
-                    return ActionResponse::failed(RET_BAD_PARAMS, "图片 file 须为有界普通 PNG Base64", echo);
-                };
-                return dispatch_send(echo, sink.send_image(target, png), allow_async);
-            }
-            if caligo_model::capability::image_upload_id(file) {
-                let png = match sink.resolve_image_upload(file) {
-                    Ok(png) => png,
+            let bytes = if file.starts_with("base64://") {
+                match decode_image_base64(file) {
+                    Ok(bytes) => bytes,
+                    Err((retcode, wording)) => return ActionResponse::failed(retcode, wording, echo),
+                }
+            } else if caligo_model::capability::image_upload_id(file) {
+                match sink.resolve_image_upload(file) {
+                    Ok(bytes) => match caligo_model::image::inspect(&bytes) {
+                        Ok(_) => bytes,
+                        Err(caligo_model::image::ImageError::UnsupportedFormat) => {
+                            return ActionResponse::failed(RET_UNSUPPORTED, "图片格式不受支持", echo)
+                        }
+                        Err(_) => {
+                            return ActionResponse::failed(RET_BAD_PARAMS, "图片内容无效或超出大小上限", echo)
+                        }
+                    },
                     Err(reason) => return ActionResponse::failed(RET_UNSUPPORTED, &reason, echo),
-                };
-                return dispatch_send(echo, sink.send_image(target, png), allow_async);
-            }
-            return ActionResponse::failed(RET_BAD_PARAMS, "图片 file 须为 base64:// 或 caligo-upload 标识", echo);
+                }
+            } else {
+                return ActionResponse::failed(RET_BAD_PARAMS, "图片 file 须为 base64:// 或 caligo-upload 标识", echo);
+            };
+            return dispatch_send(echo, sink.send_image(target, bytes), allow_async);
         }
         if item.get("type").and_then(Value::as_str) == Some("video") {
             let Some(data) = item.get("data").and_then(Value::as_object) else {
@@ -1212,7 +1216,9 @@ fn query_response_with_voice(
                 if let Some(expected) = image {
                     if let Some(bytes) = image_bytes(expected, download) {
                         return ActionResponse::ok(serde_json::json!({
-                            "file_size":bytes.len().to_string(), "file_name":"image.png", "base64":STANDARD.encode(bytes)
+                            "file_size":bytes.len().to_string(),
+                            "file_name":format!("image.{}", expected.format.extension()),
+                            "base64":STANDARD.encode(bytes)
                         }), echo);
                     }
                 }
@@ -1331,14 +1337,28 @@ fn get_record(params: &Value, store: &dyn StoreReader, queries: &dyn QueryBacken
     query_response_with_voice(query, queries, echo, Some((&info, format)), None)
 }
 
-fn image_bytes(expected: &caligo_model::capability::ImageInfo, download: caligo_model::capability::ImageDownload) -> Option<Vec<u8>> {
-    if !download.info.same_media(expected) || expected.size > caligo_model::capability::MAX_IMAGE_DOWNLOAD_BYTES
-        || download.png_hex.len() != expected.size as usize * 2 || !download.png_hex.is_ascii() { return None; }
-    let bytes = (0..download.png_hex.len()).step_by(2)
-        .map(|i| u8::from_str_radix(&download.png_hex[i..i+2],16).ok()).collect::<Option<Vec<_>>>()?;
-    if bytes.len() < 33 || &bytes[..16] != b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"
-        || u32::from_be_bytes(bytes[16..20].try_into().ok()?) != expected.width
-        || u32::from_be_bytes(bytes[20..24].try_into().ok()?) != expected.height { return None; }
+fn image_bytes(
+    expected: &caligo_model::capability::ImageInfo,
+    download: caligo_model::capability::ImageDownload,
+) -> Option<Vec<u8>> {
+    if !download.info.same_media(expected)
+        || expected.size > caligo_model::capability::MAX_IMAGE_DOWNLOAD_BYTES
+        || download.image_hex.len() != expected.size as usize * 2
+        || !download.image_hex.is_ascii()
+    {
+        return None;
+    }
+    let bytes = (0..download.image_hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&download.image_hex[i..i + 2], 16).ok())
+        .collect::<Option<Vec<_>>>()?;
+    let metadata = caligo_model::image::inspect(&bytes).ok()?;
+    if metadata.format != expected.format
+        || metadata.width != expected.width
+        || metadata.height != expected.height
+    {
+        return None;
+    }
     Some(bytes)
 }
 
@@ -1355,31 +1375,84 @@ fn get_image(params: &Value, store: &dyn StoreReader, queries: &dyn QueryBackend
     if info.size > caligo_model::capability::MAX_IMAGE_DOWNLOAD_BYTES {
         return ActionResponse::failed(RET_UNSUPPORTED,"图片超过当前下载上限",echo);
     }
-    let query = HostQuery::ImageDownload { chat_type:info.chat_type, peer_uid:info.peer_uid.clone(),
-        sender_uin:info.sender_uin.clone(), message_id:info.message_id.clone(), element_id:info.element_id.clone() };
+    let query = HostQuery::ImageDownload {
+        chat_type: info.chat_type,
+        peer_uid: info.peer_uid.clone(),
+        sender_uin: info.sender_uin.clone(),
+        message_id: info.message_id.clone(),
+        element_id: info.element_id.clone(),
+        format: info.format,
+    };
     query_response_with_voice(query,queries,echo,None,Some(&info))
+}
+
+fn decode_image_base64(file: &str) -> Result<Vec<u8>, (i32, &'static str)> {
+    let encoded = file
+        .strip_prefix("base64://")
+        .ok_or((RET_BAD_PARAMS, "图片 file 须为 base64:// 或 caligo-upload 标识"))?;
+    if encoded.len() > 4 * caligo_model::image::MAX_SEND_BYTES.div_ceil(3) {
+        return Err((RET_BAD_PARAMS, "图片 Base64 超出大小上限"));
+    }
+    let bytes = STANDARD
+        .decode(encoded)
+        .map_err(|_| (RET_BAD_PARAMS, "图片 Base64 无效"))?;
+    if bytes.len() > caligo_model::image::MAX_SEND_BYTES {
+        return Err((RET_BAD_PARAMS, "图片超过大小上限"));
+    }
+    match caligo_model::image::inspect(&bytes) {
+        Ok(_) => Ok(bytes),
+        Err(caligo_model::image::ImageError::UnsupportedFormat) => {
+            Err((RET_UNSUPPORTED, "图片格式不受支持"))
+        }
+        Err(caligo_model::image::ImageError::TooLarge) => {
+            Err((RET_BAD_PARAMS, "图片超过大小上限"))
+        }
+        Err(caligo_model::image::ImageError::Invalid) => {
+            Err((RET_BAD_PARAMS, "图片内容无效或已损坏"))
+        }
+    }
+}
+
+fn image_upload_response(
+    result: Result<
+        caligo_model::capability::ImageUpload,
+        caligo_model::capability::ImageUploadError,
+    >,
+    echo: Value,
+) -> ActionResponse {
+    use caligo_model::capability::ImageUploadError as Error;
+    match result {
+        Ok(upload) => ActionResponse::ok(serde_json::to_value(upload).unwrap_or(Value::Null), echo),
+        Err(Error::Invalid) => {
+            ActionResponse::failed(RET_BAD_PARAMS, "上传图片内容无效或已损坏", echo)
+        }
+        Err(Error::UnsupportedFormat) => {
+            ActionResponse::failed(RET_UNSUPPORTED, "上传图片格式不受支持", echo)
+        }
+        Err(Error::TooLarge) => {
+            ActionResponse::failed(RET_BAD_PARAMS, "上传图片超出大小上限", echo)
+        }
+        Err(Error::Unsupported) => {
+            ActionResponse::failed(RET_UNSUPPORTED, "当前宿主未支持图片上传", echo)
+        }
+        Err(Error::Capacity) => {
+            ActionResponse::failed(RET_BAD_REQUEST, "图片上传资源容量已满", echo)
+        }
+        Err(Error::Storage) => {
+            ActionResponse::failed(RET_BAD_REQUEST, "图片上传资源不可用", echo)
+        }
+    }
 }
 
 fn upload_image(params: &Value, sink: &mut dyn SendSink, echo: Value) -> ActionResponse {
     let Some(file) = params.get("file").and_then(Value::as_str) else {
-        return ActionResponse::failed(RET_BAD_PARAMS, "上传 file 必须是 base64:// PNG", echo);
+        return ActionResponse::failed(RET_BAD_PARAMS, "上传 file 必须是 base64:// 普通图片", echo);
     };
-    let Some(encoded) = file.strip_prefix("base64://") else {
-        return ActionResponse::failed(RET_BAD_PARAMS, "上传 file 必须是 base64:// PNG", echo);
+    let bytes = match decode_image_base64(file) {
+        Ok(bytes) => bytes,
+        Err((retcode, wording)) => return ActionResponse::failed(retcode, wording, echo),
     };
-    if encoded.len() > 4 * caligo_model::png::MAX_SEND_BYTES.div_ceil(3) {
-        return ActionResponse::failed(RET_BAD_PARAMS, "上传 PNG 超出大小上限", echo);
-    }
-    let Some(png) = STANDARD.decode(encoded).ok() else {
-        return ActionResponse::failed(RET_BAD_PARAMS, "上传 PNG Base64 无效", echo);
-    };
-    if caligo_model::png::dimensions(&png).is_none() {
-        return ActionResponse::failed(RET_BAD_PARAMS, "上传内容不是有界普通 PNG", echo);
-    }
-    match sink.upload_image(png) {
-        Ok(upload) => ActionResponse::ok(serde_json::to_value(upload).unwrap_or(Value::Null), echo),
-        Err(reason) => ActionResponse::failed(RET_BAD_REQUEST, &reason, echo),
-    }
+    image_upload_response(sink.upload_image(bytes), echo)
 }
 
 fn delete_image_upload(params: &Value, sink: &mut dyn SendSink, echo: Value) -> ActionResponse {
@@ -1752,7 +1825,8 @@ mod tests {
         fn image_info(&self, file: &str) -> Option<caligo_model::capability::ImageInfo> {
             (file == "caligo-image:10001:42").then(|| caligo_model::capability::ImageInfo {
                 chat_type:1, peer_uid:"u_friend".into(),sender_uin:"20002".into(),message_id:"100".into(),
-                element_id:"200".into(),size:70,md5:"e605ef58c3bb5f33463782ab90d58295".into(),width:1,height:1,pic_type:1001,file_uuid:None,
+                element_id:"200".into(),size:70,md5:"e605ef58c3bb5f33463782ab90d58295".into(),width:1,height:1,pic_type:1001,
+                format:caligo_model::image::ImageFormat::Png,file_uuid:None,
             })
         }
         fn voice_info(&self, file: &str) -> Option<VoiceInfo> {
@@ -1851,13 +1925,17 @@ mod tests {
             self.0.push(payload.clone());
             Ok(SendDisposition::Confirmed { message_id: 42 })
         }
-        fn upload_image(&mut self, png: Vec<u8>) -> Result<caligo_model::capability::ImageUpload, String> {
+        fn upload_image(
+            &mut self,
+            png: Vec<u8>,
+        ) -> Result<caligo_model::capability::ImageUpload, caligo_model::capability::ImageUploadError> {
             Ok(caligo_model::capability::ImageUpload {
                 upload_id: "caligo-upload:10001:0123456789abcdef0123456789abcdef".into(),
                 size: png.len() as u32,
                 sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
                 width: 1,
                 height: 1,
+                format: caligo_model::image::ImageFormat::Png,
                 created_at_unix_ms: 1,
                 expires_at_unix_ms: 2,
             })
@@ -1986,7 +2064,7 @@ mod tests {
                 HostQuery::ExactVoiceDownload { .. } => return QueryOutcome::Unsupported,
                 HostQuery::ImageDownload { .. } => QueryData::ImageDownload(caligo_model::capability::ImageDownload {
                     info:FakeStore.image_info("caligo-image:10001:42").unwrap(),
-                    png_hex:"89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63105432fe0f000214016604e0de7f0000000049454e44ae426082".into(),
+                    image_hex:"89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63105432fe0f000214016604e0de7f0000000049454e44ae426082".into(),
                 }),
                 _ => panic!("unexpected public query"),
             })
@@ -3062,6 +3140,297 @@ mod tests {
     }
 
     #[test]
+    fn get_image_roundtrips_each_format_and_maps_explicit_failures() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use caligo_model::capability::{ImageDownload, ImageInfo};
+        use caligo_model::image::ImageFormat;
+        struct FormatStore(ImageInfo);
+        impl StoreReader for FormatStore {
+            fn get_msg(&self, _: i32) -> Option<StoredMessageView> {
+                None
+            }
+            fn login_info(&self) -> Option<(u64, String)> {
+                None
+            }
+            fn online_status(&self) -> Option<bool> {
+                None
+            }
+            fn image_info(&self, file: &str) -> Option<ImageInfo> {
+                (file == "caligo-image:10001:42").then(|| self.0.clone())
+            }
+        }
+        struct FormatQueries {
+            info: ImageInfo,
+            bytes: Vec<u8>,
+            outcome: Option<QueryOutcome>,
+        }
+        impl QueryBackend for FormatQueries {
+            fn query_host(&self, query: HostQuery, _: Duration) -> QueryOutcome {
+                if let Some(outcome) = &self.outcome {
+                    return outcome.clone();
+                }
+                let HostQuery::ImageDownload { format, .. } = query else {
+                    panic!("expected image download")
+                };
+                assert_eq!(format, self.info.format);
+                QueryOutcome::Success(QueryData::ImageDownload(ImageDownload {
+                    info: self.info.clone(),
+                    image_hex: self
+                        .bytes
+                        .iter()
+                        .map(|byte| format!("{byte:02x}"))
+                        .collect(),
+                }))
+            }
+        }
+        let cases = [
+            (
+                ImageFormat::Png,
+                1001,
+                "png",
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMQVDL+DwACFAFmBODefwAAAABJRU5ErkJggg==",
+            ),
+            (
+                ImageFormat::Jpeg,
+                1000,
+                "jpg",
+                "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDACgcHiMeGSgjISMtKygwPGRBPDc3PHtYXUlkkYCZlo+AjIqgtObDoKrarYqMyP/L2u71////m8H////6/+b9//j/2wBDASstLTw1PHZBQXb4pYyl+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAT/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABAX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCUAdYf/9k=",
+            ),
+            (
+                ImageFormat::Gif,
+                2000,
+                "gif",
+                "R0lGODdhAQABAIAAAAAAAAAAACwAAAAAAQABAAAIBAABBAQAOw==",
+            ),
+            (
+                ImageFormat::Webp,
+                1002,
+                "webp",
+                "UklGRhwAAABXRUJQVlA4TA8AAAAvAAAAAAcQ/Y/+ByKi/wEA",
+            ),
+        ];
+        for (format, pic_type, extension, encoded) in cases {
+            let bytes = STANDARD.decode(encoded).unwrap();
+            let info = ImageInfo {
+                chat_type: 1,
+                peer_uid: "u_peer".into(),
+                sender_uin: "20002".into(),
+                message_id: "100".into(),
+                element_id: "200".into(),
+                size: bytes.len() as u32,
+                md5: "0123456789abcdef0123456789abcdef".into(),
+                width: 1,
+                height: 1,
+                pic_type,
+                format,
+                file_uuid: None,
+            };
+            let store = FormatStore(info.clone());
+            let queries = FormatQueries {
+                info: info.clone(),
+                bytes: bytes.clone(),
+                outcome: None,
+            };
+            let response = handle_action_with_queries(
+                "get_image",
+                &serde_json::json!({"file":"caligo-image:10001:42"}),
+                Value::Null,
+                &mut ConfirmedSink::default(),
+                &store,
+                &queries,
+            );
+            assert_eq!(response.retcode, 0, "{format:?}: {response:?}");
+            assert_eq!(response.data["file_name"], format!("image.{extension}"));
+            assert_eq!(response.data["file_size"], bytes.len().to_string());
+            assert_eq!(
+                STANDARD.decode(response.data["base64"].as_str().unwrap()).unwrap(),
+                bytes
+            );
+            for (outcome, expected_code) in [
+                (
+                    QueryOutcome::Success(QueryData::ImageDownload(ImageDownload {
+                        info: info.clone(),
+                        image_hex: STANDARD.encode(&bytes),
+                    })),
+                    RET_BAD_REQUEST,
+                ),
+                (QueryOutcome::InvalidResponse, RET_BAD_REQUEST),
+                (QueryOutcome::Unsupported, RET_UNSUPPORTED),
+                (QueryOutcome::Timeout, RET_NOT_CONFIRMED),
+            ] {
+                let queries = FormatQueries {
+                    info: info.clone(),
+                    bytes: bytes.clone(),
+                    outcome: Some(outcome),
+                };
+                let response = handle_action_with_queries(
+                    "get_image",
+                    &serde_json::json!({"file":"caligo-image:10001:42"}),
+                    Value::Null,
+                    &mut ConfirmedSink::default(),
+                    &store,
+                    &queries,
+                );
+                assert_eq!(response.retcode, expected_code, "{format:?}");
+                assert_eq!(response.data, Value::Null);
+            }
+        }
+    }
+
+    #[test]
+    fn image_formats_are_validated_explicitly_without_text_fallback() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        #[derive(Default)]
+        struct FormatSink {
+            sent: Option<Vec<u8>>,
+            text_calls: usize,
+            uploaded: Option<Vec<u8>>,
+        }
+        impl SendSink for FormatSink {
+            fn send(&mut self, _payload: &SendPayload) -> Result<SendDisposition, String> {
+                self.text_calls += 1;
+                Ok(SendDisposition::Confirmed { message_id: 1 })
+            }
+            fn send_image(
+                &mut self,
+                _target: SendTarget,
+                image: Vec<u8>,
+            ) -> Result<SendDisposition, String> {
+                self.sent = Some(image);
+                Ok(SendDisposition::Confirmed { message_id: 2 })
+            }
+            fn upload_image(
+                &mut self,
+                image: Vec<u8>,
+            ) -> Result<
+                caligo_model::capability::ImageUpload,
+                caligo_model::capability::ImageUploadError,
+            > {
+                let metadata = caligo_model::image::inspect(&image)
+                    .map_err(|_| caligo_model::capability::ImageUploadError::Invalid)?;
+                self.uploaded = Some(image.clone());
+                Ok(caligo_model::capability::ImageUpload {
+                    upload_id: "caligo-upload:10001:0123456789abcdef0123456789abcdef".into(),
+                    size: image.len() as u32,
+                    sha256: "0".repeat(64),
+                    width: metadata.width,
+                    height: metadata.height,
+                    format: metadata.format,
+                    created_at_unix_ms: 1,
+                    expires_at_unix_ms: 2,
+                })
+            }
+        }
+        const JPEG_B64: &str = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDACgcHiMeGSgjISMtKygwPGRBPDc3PHtYXUlkkYCZlo+AjIqgtObDoKrarYqMyP/L2u71////m8H////6/+b9//j/2wBDASstLTw1PHZBQXb4pYyl+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAT/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABAX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCUAdYf/9k=";
+        const GIF_B64: &str = "R0lGODdhAQABAIAAAAAAAAAAACwAAAAAAQABAAAIBAABBAQAOw==";
+        const WEBP_B64: &str = "UklGRhwAAABXRUJQVlA4TA8AAAAvAAAAAAcQ/Y/+ByKi/wEA";
+        let jpeg = STANDARD.decode(JPEG_B64).unwrap();
+        let gif = STANDARD.decode(GIF_B64).unwrap();
+        let webp = STANDARD.decode(WEBP_B64).unwrap();
+        for (action, params, format, expected) in [
+            (
+                "send_private_msg",
+                serde_json::json!({"user_id":8,"message":[{"type":"image","data":{"file":format!("base64://{JPEG_B64}")}}]}),
+                "jpeg",
+                jpeg.clone(),
+            ),
+            (
+                "send_group_msg",
+                serde_json::json!({"group_id":9,"message":[{"type":"image","data":{"file":format!("base64://{GIF_B64}")}}]}),
+                "gif",
+                gif.clone(),
+            ),
+            (
+                "send_private_msg",
+                serde_json::json!({"user_id":8,"message":[{"type":"image","data":{"file":format!("base64://{WEBP_B64}")}}]}),
+                "webp",
+                webp.clone(),
+            ),
+        ] {
+            let mut sink = FormatSink::default();
+            let sent = handle_action(action, &params, Value::Null, &mut sink, &FakeStore);
+            assert_eq!(sent.retcode, 0, "{format}: {sent:?}");
+            assert_eq!(sink.sent.as_ref(), Some(&expected));
+            assert_eq!(sink.text_calls, 0);
+            let mut sink = FormatSink::default();
+            let upload = handle_action(
+                "upload_image",
+                &serde_json::json!({"file":format!("base64://{}",STANDARD.encode(&expected))}),
+                Value::Null,
+                &mut sink,
+                &FakeStore,
+            );
+            assert_eq!(upload.retcode, 0, "{format}: {upload:?}");
+            assert_eq!(upload.data["format"], format);
+            assert_eq!(sink.uploaded.as_ref(), Some(&expected));
+        }
+        let bmp = STANDARD.encode([b'B', b'M', 0, 0, 0, 0]);
+        for action in ["upload_image"] {
+            let response = handle_action(
+                action,
+                &serde_json::json!({"file":format!("base64://{bmp}")}),
+                Value::Null,
+                &mut FormatSink::default(),
+                &FakeStore,
+            );
+            assert_eq!(response.retcode, RET_UNSUPPORTED, "{response:?}");
+        }
+        let mut sink = FormatSink::default();
+        let send_bmp = handle_action(
+            "send_private_msg",
+            &serde_json::json!({"user_id":8,"message":[{"type":"image","data":{"file":format!("base64://{bmp}")}}]}),
+            Value::Null,
+            &mut sink,
+            &FakeStore,
+        );
+        assert_eq!(send_bmp.retcode, RET_UNSUPPORTED);
+        assert!(sink.sent.is_none() && sink.text_calls == 0);
+        let corrupt = STANDARD.encode(&jpeg[..jpeg.len() - 1]);
+        let mut sink = FormatSink::default();
+        let send_bad = handle_action(
+            "send_private_msg",
+            &serde_json::json!({"user_id":8,"message":[{"type":"image","data":{"file":format!("base64://{corrupt}")}}]}),
+            Value::Null,
+            &mut sink,
+            &FakeStore,
+        );
+        assert_eq!(send_bad.retcode, RET_BAD_PARAMS);
+        assert!(sink.sent.is_none() && sink.text_calls == 0);
+        let mut sink = FormatSink::default();
+        let upload_bad = handle_action(
+            "upload_image",
+            &serde_json::json!({"file":format!("base64://{corrupt}")}),
+            Value::Null,
+            &mut sink,
+            &FakeStore,
+        );
+        assert_eq!(upload_bad.retcode, RET_BAD_PARAMS);
+        assert!(sink.uploaded.is_none());
+        let svg = STANDARD.encode(b"<svg></svg>");
+        let mut sink = FormatSink::default();
+        let send_svg = handle_action(
+            "send_private_msg",
+            &serde_json::json!({"user_id":8,"message":[{"type":"image","data":{"file":format!("base64://{svg}")}}]}),
+            Value::Null,
+            &mut sink,
+            &FakeStore,
+        );
+        assert_eq!(send_svg.retcode, RET_UNSUPPORTED);
+        assert!(sink.sent.is_none() && sink.text_calls == 0);
+        let oversized = format!("base64://{}", "A".repeat(4 * caligo_model::image::MAX_SEND_BYTES.div_ceil(3) + 4));
+        let mut sink = FormatSink::default();
+        let send_big = handle_action(
+            "send_private_msg",
+            &serde_json::json!({"user_id":8,"message":[{"type":"image","data":{"file":oversized}}]}),
+            Value::Null,
+            &mut sink,
+            &FakeStore,
+        );
+        assert_eq!(send_big.retcode, RET_BAD_PARAMS);
+        assert!(sink.sent.is_none() && sink.text_calls == 0);
+    }
+
+    #[test]
     fn image_upload_is_separate_from_send_and_deletable() {
         use base64::{engine::general_purpose::STANDARD, Engine};
         #[derive(Default)]
@@ -3077,7 +3446,10 @@ mod tests {
                 self.sent = Some(png);
                 Ok(SendDisposition::Confirmed { message_id: 42 })
             }
-            fn upload_image(&mut self, png: Vec<u8>) -> Result<caligo_model::capability::ImageUpload, String> {
+            fn upload_image(
+                &mut self,
+                png: Vec<u8>,
+            ) -> Result<caligo_model::capability::ImageUpload, caligo_model::capability::ImageUploadError> {
                 self.png = Some(png.clone());
                 Ok(caligo_model::capability::ImageUpload {
                     upload_id: "caligo-upload:10001:0123456789abcdef0123456789abcdef".into(),
@@ -3085,6 +3457,7 @@ mod tests {
                     sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
                     width: 1,
                     height: 1,
+                    format: caligo_model::image::ImageFormat::Png,
                     created_at_unix_ms: 1,
                     expires_at_unix_ms: 2,
                 })

@@ -585,6 +585,7 @@ fn image_queries_require_advertised_scope_and_exact_png_response() {
     let query = HostQuery::ImageDownload {
         chat_type: 2, peer_uid: "30003".into(), sender_uin: "20002".into(),
         message_id: "90071992547409939999".into(), element_id: "9007199254740994".into(),
+        format: caligo_model::image::ImageFormat::Png,
     };
     let timeout = Duration::from_secs(3);
     advertise(&mut bridge, &scope, vec![QueryCapability::ImageInfo]);
@@ -594,9 +595,10 @@ fn image_queries_require_advertised_scope_and_exact_png_response() {
         info: ImageInfo {
             chat_type: 2, peer_uid: "30003".into(), sender_uin: "20002".into(),
             message_id: "90071992547409939999".into(), element_id: "9007199254740994".into(),
-            size: 70, md5: "e605ef58c3bb5f33463782ab90d58295".into(), width: 1, height: 1, pic_type: 1001, file_uuid: None,
+            size: 70, md5: "e605ef58c3bb5f33463782ab90d58295".into(), width: 1, height: 1, pic_type: 1001,
+            format: caligo_model::image::ImageFormat::Png, file_uuid: None,
         },
-        png_hex: "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63105432fe0f000214016604e0de7f0000000049454e44ae426082".into(),
+        image_hex: "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63105432fe0f000214016604e0de7f0000000049454e44ae426082".into(),
     };
     let mut wrong_sender = good.clone(); wrong_sender.info.sender_uin = "20003".into();
     let mut wrong_header = good.clone(); wrong_header.info.width = 2;
@@ -621,6 +623,7 @@ fn image_queries_require_advertised_scope_and_exact_png_response() {
     let info_query = HostQuery::ImageInfo {
         chat_type: 2, peer_uid: "30003".into(), sender_uin: "20002".into(),
         message_id: "90071992547409939999".into(), element_id: "9007199254740994".into(),
+        format: caligo_model::image::ImageFormat::Png,
     };
     let daemon = lab.daemon.clone();
     let submitted = info_query.clone();
@@ -633,6 +636,220 @@ fn image_queries_require_advertised_scope_and_exact_png_response() {
     let result = QueryOutcome::Success(QueryData::ImageInfo(good.info));
     reply(&bridge, id, scope, result.clone());
     assert_eq!(waiter.join().unwrap(), result);
+}
+
+#[test]
+fn image_format_capabilities_gate_outbound_queries_and_formats_independently() {
+    use caligo_model::image::{ImageCapabilities, ImageFormat};
+    use caligo_model::ipc_v3::OutcomePayload;
+
+    fn hex(value: &str) -> Vec<u8> {
+        (0..value.len())
+            .step_by(2)
+            .map(|index| u8::from_str_radix(&value[index..index + 2], 16).unwrap())
+            .collect()
+    }
+    const PNG_HEX: &str = "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63105432fe0f000214016604e0de7f0000000049454e44ae426082";
+    const JPEG_HEX: &str = concat!(
+        "ffd8ffe000104a46494600010100000100010000ffdb004300",
+        "281c1e231e19282321232d2b28303c64413c37373c7b585d49",
+        "64918099968f808c8aa0b4e6c3a0aadaad8a8cc8ffcbdaeef5",
+        "ffffff9bc1fffffffaffe6fdfff8ffdb0043012b2d2d3c353c",
+        "76414176f8a58ca5f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8",
+        "f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8",
+        "f8f8f8f8f8f8f8f8ffc0001108000100010301220002110103",
+        "1101ffc4001500010100000000000000000000000000000004",
+        "ffc40014100100000000000000000000000000000000ffc400",
+        "1501010100000000000000000000000000000405ffc4001411",
+        "0100000000000000000000000000000000ffda000c03010002",
+        "110311003f009401d61fffd9"
+    );
+    const GIF_HEX: &str =
+        "474946383761010001008000000000000000002c000000000100010000080400010404003b";
+    const WEBP_HEX: &str =
+        "524946461c000000574542505650384c0f0000002f000000000710fd8ffe0722a2ff0100";
+    let lab = Lab::new();
+    let (mut bridge, scope) = lab.bridge();
+    advertise(
+        &mut bridge,
+        &scope,
+        vec![QueryCapability::ImageInfo, QueryCapability::ImageDownload],
+    );
+    let caps = ImageCapabilities {
+        private_inbound: vec![ImageFormat::Jpeg],
+        group_inbound: vec![ImageFormat::Webp],
+        private_outbound: vec![ImageFormat::Jpeg],
+        group_outbound: vec![ImageFormat::Gif],
+    };
+    bridge
+        .send(&BridgeMsg::ImageCapabilities {
+            scope: scope.clone(),
+            capabilities: caps.clone(),
+        })
+        .unwrap();
+    bridge
+        .send(&BridgeMsg::Health {
+            ingress_pending: 0,
+            native_ops_total: 0,
+        })
+        .unwrap();
+    assert!(matches!(
+        bridge.recv().unwrap(),
+        CoreToBridgeMsg::HealthAck {}
+    ));
+    let jpeg = hex(JPEG_HEX);
+    let png = hex(PNG_HEX);
+    let gif = hex(GIF_HEX);
+    let webp = hex(WEBP_HEX);
+    assert!(lab.daemon.supports_image_format(1, ImageFormat::Jpeg));
+    assert!(!lab.daemon.supports_image_format(1, ImageFormat::Png));
+    assert!(lab.daemon.supports_image_format(2, ImageFormat::Gif));
+    assert!(!lab.daemon.supports_image_format(2, ImageFormat::Jpeg));
+    assert!(!lab.daemon.supports_image_format(3, ImageFormat::Jpeg));
+    // Unadvertised outbound formats are rejected before any bridge dispatch.
+    assert!(lab
+        .daemon
+        .submit_image(
+            caligo_model::SessionKind::Private,
+            "20002",
+            png.clone(),
+            10_000
+        )
+        .is_err());
+    assert!(lab
+        .daemon
+        .submit_image(caligo_model::SessionKind::Group, "30003", webp, 10_000)
+        .is_err());
+    // Unadvertised inbound/outbound query directions fail with explicit Unsupported.
+    let inbound_denied = HostQuery::ImageInfo {
+        chat_type: 1,
+        peer_uid: "u_peer".into(),
+        sender_uin: "20002".into(),
+        message_id: "90071992547409939999".into(),
+        element_id: "9007199254740994".into(),
+        format: ImageFormat::Png,
+    };
+    assert_eq!(
+        lab.daemon.query_host(inbound_denied, Duration::from_secs(2)),
+        QueryOutcome::Unsupported
+    );
+    let outbound_denied = HostQuery::ImageDownload {
+        chat_type: 1,
+        peer_uid: "u_peer".into(),
+        sender_uin: "10001".into(),
+        message_id: "90071992547409939999".into(),
+        element_id: "9007199254740994".into(),
+        format: ImageFormat::Gif,
+    };
+    assert_eq!(
+        lab.daemon.query_host(outbound_denied, Duration::from_secs(2)),
+        QueryOutcome::Unsupported
+    );
+    // Admitted inbound and outbound directions reach the bridge query path.
+    for query in [
+        HostQuery::ImageInfo {
+            chat_type: 1,
+            peer_uid: "u_peer".into(),
+            sender_uin: "20002".into(),
+            message_id: "90071992547409939999".into(),
+            element_id: "9007199254740994".into(),
+            format: ImageFormat::Jpeg,
+        },
+        HostQuery::ImageDownload {
+            chat_type: 2,
+            peer_uid: "30003".into(),
+            sender_uin: "10001".into(),
+            message_id: "90071992547409939999".into(),
+            element_id: "9007199254740994".into(),
+            format: ImageFormat::Gif,
+        },
+    ] {
+        let daemon = lab.daemon.clone();
+        let submitted = query.clone();
+        let waiter =
+            std::thread::spawn(move || daemon.query_host(submitted, Duration::from_secs(3)));
+        let CoreToBridgeMsg::Query {
+            request_id,
+            scope: actual_scope,
+            query: actual_query,
+            ..
+        } = bridge.recv().unwrap()
+        else {
+            panic!("missing admitted image query")
+        };
+        assert_eq!(actual_scope, scope);
+        assert_eq!(actual_query, query);
+        reply(
+            &bridge,
+            request_id,
+            scope.clone(),
+            QueryOutcome::InvalidResponse,
+        );
+        assert_eq!(waiter.join().unwrap(), QueryOutcome::InvalidResponse);
+    }
+    // Admitted outbound sends dispatch once and carry the original bytes.
+    let request_id = lab
+        .daemon
+        .submit_image(
+            caligo_model::SessionKind::Private,
+            "20002",
+            jpeg.clone(),
+            10_000,
+        )
+        .unwrap();
+    let CoreToBridgeMsg::DispatchImage {
+        request_id: actual,
+        scope: actual_scope,
+        chat_type,
+        peer_uin,
+        png: dispatched,
+        ..
+    } = bridge.recv().unwrap()
+    else {
+        panic!("missing admitted jpeg dispatch")
+    };
+    assert_eq!(actual, request_id);
+    assert_eq!(actual_scope, scope);
+    assert_eq!((chat_type, peer_uin.as_str()), (1, "20002"));
+    assert_eq!(dispatched, jpeg);
+    bridge
+        .send(&BridgeMsg::NativeStarted {
+            request_id: request_id.clone(),
+        })
+        .unwrap();
+    assert!(matches!(
+        bridge.recv().unwrap(),
+        CoreToBridgeMsg::NativeStartedAck { .. }
+    ));
+    bridge
+        .send(&BridgeMsg::SendResult {
+            request_id: request_id.clone(),
+            notice_id: 1,
+            outcome: OutcomePayload::Unknown {
+                reason: Some("image_submit_unknown".into()),
+            },
+        })
+        .unwrap();
+    assert!(matches!(
+        bridge.recv().unwrap(),
+        CoreToBridgeMsg::SendResultAck { .. }
+    ));
+    let group_request = lab
+        .daemon
+        .submit_image(caligo_model::SessionKind::Group, "30003", gif.clone(), 10_000)
+        .unwrap();
+    let CoreToBridgeMsg::DispatchImage {
+        request_id: actual,
+        chat_type,
+        png: dispatched,
+        ..
+    } = bridge.recv().unwrap()
+    else {
+        panic!("missing admitted gif dispatch")
+    };
+    assert_eq!(actual, group_request);
+    assert_eq!(chat_type, 2);
+    assert_eq!(dispatched, gif);
 }
 
 #[test]

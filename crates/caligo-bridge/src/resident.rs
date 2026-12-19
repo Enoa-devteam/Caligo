@@ -489,6 +489,10 @@ impl<A: HostAdapter> Resident<A> {
         self.adapter.lock().unwrap().supports_image(chat_type)
     }
 
+    pub fn image_capabilities(&self) -> caligo_model::image::ImageCapabilities {
+        self.adapter.lock().unwrap().image_capabilities()
+    }
+
     pub fn supports_video(&self, chat_type: u32) -> bool {
         self.adapter.lock().unwrap().supports_video(chat_type)
     }
@@ -606,7 +610,7 @@ impl<A: HostAdapter> Resident<A> {
     /// 任意线程提交 owned 动作(TSFN 语义:跨线程只入队,不执行)。
     pub fn submit(&self, req: OwnedRequest) -> SubmitVerdict {
         if let OwnedRequest::SendImage { png, .. } = &req {
-            if caligo_model::png::dimensions(png).is_none() { return SubmitVerdict::Invalid; }
+            if caligo_model::image::inspect(png).is_err() { return SubmitVerdict::Invalid; }
         }
         if let OwnedRequest::SendRich { segments, .. } = &req {
             if segments.is_empty()
@@ -890,7 +894,12 @@ impl<A: HostAdapter> Resident<A> {
                     let current = core.state == ResidentState::Ready && core.bridge_scope.as_ref() == Some(scope);
                     drop(core);
                     let supported = if let OwnedRequest::SendImage { png, peer_uin, .. } = &req {
-                        matches!(chat_type, 1 | 2) && adapter.supports_image(*chat_type) && caligo_model::png::dimensions(png).is_some()
+                        let metadata = caligo_model::image::inspect(png).ok();
+                        let image_caps = adapter.image_capabilities();
+                        matches!(chat_type, 1 | 2)
+                            && metadata.is_some_and(|metadata| {
+                                image_caps.allows_outbound(*chat_type, metadata.format)
+                            })
                             && caligo_model::capability::positive_decimal(peer_uin)
                             && (*chat_type == 2 || peer_uin != &scope.account)
                     } else if let OwnedRequest::SendVideo {
