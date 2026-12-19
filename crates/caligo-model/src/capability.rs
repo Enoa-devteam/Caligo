@@ -610,6 +610,113 @@ pub fn video_upload_id(value: &str) -> bool {
     value.len() <= 160 && value.starts_with("caligo-video-upload:")
 }
 
+/// One file element admitted from D9 self-send readback (elementType 3).
+/// Incoming file elements remain explicitly unsupported. Paths and raw bytes
+/// never cross IPC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileInfo {
+    pub chat_type: u32,
+    pub peer_uid: String,
+    pub sender_uin: String,
+    pub message_id: String,
+    pub element_id: String,
+    pub name: String,
+    pub size: u32,
+    pub md5: String,
+    /// Native media id when the wrapper exposes one (`fileUuid`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_uuid: Option<String>,
+}
+
+impl FileInfo {
+    pub fn matches_element(
+        &self,
+        chat_type: u32,
+        peer_uid: &str,
+        sender_uin: &str,
+        message_id: &str,
+        element_id: &str,
+    ) -> bool {
+        let peer_ok = match chat_type {
+            1 => native_uid(peer_uid),
+            2 => positive_decimal(peer_uid),
+            _ => false,
+        };
+        peer_ok
+            && peer_uid == self.peer_uid
+            && positive_decimal(sender_uin)
+            && self.chat_type == chat_type
+            && self.sender_uin == sender_uin
+            && native_message_id(message_id)
+            && self.message_id == message_id
+            && native_message_id(element_id)
+            && self.element_id == element_id
+            && crate::file::valid_name(&self.name)
+            && crate::file::supported_format(&self.name)
+            && (1..=crate::file::MAX_SEND_BYTES as u32).contains(&self.size)
+            && self.md5.len() == 32
+            && self
+                .md5
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            && self.file_uuid.as_ref().is_none_or(|id| {
+                !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
+            })
+    }
+}
+
+/// Uploaded Caligo file resource. Bytes and spool path stay in the daemon;
+/// only bounded metadata crosses the action response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileUpload {
+    pub upload_id: String,
+    pub name: String,
+    pub size: u32,
+    pub sha256: String,
+    pub created_at_unix_ms: u64,
+    pub expires_at_unix_ms: u64,
+}
+
+/// One bounded file upload request handed from the action layer to the store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileUploadRequest {
+    pub name: String,
+    pub bytes: Vec<u8>,
+}
+
+/// Explicit file upload failure classes mapped to stable OneBot codes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileUploadError {
+    /// Bad name, unsupported format, empty input or invalid metadata.
+    Invalid,
+    /// Input exceeds the admitted byte bound.
+    TooLarge,
+    /// File upload is not supported by this host.
+    Unsupported,
+    /// Upload store capacity is exhausted.
+    Capacity,
+    /// Upload spool could not be written.
+    Storage,
+}
+
+/// Internal resolved file resource shared by core handler and bridge dispatch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileSendResource {
+    pub info: FileUpload,
+    pub file_path: String,
+}
+
+pub const MAX_FILE_UPLOADS: usize = 8;
+pub const FILE_UPLOAD_TTL_MS: u64 = 10 * 60 * 1000;
+pub const MAX_FILE_UPLOAD_TOTAL_BYTES: usize =
+    MAX_FILE_UPLOADS * crate::file::MAX_SEND_BYTES;
+
+pub fn file_upload_id(value: &str) -> bool {
+    value.len() <= 160 && value.starts_with("caligo-file-upload:")
+}
+
 /// Uploaded Caligo image resource. Bytes stay in the daemon; only this
 /// bounded metadata crosses the action response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

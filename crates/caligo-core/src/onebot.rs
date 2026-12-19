@@ -113,6 +113,8 @@ pub enum ActionHandlerKind {
     DeleteImageUpload,
     UploadVideo,
     DeleteVideoUpload,
+    UploadFile,
+    DeleteFileUpload,
     GetLoginInfo,
     GetFriendList,
     GetGroupList,
@@ -138,6 +140,8 @@ pub enum ActionInputSchema {
     ImageUploadId,
     VideoUpload,
     VideoUploadId,
+    FileUpload,
+    FileUploadId,
     GroupInfo,
     GroupMemberList,
     GroupMemberInfo,
@@ -161,7 +165,7 @@ impl ActionInputSchema {
             ]
         });
         if matches!(self, Self::GroupMessage | Self::PrivateMessage | Self::Message) {
-            message["description"] = Value::from("Literal text, text segments, face segments, one mention/reply segment set, one Ark json card, one markdown card, one merged-forward node set, one Tencent SILK v3 record, or one ordinary PNG image in Base64");
+            message["description"] = Value::from("Literal text, text segments, face segments, one mention/reply segment set, one Ark json card, one markdown card, one merged-forward node set, one Tencent SILK v3 record, one ordinary PNG image, one bounded MP4 video, or one bounded ordinary file");
             message["anyOf"].as_array_mut().unwrap().push(serde_json::json!({
                 "type":"array", "minItems":1, "maxItems":64, "items":{
                     "type":"object", "required":["type","data"],
@@ -193,6 +197,16 @@ impl ActionInputSchema {
             video["items"]["properties"]["data"]["properties"]["file"]["pattern"] =
                 Value::from("^(base64://|caligo-video-upload:)");
             message["anyOf"].as_array_mut().unwrap().push(video);
+            let mut file = message["anyOf"][3].clone();
+            file["items"]["properties"]["type"]["const"] = Value::from("file");
+            file["items"]["properties"]["data"]["properties"]["file"]["maxLength"] =
+                Value::from(9 + 4*caligo_model::file::MAX_SEND_BYTES.div_ceil(3));
+            file["items"]["properties"]["data"]["properties"]["file"]["pattern"] =
+                Value::from("^(base64://|caligo-file-upload:)");
+            file["items"]["properties"]["data"]["properties"]["name"] = serde_json::json!({
+                "type":"string", "maxLength":caligo_model::file::MAX_NAME_BYTES
+            });
+            message["anyOf"].as_array_mut().unwrap().push(file);
             message["anyOf"].as_array_mut().unwrap().push(serde_json::json!({
                 "type":"array", "minItems":1, "maxItems":64, "items":{
                     "type":"object", "required":["type","data"],
@@ -322,6 +336,24 @@ impl ActionInputSchema {
                 schema["properties"] = serde_json::json!({
                     "upload_id":{"type":"string","maxLength":160,"pattern":"^caligo-video-upload:",
                         "description":"Caligo video upload resource id"}
+                });
+                schema["required"] = serde_json::json!(["upload_id"]);
+            }
+            Self::FileUpload => {
+                schema["properties"] = serde_json::json!({
+                    "file":{"type":"string", "pattern":"^base64://",
+                        "maxLength":9 + 4*caligo_model::file::MAX_SEND_BYTES.div_ceil(3),
+                        "description":"Bounded ordinary file in Base64; upload is separate from send"},
+                    "name":{"type":"string", "minLength":1,
+                        "maxLength":caligo_model::file::MAX_NAME_BYTES,
+                        "description":"Bounded ordinary file name; executable/script formats are unsupported"}
+                });
+                schema["required"] = serde_json::json!(["file", "name"]);
+            }
+            Self::FileUploadId => {
+                schema["properties"] = serde_json::json!({
+                    "upload_id":{"type":"string","maxLength":160,"pattern":"^caligo-file-upload:",
+                        "description":"Caligo file upload resource id"}
                 });
                 schema["required"] = serde_json::json!(["upload_id"]);
             }
@@ -462,6 +494,20 @@ pub static ACTION_REGISTRY: &[ActionDefinition] = &[
         permission: ActionPermission::Write,
         handler: ActionHandlerKind::DeleteVideoUpload,
         input_schema: ActionInputSchema::VideoUploadId,
+    },
+    ActionDefinition {
+        name: "upload_file",
+        canonical: "upload_file",
+        permission: ActionPermission::Write,
+        handler: ActionHandlerKind::UploadFile,
+        input_schema: ActionInputSchema::FileUpload,
+    },
+    ActionDefinition {
+        name: "delete_file_upload",
+        canonical: "delete_file_upload",
+        permission: ActionPermission::Write,
+        handler: ActionHandlerKind::DeleteFileUpload,
+        input_schema: ActionInputSchema::FileUploadId,
     },
     ActionDefinition {
         name: "get_friend_list",
@@ -761,7 +807,7 @@ fn parse_send(
                 rich_mode = true;
                 segments.push(SendSegment::Markdown { content: content.to_string() });
             }
-            "image" | "record" | "video" => {
+            "image" | "record" | "video" | "file" => {
                 return Err((
                     RET_BAD_PARAMS,
                     "媒体段必须单独发送，不能与文本或其它段混用".to_string(),
@@ -998,6 +1044,66 @@ fn send_payload(
                 );
             };
             return dispatch_send(echo, sink.send_video(target, resource), allow_async);
+        }
+        if item.get("type").and_then(Value::as_str) == Some("file") {
+            let Some(data) = item.get("data").and_then(Value::as_object) else {
+                return ActionResponse::failed(RET_BAD_PARAMS, "file 段缺少 data 对象", echo);
+            };
+            if data.keys().any(|key| key != "file" && key != "name") {
+                return ActionResponse::failed(RET_BAD_PARAMS, "file.data 仅支持 file 和可选 name 字段", echo);
+            }
+            let Some(file) = data.get("file").and_then(Value::as_str) else {
+                return ActionResponse::failed(RET_BAD_PARAMS, "file.data.file 必须是字符串", echo);
+            };
+            let name = match data.get("name") {
+                None => None,
+                Some(Value::String(name)) => {
+                    if !caligo_model::file::valid_name(name)
+                        || !caligo_model::file::supported_format(name)
+                    {
+                        return ActionResponse::failed(
+                            RET_BAD_PARAMS,
+                            "文件名称无效或该文件格式不受支持",
+                            echo,
+                        );
+                    }
+                    Some(name.clone())
+                }
+                Some(_) => {
+                    return ActionResponse::failed(RET_BAD_PARAMS, "file.data.name 必须是字符串", echo)
+                }
+            };
+            let resource = if file.starts_with("base64://") {
+                let bytes = match decode_file_base64(file) {
+                    Ok(bytes) => bytes,
+                    Err(wording) => return ActionResponse::failed(RET_BAD_PARAMS, wording, echo),
+                };
+                let name = name.unwrap_or_else(|| "file.bin".to_string());
+                let info = match sink.upload_file(name, bytes) {
+                    Ok(info) => info,
+                    Err(error) => return file_upload_response(Err(error), echo),
+                };
+                match sink.resolve_file_upload(&info.upload_id) {
+                    Ok(resource) => resource,
+                    Err(reason) => return ActionResponse::failed(RET_UNSUPPORTED, &reason, echo),
+                }
+            } else if caligo_model::capability::file_upload_id(file) {
+                let mut resource = match sink.resolve_file_upload(file) {
+                    Ok(resource) => resource,
+                    Err(reason) => return ActionResponse::failed(RET_UNSUPPORTED, &reason, echo),
+                };
+                if let Some(name) = name {
+                    resource.info.name = name;
+                }
+                resource
+            } else {
+                return ActionResponse::failed(
+                    RET_BAD_PARAMS,
+                    "文件 file 须为 base64:// 或 caligo-file-upload 标识",
+                    echo,
+                );
+            };
+            return dispatch_send(echo, sink.send_file(target, resource), allow_async);
         }
         if item.get("type").and_then(Value::as_str) == Some("record") {
             let Some(silk) = item.get("data").and_then(|data| data.get("file"))
@@ -1359,6 +1465,82 @@ fn delete_video_upload(params: &Value, sink: &mut dyn SendSink, echo: Value) -> 
     }
 }
 
+fn decode_file_base64(file: &str) -> Result<Vec<u8>, &'static str> {
+    let encoded = file
+        .strip_prefix("base64://")
+        .ok_or("文件 file 须为 base64:// 或 caligo-file-upload 标识")?;
+    if encoded.len() > 4 * caligo_model::file::MAX_SEND_BYTES.div_ceil(3) {
+        return Err("文件 Base64 超出大小上限");
+    }
+    let bytes = STANDARD.decode(encoded).map_err(|_| "文件 Base64 无效")?;
+    if bytes.len() > caligo_model::file::MAX_SEND_BYTES {
+        return Err("文件超过大小上限");
+    }
+    if bytes.is_empty() {
+        return Err("文件内容为空");
+    }
+    Ok(bytes)
+}
+
+fn file_upload_response(
+    result: Result<caligo_model::capability::FileUpload, caligo_model::capability::FileUploadError>,
+    echo: Value,
+) -> ActionResponse {
+    use caligo_model::capability::FileUploadError as Error;
+    match result {
+        Ok(info) => ActionResponse::ok(serde_json::to_value(info).unwrap_or(Value::Null), echo),
+        Err(Error::Invalid) => ActionResponse::failed(
+            RET_BAD_PARAMS,
+            "文件无效、名称为空或格式不受支持",
+            echo,
+        ),
+        Err(Error::TooLarge) => ActionResponse::failed(RET_BAD_PARAMS, "文件超过大小上限", echo),
+        Err(Error::Unsupported) => ActionResponse::failed(RET_UNSUPPORTED, "当前宿主未支持文件上传", echo),
+        Err(Error::Capacity) => {
+            ActionResponse::failed(RET_BAD_REQUEST, "文件上传资源容量已满", echo)
+        }
+        Err(Error::Storage) => {
+            ActionResponse::failed(RET_BAD_REQUEST, "文件上传资源存储失败", echo)
+        }
+    }
+}
+
+fn upload_file(params: &Value, sink: &mut dyn SendSink, echo: Value) -> ActionResponse {
+    if params
+        .as_object()
+        .is_some_and(|object| object.keys().any(|key| key != "file" && key != "name"))
+    {
+        return ActionResponse::failed(RET_BAD_PARAMS, "上传仅支持 file 和 name 字段", echo);
+    }
+    let Some(file) = params.get("file").and_then(Value::as_str) else {
+        return ActionResponse::failed(RET_BAD_PARAMS, "上传 file 必须是 base64:// 普通文件", echo);
+    };
+    let Some(name) = params.get("name").and_then(Value::as_str) else {
+        return ActionResponse::failed(RET_BAD_PARAMS, "上传 name 必须是非空文件名", echo);
+    };
+    if !caligo_model::file::valid_name(name) || !caligo_model::file::supported_format(name) {
+        return ActionResponse::failed(RET_BAD_PARAMS, "文件名称无效或该文件格式不受支持", echo);
+    }
+    let bytes = match decode_file_base64(file) {
+        Ok(bytes) => bytes,
+        Err(wording) => return ActionResponse::failed(RET_BAD_PARAMS, wording, echo),
+    };
+    file_upload_response(sink.upload_file(name.to_string(), bytes), echo)
+}
+
+fn delete_file_upload(params: &Value, sink: &mut dyn SendSink, echo: Value) -> ActionResponse {
+    let Some(upload_id) = params.get("upload_id").and_then(Value::as_str) else {
+        return ActionResponse::failed(RET_BAD_PARAMS, "upload_id 必须是 caligo-file-upload 标识", echo);
+    };
+    if !caligo_model::capability::file_upload_id(upload_id) {
+        return ActionResponse::failed(RET_BAD_PARAMS, "upload_id 必须是 caligo-file-upload 标识", echo);
+    }
+    match sink.delete_file_upload(upload_id) {
+        Ok(()) => ActionResponse::ok(serde_json::json!({}), echo),
+        Err(reason) => ActionResponse::failed(RET_UNSUPPORTED, &reason, echo),
+    }
+}
+
 /// Compatibility entry for callers without a host query backend. Directory
 /// actions remain explicitly unsupported; legacy login readers retain their data.
 pub fn handle_action(
@@ -1433,6 +1615,8 @@ pub fn handle_action_with_queries(
         ActionHandlerKind::DeleteImageUpload => delete_image_upload(params, sink, echo),
         ActionHandlerKind::UploadVideo => upload_video(params, sink, echo),
         ActionHandlerKind::DeleteVideoUpload => delete_video_upload(params, sink, echo),
+        ActionHandlerKind::UploadFile => upload_file(params, sink, echo),
+        ActionHandlerKind::DeleteFileUpload => delete_file_upload(params, sink, echo),
         ActionHandlerKind::GetFriendList => query_response(HostQuery::FriendList, queries, echo),
         ActionHandlerKind::GetGroupList => query_response(HostQuery::GroupList, queries, echo),
         ActionHandlerKind::GetGroupInfo => {
@@ -1619,6 +1803,8 @@ mod tests {
                 "delete_image_upload",
                 "upload_video",
                 "delete_video_upload",
+                "upload_file",
+                "delete_file_upload",
                 "get_login_info",
                 "get_friend_list",
                 "get_group_list",
@@ -1654,6 +1840,9 @@ mod tests {
     const TEST_MP4_BASE64: &str = "AAAAGGZ0eXBpc29tAAAAAGlzb21tcDQxAAAACG1vb3YAAAAJbWRhdAA=";
     const TEST_VIDEO_UPLOAD_ID: &str =
         "caligo-video-upload:10001:0123456789abcdef0123456789abcdef";
+    const TEST_FILE_BASE64: &str = "aGVsbG8=";
+    const TEST_FILE_UPLOAD_ID: &str =
+        "caligo-file-upload:10001:0123456789abcdef0123456789abcdef";
 
     #[derive(Default)]
     struct ConfirmedSink(Vec<SendPayload>);
@@ -1705,6 +1894,46 @@ mod tests {
             _resource: caligo_model::capability::VideoSendResource,
         ) -> Result<SendDisposition, String> {
             Ok(SendDisposition::Confirmed { message_id: 42 })
+        }
+        fn upload_file(
+            &mut self,
+            name: String,
+            bytes: Vec<u8>,
+        ) -> Result<caligo_model::capability::FileUpload, caligo_model::capability::FileUploadError> {
+            if !caligo_model::file::validate_upload(&name, &bytes) {
+                return Err(caligo_model::capability::FileUploadError::Invalid);
+            }
+            Ok(test_file_upload(name, bytes.len() as u32))
+        }
+        fn resolve_file_upload(
+            &mut self,
+            upload_id: &str,
+        ) -> Result<caligo_model::capability::FileSendResource, String> {
+            if upload_id != TEST_FILE_UPLOAD_ID {
+                return Err("文件上传资源不存在或已失效".into());
+            }
+            Ok(caligo_model::capability::FileSendResource {
+                info: test_file_upload("probe.txt".into(), 5),
+                file_path: "C:/spool/file.bin".into(),
+            })
+        }
+        fn delete_file_upload(&mut self, _upload_id: &str) -> Result<(), String> { Ok(()) }
+        fn send_file(
+            &mut self,
+            _target: SendTarget,
+            _resource: caligo_model::capability::FileSendResource,
+        ) -> Result<SendDisposition, String> {
+            Ok(SendDisposition::Confirmed { message_id: 42 })
+        }
+    }
+    fn test_file_upload(name: String, size: u32) -> caligo_model::capability::FileUpload {
+        caligo_model::capability::FileUpload {
+            upload_id: TEST_FILE_UPLOAD_ID.into(),
+            name,
+            size,
+            sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824".into(),
+            created_at_unix_ms: 1,
+            expires_at_unix_ms: 2,
         }
     }
     fn test_video_upload() -> caligo_model::capability::VideoUpload {
@@ -1782,6 +2011,8 @@ mod tests {
                 ActionInputSchema::ImageUploadId => serde_json::json!({"upload_id":"caligo-upload:10001:0123456789abcdef0123456789abcdef"}),
                 ActionInputSchema::VideoUpload => serde_json::json!({"file": format!("base64://{TEST_MP4_BASE64}")}),
                 ActionInputSchema::VideoUploadId => serde_json::json!({"upload_id": TEST_VIDEO_UPLOAD_ID}),
+                ActionInputSchema::FileUpload => serde_json::json!({"file": format!("base64://{TEST_FILE_BASE64}"), "name": "probe.txt"}),
+                ActionInputSchema::FileUploadId => serde_json::json!({"upload_id": TEST_FILE_UPLOAD_ID}),
                 ActionInputSchema::GroupInfo | ActionInputSchema::GroupMemberList => serde_json::json!({"group_id":7,"no_cache":true}),
                 ActionInputSchema::GroupMemberInfo => serde_json::json!({"group_id":7,"user_id":8}),
                 ActionInputSchema::Empty => serde_json::json!({}),
@@ -1832,6 +2063,12 @@ mod tests {
                     assert_eq!(response.data["duration_ms"], 2000);
                 }
                 ActionHandlerKind::DeleteVideoUpload => assert_eq!(response.data, serde_json::json!({})),
+                ActionHandlerKind::UploadFile => {
+                    assert_eq!(response.data["upload_id"], TEST_FILE_UPLOAD_ID);
+                    assert_eq!(response.data["name"], "probe.txt");
+                    assert_eq!(response.data["size"], 5);
+                }
+                ActionHandlerKind::DeleteFileUpload => assert_eq!(response.data, serde_json::json!({})),
                 ActionHandlerKind::GetRecord => {
                     assert_eq!(response.data["base64"], "AiMhU0lMS19WMw==");
                 }
@@ -2506,6 +2743,23 @@ mod tests {
                     assert_eq!(schema["properties"]["upload_id"]["pattern"], "^caligo-video-upload:");
                     ActionInputSchema::VideoUploadId
                 }
+                ActionHandlerKind::UploadFile => {
+                    assert_eq!(entry.permission, ActionPermission::Write);
+                    assert_eq!(metadata["permission"], "write");
+                    assert_eq!(schema["required"], serde_json::json!(["file", "name"]));
+                    assert_eq!(schema["properties"]["file"]["type"], "string");
+                    assert_eq!(schema["properties"]["file"]["pattern"], "^base64://");
+                    assert_eq!(schema["properties"]["name"]["type"], "string");
+                    ActionInputSchema::FileUpload
+                }
+                ActionHandlerKind::DeleteFileUpload => {
+                    assert_eq!(entry.permission, ActionPermission::Write);
+                    assert_eq!(metadata["permission"], "write");
+                    assert_eq!(schema["required"], serde_json::json!(["upload_id"]));
+                    assert_eq!(schema["properties"]["upload_id"]["type"], "string");
+                    assert_eq!(schema["properties"]["upload_id"]["pattern"], "^caligo-file-upload:");
+                    ActionInputSchema::FileUploadId
+                }
                 ActionHandlerKind::Send { target, .. } => {
                     assert_eq!(entry.permission, ActionPermission::Write);
                     assert_eq!(metadata["permission"], "write");
@@ -2789,7 +3043,7 @@ mod tests {
 
     #[test]
     fn unsupported_segments_are_rejected_without_text_fallback() {
-        for segment in ["forward", "file"] {
+        for segment in ["forward"] {
             let mut sink = ConfirmedSink::default();
             let params = serde_json::json!({
                 "group_id": 7,
@@ -3090,6 +3344,198 @@ mod tests {
         assert_eq!(
             handle_action(
                 "delete_video_upload",
+                &serde_json::json!({"upload_id": "nope"}),
+                Value::Null,
+                &mut sink,
+                &FakeStore,
+            )
+            .retcode,
+            RET_BAD_PARAMS
+        );
+    }
+
+    #[test]
+    fn file_upload_send_failure_codes_and_resource_lifetime_are_explicit() {
+        #[derive(Default)]
+        struct FileSink {
+            upload_error: Option<caligo_model::capability::FileUploadError>,
+            send_result: Option<SendDisposition>,
+            uploads: u32,
+            sent: Vec<(SendTarget, caligo_model::capability::FileSendResource)>,
+        }
+        impl SendSink for FileSink {
+            fn send(&mut self, _payload: &SendPayload) -> Result<SendDisposition, String> {
+                Err("text send unused".into())
+            }
+            fn upload_file(
+                &mut self,
+                name: String,
+                bytes: Vec<u8>,
+            ) -> Result<caligo_model::capability::FileUpload, caligo_model::capability::FileUploadError> {
+                if let Some(error) = self.upload_error {
+                    return Err(error);
+                }
+                if !caligo_model::file::validate_upload(&name, &bytes) {
+                    return Err(caligo_model::capability::FileUploadError::Invalid);
+                }
+                self.uploads += 1;
+                Ok(test_file_upload(name, bytes.len() as u32))
+            }
+            fn resolve_file_upload(
+                &mut self,
+                upload_id: &str,
+            ) -> Result<caligo_model::capability::FileSendResource, String> {
+                if upload_id != TEST_FILE_UPLOAD_ID {
+                    return Err("文件上传资源不存在或已失效".into());
+                }
+                Ok(caligo_model::capability::FileSendResource {
+                    info: test_file_upload("probe.txt".into(), 5),
+                    file_path: "C:/spool/file.bin".into(),
+                })
+            }
+            fn delete_file_upload(&mut self, upload_id: &str) -> Result<(), String> {
+                if upload_id == TEST_FILE_UPLOAD_ID {
+                    Ok(())
+                } else {
+                    Err("文件上传资源不存在或已失效".into())
+                }
+            }
+            fn send_file(
+                &mut self,
+                target: SendTarget,
+                resource: caligo_model::capability::FileSendResource,
+            ) -> Result<SendDisposition, String> {
+                self.sent.push((target, resource));
+                Ok(self
+                    .send_result
+                    .clone()
+                    .unwrap_or(SendDisposition::Confirmed { message_id: 42 }))
+            }
+        }
+        let valid = format!("base64://{TEST_FILE_BASE64}");
+        let mut sink = FileSink::default();
+        let uploaded = handle_action(
+            "upload_file",
+            &serde_json::json!({"file": valid, "name": "probe.txt"}),
+            Value::Null,
+            &mut sink,
+            &FakeStore,
+        );
+        assert_eq!(uploaded.retcode, 0, "{uploaded:?}");
+        assert_eq!(uploaded.data["upload_id"], TEST_FILE_UPLOAD_ID);
+        assert_eq!(uploaded.data["name"], "probe.txt");
+        assert_eq!(uploaded.data["size"], 5);
+        assert_eq!(sink.uploads, 1);
+        assert!(sink.sent.is_empty(), "upload must not send a message");
+
+        let sent = handle_action(
+            "send_private_msg",
+            &serde_json::json!({"user_id":8,"message":[{"type":"file","data":{"file":TEST_FILE_UPLOAD_ID}}]}),
+            Value::Null,
+            &mut sink,
+            &FakeStore,
+        );
+        assert_eq!(sent.retcode, 0, "{sent:?}");
+        assert_eq!(sent.data["message_id"], 42);
+        assert_eq!(sink.sent.len(), 1);
+        assert_eq!(sink.sent[0].0, SendTarget::Private { user_id: 8 });
+        assert_eq!(sink.sent[0].1.info.upload_id, TEST_FILE_UPLOAD_ID);
+        assert_eq!(sink.sent[0].1.info.name, "probe.txt");
+
+        let direct = handle_action(
+            "send_group_msg",
+            &serde_json::json!({"group_id":7,"message":[{"type":"file","data":{"file":valid,"name":"note.txt"}}]}),
+            Value::Null,
+            &mut sink,
+            &FakeStore,
+        );
+        assert_eq!(direct.retcode, 0, "{direct:?}");
+        assert_eq!(sink.uploads, 2);
+        assert_eq!(sink.sent.len(), 2);
+        assert_eq!(sink.sent[1].0, SendTarget::Group { group_id: 7 });
+
+        let unknown = handle_action(
+            "send_group_msg",
+            &serde_json::json!({"group_id":7,"message":[{"type":"file","data":{"file":"caligo-file-upload:10001:ffffffffffffffffffffffffffffffff"}}]}),
+            Value::Null,
+            &mut sink,
+            &FakeStore,
+        );
+        assert_eq!(unknown.retcode, RET_UNSUPPORTED);
+        assert_eq!(sink.sent.len(), 2);
+
+        for (variant, code) in [
+            (caligo_model::capability::FileUploadError::Invalid, RET_BAD_PARAMS),
+            (caligo_model::capability::FileUploadError::TooLarge, RET_BAD_PARAMS),
+            (caligo_model::capability::FileUploadError::Unsupported, RET_UNSUPPORTED),
+            (caligo_model::capability::FileUploadError::Capacity, RET_BAD_REQUEST),
+            (caligo_model::capability::FileUploadError::Storage, RET_BAD_REQUEST),
+        ] {
+            sink.upload_error = Some(variant);
+            let response = handle_action(
+                "upload_file",
+                &serde_json::json!({"file": valid, "name": "probe.txt"}),
+                Value::Null,
+                &mut sink,
+                &FakeStore,
+            );
+            assert_eq!(response.retcode, code, "{variant:?}: {response:?}");
+        }
+        sink.upload_error = None;
+        sink.send_result = Some(SendDisposition::Unsupported {
+            reason: "当前宿主未支持文件发送".into(),
+        });
+        let unsupported = handle_action(
+            "send_private_msg",
+            &serde_json::json!({"user_id":8,"message":[{"type":"file","data":{"file":TEST_FILE_UPLOAD_ID}}]}),
+            Value::Null,
+            &mut sink,
+            &FakeStore,
+        );
+        assert_eq!(unsupported.retcode, RET_UNSUPPORTED);
+
+        for (action, params, code) in [
+            ("upload_file", serde_json::json!({"file":"base64://not-base64!","name":"probe.txt"}), RET_BAD_PARAMS),
+            ("upload_file", serde_json::json!({"file":"base64://","name":"probe.txt"}), RET_BAD_PARAMS),
+            ("upload_file", serde_json::json!({"file":valid}), RET_BAD_PARAMS),
+            ("upload_file", serde_json::json!({"file":valid,"name":"../probe.txt"}), RET_BAD_PARAMS),
+            ("upload_file", serde_json::json!({"file":valid,"name":"setup.exe"}), RET_BAD_PARAMS),
+            ("upload_file", serde_json::json!({"file":valid,"name":"probe.txt","extra":1}), RET_BAD_PARAMS),
+            ("send_private_msg", serde_json::json!({"user_id":8,"message":[{"type":"file","data":{"file":"base64://x","extra":1}}]}), RET_BAD_PARAMS),
+            ("send_private_msg", serde_json::json!({"user_id":8,"message":[{"type":"file","data":{"file":1}}]}), RET_BAD_PARAMS),
+            ("send_private_msg", serde_json::json!({"user_id":8,"message":[{"type":"file","data":{"file":TEST_FILE_UPLOAD_ID,"name":"../x.txt"}}]}), RET_BAD_PARAMS),
+            ("send_private_msg", serde_json::json!({"user_id":8,"message":[{"type":"text","data":{"text":"hi"}},{"type":"file","data":{"file":TEST_FILE_UPLOAD_ID}}]}), RET_BAD_PARAMS),
+        ] {
+            let response = handle_action(action, &params, Value::Null, &mut sink, &FakeStore);
+            assert_eq!(response.retcode, code, "{action} {params}: {response:?}");
+        }
+        let mut huge = "base64://".to_string();
+        huge.push_str(&"A".repeat(4 * caligo_model::file::MAX_SEND_BYTES.div_ceil(3) + 1));
+        assert_eq!(
+            handle_action(
+                "upload_file",
+                &serde_json::json!({"file": huge, "name": "probe.txt"}),
+                Value::Null,
+                &mut sink,
+                &FakeStore,
+            )
+            .retcode,
+            RET_BAD_PARAMS
+        );
+        assert_eq!(
+            handle_action(
+                "delete_file_upload",
+                &serde_json::json!({"upload_id": TEST_FILE_UPLOAD_ID}),
+                Value::Null,
+                &mut sink,
+                &FakeStore,
+            )
+            .retcode,
+            0
+        );
+        assert_eq!(
+            handle_action(
+                "delete_file_upload",
                 &serde_json::json!({"upload_id": "nope"}),
                 Value::Null,
                 &mut sink,

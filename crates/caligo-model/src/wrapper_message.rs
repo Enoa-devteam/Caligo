@@ -43,6 +43,8 @@ pub struct WrapperElement {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video: Option<crate::capability::VideoInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<crate::capability::FileInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply: Option<WrapperReply>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub face: Option<WrapperFace>,
@@ -270,7 +272,11 @@ impl WrapperMessageEnvelope {
         if self.source == WrapperSource::AddSend && r.sender_uin != self.binding.account {
             return Err("add_send_identity");
         }
-        if self.voice().is_none() && self.image().is_none() && self.video().is_none() {
+        if self.voice().is_none()
+            && self.image().is_none()
+            && self.video().is_none()
+            && self.file().is_none()
+        {
             self.segments()?;
         }
         if serde_json::to_vec(r).map_err(|_| "record_encoding")?.len() > MAX_RECORD_BYTES {
@@ -302,7 +308,11 @@ impl WrapperMessageEnvelope {
         let mut segments = Vec::new();
         let mut text_bytes = 0usize;
         for element in &self.record.elements {
-            if element.voice.is_some() || element.image.is_some() || element.video.is_some() {
+            if element.voice.is_some()
+                || element.image.is_some()
+                || element.video.is_some()
+                || element.file.is_some()
+            {
                 return Err("unsupported_element");
             }
             match element.element_type {
@@ -565,6 +575,38 @@ impl WrapperMessageEnvelope {
             || element.text_element.is_some()
             || element.voice.is_some()
             || element.image.is_some()
+            || element.reply.is_some()
+            || self.source != WrapperSource::AddSend
+            || self.record.sender_uin != self.binding.account
+            || self.record.send_status != Some(2)
+            || !matches!(self.record.chat_type, 1 | 2)
+            || (self.record.chat_type == 1 && self.record.peer_uin == self.binding.account)
+            || (self.record.chat_type == 2 && self.record.peer_uid != self.record.peer_uin)
+        {
+            return None;
+        }
+        info.matches_element(
+            self.record.chat_type,
+            &self.record.peer_uid,
+            &self.record.sender_uin,
+            &self.record.msg_id,
+            &info.element_id,
+        )
+        .then_some(info)
+    }
+
+    /// Outbound file verified by D9 readback (self-sent add_send only).
+    /// Incoming file elements remain explicitly unsupported.
+    pub fn file(&self) -> Option<&crate::capability::FileInfo> {
+        let [element] = self.record.elements.as_slice() else {
+            return None;
+        };
+        let info = element.file.as_ref()?;
+        if element.element_type != 3
+            || element.text_element.is_some()
+            || element.voice.is_some()
+            || element.image.is_some()
+            || element.video.is_some()
             || element.reply.is_some()
             || self.source != WrapperSource::AddSend
             || self.record.sender_uin != self.binding.account
@@ -903,6 +945,55 @@ mod tests {
         bad.record.elements[0].element_type = 2;
         assert!(bad.validate().is_err());
         assert!(decode_d8_batch(&"x".repeat(MAX_BATCH_BYTES + 1), &binding).is_err());
+    }
+
+    #[test]
+    fn verified_self_sent_file_requires_add_send_and_bounded_fields() {
+        let binding = WrapperBinding {
+            account: "10001".into(),
+            session_generation: 1,
+            host_nonce: 9,
+            wrapper_session: "nt_fixture".into(),
+        };
+        let record = |source: &str| {
+            serde_json::json!({
+                "source": source, "observed_at_unix_ms": 1,
+                "record": {
+                    "msgId": "90071992547409931244", "msgSeq": "1", "msgRandom": "2",
+                    "msgTime": "1794567890", "guildId": "", "chatType": 1, "msgType": 2,
+                    "subMsgType": 0, "peerUid": "u_friend", "peerUin": "20002",
+                    "senderUid": "u_self", "senderUin": "10001", "sendStatus": 2,
+                    "elements": [{"elementType": 3, "elementId": "90071992547409931245",
+                        "file": {"chat_type": 1, "peer_uid": "u_friend",
+                            "sender_uin": "10001", "message_id": "90071992547409931244",
+                            "element_id": "90071992547409931245", "name": "probe.txt",
+                            "size": 38, "md5": "0123456789abcdef0123456789abcdef",
+                            "file_uuid": "native-file-id"}}]
+                }
+            })
+        };
+        let batch = serde_json::json!({"schema":1,"sid":"nt_fixture","rejected":0,"overflow":0,
+            "items":[record("add_send")]});
+        let out = decode_d8_batch(&batch.to_string(), &binding).unwrap();
+        assert_eq!(out.events.len(), 1);
+        let file = out.events[0].file().unwrap();
+        assert_eq!(file.name, "probe.txt");
+        assert_eq!(file.size, 38);
+        assert_eq!(file.file_uuid.as_deref(), Some("native-file-id"));
+        assert!(out.events[0].video().is_none());
+
+        let inbound = serde_json::json!({"schema":1,"sid":"nt_fixture","rejected":0,"overflow":0,
+            "items":[record("recv")]});
+        let rejected = decode_d8_batch(&inbound.to_string(), &binding).unwrap();
+        assert_eq!(rejected.events.len(), 0);
+        assert_eq!(rejected.stats.rejected, 1);
+
+        let mut bad = record("add_send");
+        bad["record"]["elements"][0]["file"]["name"] = serde_json::json!("../escape.txt");
+        let rejected = decode_d8_batch(&serde_json::json!({"schema":1,"sid":"nt_fixture",
+            "rejected":0,"overflow":0,"items":[bad]}).to_string(), &binding).unwrap();
+        assert_eq!(rejected.events.len(), 0);
+        assert_eq!(rejected.stats.rejected, 1);
     }
 
     #[test]

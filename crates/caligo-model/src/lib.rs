@@ -475,4 +475,5 @@ pub mod qq_wire;
 pub mod wrapper_message;
 pub mod voice;
 pub mod video;
+pub mod file;
 pub mod png;

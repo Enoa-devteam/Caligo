@@ -65,6 +65,17 @@ pub enum HostOp {
         height: u32,
         duration_ms: u32,
     },
+    SendFile {
+        request_id: String,
+        wire_seq: u32,
+        timeout_ms: u64,
+        peer_uin: String,
+        chat_type: u32,
+        file_path: String,
+        file_name: String,
+        file_sha256: String,
+        size: u32,
+    },
     SendRich {
         request_id: String,
         wire_seq: u32,
@@ -155,6 +166,9 @@ pub trait HostAdapter {
         false
     }
     fn supports_video(&self, _chat_type: u32) -> bool {
+        false
+    }
+    fn supports_file(&self, _chat_type: u32) -> bool {
         false
     }
     fn supports_reply(&self, _chat_type: u32) -> bool {

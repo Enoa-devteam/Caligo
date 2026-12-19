@@ -207,6 +207,7 @@ pub struct Daemon {
     login_cache_path: PathBuf,
     image_uploads: Mutex<crate::image_upload::ImageUploadStore>,
     video_uploads: Mutex<crate::video_upload::VideoUploadStore>,
+    file_uploads: Mutex<crate::file_upload::FileUploadStore>,
 }
 
 /// Every return path (including wire errors) releases ephemeral query waiters.
@@ -288,6 +289,7 @@ impl Daemon {
             login_cache_path,
             image_uploads: Mutex::new(crate::image_upload::ImageUploadStore::default()),
             video_uploads: Mutex::new(crate::video_upload::VideoUploadStore::default()),
+            file_uploads: Mutex::new(crate::file_upload::FileUploadStore::default()),
             config,
         }))
     }
@@ -487,6 +489,11 @@ impl Daemon {
     pub fn supports_video(&self, chat_type: u32) -> bool {
         self.current_send_scope()
             .is_some_and(|scope| self.query_broker.supports_video(&scope, chat_type))
+    }
+
+    pub fn supports_file(&self, chat_type: u32) -> bool {
+        self.current_send_scope()
+            .is_some_and(|scope| self.query_broker.supports_file(&scope, chat_type))
     }
 
     fn current_send_scope(&self) -> Option<QueryScope> {
@@ -772,6 +779,174 @@ impl Daemon {
         } else {
             Err("上传资源不存在或已失效".into())
         }
+    }
+
+    pub fn upload_file(
+        &self,
+        name: String,
+        bytes: Vec<u8>,
+    ) -> Result<caligo_model::capability::FileUpload, caligo_model::capability::FileUploadError> {
+        use caligo_model::capability::FileUploadError as Error;
+        if bytes.len() > caligo_model::file::MAX_SEND_BYTES {
+            return Err(Error::TooLarge);
+        }
+        if !caligo_model::file::valid_name(&name)
+            || !caligo_model::file::supported_format(&name)
+            || bytes.is_empty()
+        {
+            return Err(Error::Invalid);
+        }
+        let work_root = self
+            .config
+            .journal_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let request = caligo_model::capability::FileUploadRequest { name, bytes };
+        let mut store = self
+            .file_uploads
+            .lock()
+            .map_err(|_| Error::Storage)?;
+        store
+            .insert(&self.config.account, request, &work_root, unix_ms_now())
+            .map_err(|reason| {
+                if reason.contains("capacity") {
+                    Error::Capacity
+                } else if reason.contains("invalid") || reason.contains("outside") {
+                    Error::Invalid
+                } else {
+                    Error::Storage
+                }
+            })
+    }
+
+    pub fn resolve_file_upload(
+        &self,
+        upload_id: &str,
+    ) -> Result<caligo_model::capability::FileSendResource, String> {
+        let mut store = self
+            .file_uploads
+            .lock()
+            .map_err(|_| "file upload lock poisoned".to_string())?;
+        store
+            .resolve(&self.config.account, upload_id, unix_ms_now())
+            .ok_or_else(|| "上传资源不存在或已失效".into())
+    }
+
+    pub fn delete_file_upload(&self, upload_id: &str) -> Result<(), String> {
+        let mut store = self
+            .file_uploads
+            .lock()
+            .map_err(|_| "file upload lock poisoned".to_string())?;
+        if store.delete(&self.config.account, upload_id, unix_ms_now()) {
+            Ok(())
+        } else {
+            Err("上传资源不存在或已失效".into())
+        }
+    }
+
+    /// Submit one already-uploaded file resource through the durable send
+    /// ledger. The bridge re-validates the spool file and submits the wrapper
+    /// file element; exact readback determines success or unknown.
+    pub fn submit_file(
+        &self,
+        kind: caligo_model::SessionKind,
+        peer_uin: &str,
+        resource: caligo_model::capability::FileSendResource,
+        deadline_ms: u64,
+    ) -> Result<String, String> {
+        let group = kind == caligo_model::SessionKind::Group;
+        let info = &resource.info;
+        let hex64 = |value: &str| {
+            value.len() == 64
+                && value
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        };
+        if !positive_decimal(peer_uin)
+            || (!group && peer_uin == self.config.account)
+            || !(1..=30_000).contains(&deadline_ms)
+            || !caligo_model::capability::file_upload_id(&info.upload_id)
+            || resource.file_path.is_empty()
+            || resource.file_path.len() > 1024
+            || !caligo_model::file::valid_name(&info.name)
+            || !caligo_model::file::supported_format(&info.name)
+            || !(1..=caligo_model::file::MAX_SEND_BYTES as u32).contains(&info.size)
+            || !hex64(&info.sha256)
+        {
+            return Err("invalid file request".into());
+        }
+        let mut actor = self
+            .actor
+            .lock()
+            .map_err(|_| "account actor lock poisoned".to_string())?;
+        let (Some(session), Some(connection)) = (actor.session(), actor.connection()) else {
+            return Err("no active QQ session".into());
+        };
+        let scope = QueryScope {
+            account: session.account.0.clone(),
+            host_nonce: session.host.host_nonce,
+            session_generation: session.session_generation,
+            connection_epoch: connection.connection_epoch,
+        };
+        if !info
+            .upload_id
+            .starts_with(&format!("caligo-file-upload:{}:", scope.account))
+        {
+            return Err("file upload belongs to another account".into());
+        }
+        let chat_type = if group { 2 } else { 1 };
+        if !self.query_broker.supports_file(&scope, chat_type) {
+            return Err("current bridge did not advertise this file send".into());
+        }
+        let sequence = self
+            .api_request_seq
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+                next.checked_add(1)
+            })
+            .map_err(|_| "request ID sequence exhausted")?;
+        let request_id = format!("file-{:016x}-{sequence}", self.core_nonce);
+        let target = caligo_model::SessionKey::new(&scope.account, kind, peer_uin);
+        let digest = format!("file:{}:{}:{}", info.sha256, info.size, info.name);
+        let payload_hash = SendTextRequest::compute_payload_hash(
+            scope.session_generation,
+            &target,
+            &digest,
+            deadline_ms,
+        );
+        let request = SendTextRequest {
+            request_id: request_id.clone(),
+            session_identity: session.clone(),
+            target,
+            text: digest,
+            payload_hash,
+            deadline_ms,
+        };
+        actor
+            .submit_send(request)
+            .map_err(|error| format!("file request rejected: {error:?}"))?;
+        let wire_seq = actor
+            .dispatch_begin(&request_id)
+            .map_err(|error| format!("file dispatch preparation failed: {error:?}"))?;
+        let timeout_ms = actor.remaining_timeout_ms(&request_id).unwrap_or_default();
+        let dispatch = CoreToBridgeMsg::DispatchFile {
+            scope,
+            request_id: request_id.clone(),
+            wire_seq,
+            timeout_ms,
+            chat_type,
+            peer_uin: peer_uin.into(),
+            file_path: resource.file_path.clone(),
+            file_name: info.name.clone(),
+            file_sha256: info.sha256.clone(),
+            size: info.size,
+        };
+        self.dispatch_out
+            .lock()
+            .map_err(|_| "dispatch queue lock poisoned")?
+            .push(dispatch);
+        self.bridge_wake.store(true, Ordering::Relaxed);
+        Ok(request_id)
     }
 
     /// Submit one already-uploaded video resource through the durable send
@@ -1510,6 +1685,8 @@ impl Daemon {
                         Some((scope, request_id, timeout_ms, 3u8, *chat_type)),
                     CoreToBridgeMsg::DispatchVideo {scope,request_id,timeout_ms,chat_type,..} =>
                         Some((scope, request_id, timeout_ms, 4u8, *chat_type)),
+                    CoreToBridgeMsg::DispatchFile {scope,request_id,timeout_ms,chat_type,..} =>
+                        Some((scope, request_id, timeout_ms, 5u8, *chat_type)),
                     _ => None,
                 };
                 if let Some((scope, request_id, timeout_ms, kind, chat_type)) = media {
@@ -1523,6 +1700,7 @@ impl Daemon {
                         2 => self.query_broker.supports_group_voice(scope),
                         3 => self.query_broker.supports_image(scope, chat_type),
                         4 => self.query_broker.supports_video(scope, chat_type),
+                        5 => self.query_broker.supports_file(scope, chat_type),
                         _ => false,
                     };
                     if remaining == 0 || !supported {
@@ -1641,6 +1819,8 @@ impl Daemon {
                         group_forward,
                         private_video,
                         group_video,
+                        private_file,
+                        group_file,
                     } => {
                         // A wrong-scope advertisement is ignored and cannot grant authority.
                         let _ = self.query_broker.advertise_send(
@@ -1665,6 +1845,8 @@ impl Daemon {
                             group_forward,
                             private_video,
                             group_video,
+                            private_file,
+                            group_file,
                         );
                     }
                     BridgeMsg::QueryResult {

@@ -1247,3 +1247,60 @@ Stella/1694717255），一次准入 attach、`login_ok=true`，目标登记群
 - 剩余:QQ 客户端实际渲染尚无操作者目视确认;上述 `get_msg` 与 native `fileUuid`
   证明服务端受理和资源引用成立。`feat-008` 保持 `in-progress`; #23 的手工
   0x11E9/sendPacket hook 仍未实现,视频走已验 wrapper 原生路径。
+
+## 2026-12-19 N6c 文件出站：wrapper `fileElement` 路线取证与离线实现
+### 上传入口取证（先取证，不借图片/视频结论）
+- 固定私有参考 `Napcat-Snowluma-research@7cf025f`（Caligo 研究来源 S19）：
+  - `packages/snowcat-onebot/api/msg.ts:750-753`：OneBot `file` 段经
+    `createValidSendFileElement` 生成单一 `fileElement` 后走 wrapper `sendMsg`；
+  - `packages/snowcat-onebot/api/file.ts:38-58`：返回
+    `{elementType:3, elementId:"", fileElement:{fileName, folderId:"", filePath, fileSize}}`；
+    需要媒体缓存路径时，先调用 `FileApi.uploadFile(..., ElementType.FILE, 0, true)`；
+  - `packages/snowcat-core/apis/file.ts:150-171`：该缓存准备调用 wrapper
+    `getRichMediaFilePathForGuild({md5HexStr, fileName, elementType:3, elementSubType:0, thumbSize:0, needCreate:true, downloadType:1, file_uuid:''})`
+    并把本地文件复制到返回路径；
+  - `packages/snowcat-core/apis/msg.ts` 的 `sendMsg` 将上述元素提交给
+    `NodeIKernelMsgService.sendMsg`；`packages/snowcat-core/types/element.ts:210-226`
+    列出 `fileName/filePath/fileSize/fileMd5/fileSha/fileUuid` 等字段。
+- 本机静态补充：`local-evidence/qqnt-core-map-20261016/selector-170-*/function-dc8e8c.c.txt`
+  的 wrapper 元素解码读取 `fileElement`；`wrapper.node` 字符串存在
+  `UploadRichMediaFileWithoutMsg`/`SendFileRequestMsg`，但本轮不调用原始 OIDB 或
+  独立上传接口。参考库的 `PacketMsgFileElement`（0xE37/0x6D6）属于其 packet 模式，
+  不借用来推断 wrapper 路线；#23 手工 0x11E9/sendPacket hook 保持未实现。
+- 结论：普通文件走已取证的 wrapper `sendMsg` + 单一 `fileElement` 路线，QQ native
+  在 `sendMsg` 内部完成文件上传并发送消息；Caligo 的 `upload_file` 只负责本地有界
+  校验/暂存与资源寿命，消息成功仍以 D8 精确回读和持久 `get_msg` 为准。
+
+### 实现边界
+- 新增 `upload_file` / `delete_file_upload` 与 `file` 消息段；`private_file` /
+  `group_file` 能力独立准入；上传与发送分离。
+- 普通文件上限 8 MiB；名称 ≤255 字节，拒绝控制字符、路径分隔符/穿越、Windows
+  设备名及可执行/脚本/安装器后缀（`.exe/.dll/.bat/.cmd/.ps1/.js/.jar/.lnk` 等），
+  不支持格式在动作层显式 `1400`；最多 8 个资源、10 分钟 TTL，未知/过期/已删资源
+  `1404` 且不重发。
+- bridge 重新校验暂存文件大小/SHA-256，写入
+  `getRichMediaFilePathForGuild(elementType=3)` 返回的 QQ 缓存路径，提交
+  `fileElement{fileName, folderId:"", filePath, fileSize}`；D8 只接受 self-send
+  add/update 并经 `getMsgsByMsgId` 精确回读（名称/大小/MD5/元素 ID），持久
+  `get_msg` 文件段包含 `file`、`name`、`size`、`hash` 与原生 `file_id`。
+- 入站 `elementType=3` 继续显式拒绝、不入库，不丢段假成功。
+
+### 离线验证（默认构建）
+- `cargo test --offline --target-dir target-harness -p caligo-model --lib`：
+  28/28（含 `file` 格式/名称边界与 wrapper 文件记录拒绝负例）。
+- `cargo test --offline --target-dir target-harness -p caligo-core --lib`：
+  98/98（含文件上传生命周期、失败码/容量与 `get_msg` 持久文件段）。
+- `file_upload_lab` 1/1、`capability_query_lab file_dispatch` 1/1（错误能力不
+  授权、断线后不重放）、`daemon_chain` 6/6、`onebot_private_send_lab` 7/7。
+- `wrapper_file_send` 1/1（Node VM：spool 哈希/大小重校验、QQ 缓存复制、单
+  `fileElement` 提交、add/update+精确回读、坏回读/throw/timeout/入站拒绝）。
+- 既有 `wrapper_video_send` 1/1、`wrapper_image_send` 3/3、`wrapper_rich_send` 4/4、
+  `resident_lifecycle` 24/24、bridge lib 110/110、`onebot_query_lab` 10/10 回归通过；
+  `cargo check --workspace --all-targets --offline --target-dir target-harness` 退出 0；
+  `cargo test --workspace --locked --offline --target-dir target-harness` 退出 0；
+  `init.ps1 -Mode docs` PASS。
+
+### 剩余（现场未做）
+- 本轮未做真实 QQ attach/重启；私聊/群聊各 ≥5 正例、真实上传/消息失败与过期
+  资源区分、`get_msg`/下载回读字节核对及 QQ 客户端渲染均待现场验收。
+- 因此 issue #25 与 `feat-008` 不标记完成；未把上传成功当作消息成功。

@@ -179,6 +179,8 @@ fn send_capabilities_are_scoped_and_cleared_on_reconnect() {
             group_forward: true,
             private_video: false,
             group_video: false,
+            private_file: false,
+            group_file: false,
         })
         .unwrap();
     bridge
@@ -216,6 +218,8 @@ fn send_capabilities_are_scoped_and_cleared_on_reconnect() {
             group_forward: true,
             private_video: false,
             group_video: false,
+            private_file: false,
+            group_file: false,
         })
         .unwrap();
     bridge
@@ -263,6 +267,8 @@ fn private_voice_dispatch_requires_current_advertisement_and_is_never_replayed()
             group_forward: true,
             private_video: false,
             group_video: false,
+            private_file: false,
+            group_file: false,
         }).unwrap();
         bridge.send(&BridgeMsg::Health { ingress_pending: 0, native_ops_total: 0 }).unwrap();
         assert!(matches!(bridge.recv().unwrap(), CoreToBridgeMsg::HealthAck {}));
@@ -697,6 +703,8 @@ fn image_dispatch_requires_current_advertisement_and_is_never_replayed() {
                 group_forward: true,
                 private_video: false,
                 group_video: false,
+                private_file: false,
+                group_file: false,
             })
             .unwrap();
         bridge
@@ -837,6 +845,8 @@ fn video_dispatch_requires_current_advertisement_and_is_never_replayed() {
                 group_forward: true,
                 private_video: true,
                 group_video: false,
+                private_file: false,
+                group_file: false,
             })
             .unwrap();
         bridge
@@ -931,6 +941,144 @@ fn video_dispatch_requires_current_advertisement_and_is_never_replayed() {
 }
 
 #[test]
+fn file_dispatch_requires_current_advertisement_and_is_never_replayed() {
+    use caligo_model::capability::{FileSendResource, FileUpload};
+    use caligo_model::ipc_v3::OutcomePayload;
+    let lab = Lab::new();
+    let (mut bridge, scope) = lab.bridge();
+    let resource = FileSendResource {
+        info: FileUpload {
+            upload_id: "caligo-file-upload:10001:0123456789abcdef0123456789abcdef".into(),
+            name: "probe.txt".into(),
+            size: 5,
+            sha256: "c".repeat(64),
+            created_at_unix_ms: 1,
+            expires_at_unix_ms: 2,
+        },
+        file_path: "C:/spool/file.bin".into(),
+    };
+    let submit = || {
+        lab.daemon.submit_file(
+            caligo_model::SessionKind::Private,
+            "20002",
+            resource.clone(),
+            10_000,
+        )
+    };
+    assert!(submit().is_err());
+    let advertise_file = |bridge: &mut BridgeClient, scope: QueryScope| {
+        bridge
+            .send(&BridgeMsg::SendCapabilities {
+                scope,
+                private_text: false,
+                group_text: false,
+                private_voice: false,
+                group_voice: false,
+                private_image: false,
+                group_image: false,
+                private_reply: false,
+                group_reply: false,
+                group_mention: false,
+                private_face: false,
+                group_face: false,
+                private_json: false,
+                group_json: false,
+                private_markdown: false,
+                group_markdown: false,
+                private_forward: false,
+                group_forward: false,
+                private_video: false,
+                group_video: false,
+                private_file: true,
+                group_file: false,
+            })
+            .unwrap();
+        bridge
+            .send(&BridgeMsg::Health {
+                ingress_pending: 0,
+                native_ops_total: 0,
+            })
+            .unwrap();
+        assert!(matches!(
+            bridge.recv().unwrap(),
+            CoreToBridgeMsg::HealthAck {}
+        ));
+    };
+    let mut stale = scope.clone();
+    stale.connection_epoch -= 1;
+    advertise_file(&mut bridge, stale);
+    assert!(submit().is_err());
+    advertise_file(&mut bridge, scope.clone());
+    assert!(lab.daemon.supports_file(1));
+    assert!(!lab.daemon.supports_file(2));
+    let request_id = submit().unwrap();
+    let CoreToBridgeMsg::DispatchFile {
+        request_id: actual,
+        scope: actual_scope,
+        wire_seq,
+        timeout_ms,
+        chat_type,
+        peer_uin,
+        file_path,
+        file_name,
+        file_sha256,
+        size,
+    } = bridge.recv().unwrap()
+    else {
+        panic!("expected typed file dispatch")
+    };
+    assert_eq!(actual, request_id);
+    assert_eq!(actual_scope, scope);
+    assert_eq!(chat_type, 1);
+    assert_eq!(peer_uin, "20002");
+    assert_eq!(file_path, "C:/spool/file.bin");
+    assert_eq!(file_name, "probe.txt");
+    assert_eq!(file_sha256, "c".repeat(64));
+    assert_eq!(size, 5);
+    assert!(wire_seq > 0 && (1..=10_000).contains(&timeout_ms));
+    bridge
+        .send(&BridgeMsg::NativeStarted {
+            request_id: request_id.clone(),
+        })
+        .unwrap();
+    assert!(matches!(
+        bridge.recv().unwrap(),
+        CoreToBridgeMsg::NativeStartedAck { .. }
+    ));
+    bridge
+        .send(&BridgeMsg::SendResult {
+            notice_id: 1,
+            request_id: request_id.clone(),
+            outcome: OutcomePayload::Unknown {
+                reason: Some("file_submit_unknown".into()),
+            },
+        })
+        .unwrap();
+    assert!(matches!(
+        bridge.recv().unwrap(),
+        CoreToBridgeMsg::SendResultAck { .. }
+    ));
+    let target =
+        caligo_model::SessionKey::new("10001", caligo_model::SessionKind::Private, "20002");
+    assert_eq!(
+        lab.daemon.onebot_text_status(&request_id, &target),
+        Some((caligo_model::ActionState::DeliveryUnknown, None))
+    );
+    drop(bridge);
+    let (mut bridge, new_scope) = lab.bridge();
+    assert_ne!(new_scope.connection_epoch, scope.connection_epoch);
+    assert!(!lab.daemon.supports_file(1));
+    assert!(submit().is_err());
+    advertise_file(&mut bridge, scope);
+    assert!(submit().is_err());
+    advertise_file(&mut bridge, new_scope);
+    assert_eq!(
+        lab.daemon.onebot_text_status(&request_id, &target),
+        Some((caligo_model::ActionState::DeliveryUnknown, None))
+    );
+}
+
+#[test]
 fn rich_dispatch_requires_current_reply_mention_face_and_json_advertisement() {
     use caligo_model::onebot_traits::{ReplyReference, SendSegment};
     let lab = Lab::new();
@@ -979,6 +1127,8 @@ fn rich_dispatch_requires_current_reply_mention_face_and_json_advertisement() {
                 group_forward: forward,
                 private_video: false,
                 group_video: false,
+                private_file: false,
+                group_file: false,
             })
             .unwrap();
         bridge

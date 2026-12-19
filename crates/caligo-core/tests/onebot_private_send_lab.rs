@@ -108,6 +108,8 @@ fn advertise(bridge: &mut BridgeClient, scope: QueryScope, private_voice: bool) 
             group_forward: true,
             private_video: false,
             group_video: false,
+            private_file: false,
+            group_file: false,
         })
         .unwrap();
     bridge
@@ -140,6 +142,7 @@ fn event(native_id: &str) -> EventPayload {
         elements: vec![WrapperElement {
             image: None,
             video: None,
+            file: None,
             voice: None,
             reply: None,
             element_type: 1,
@@ -353,6 +356,7 @@ fn private_record_waits_for_exact_readback_to_be_persisted() {
     readback.wrapper_message.as_mut().unwrap().record.elements = vec![WrapperElement {
             image: None,
             video: None,
+            file: None,
             reply: None,
         element_type: 4,
         text_element: None,
@@ -462,6 +466,8 @@ fn group_record_requires_group_capability_and_exact_group_projection() {
             group_forward: true,
             private_video: false,
             group_video: false,
+            private_file: false,
+            group_file: false,
         }).unwrap();
     bridge.send(&BridgeMsg::Health { ingress_pending: 0, native_ops_total: 0 }).unwrap();
     assert!(matches!(bridge.recv().unwrap(), CoreToBridgeMsg::HealthAck {}));
@@ -488,6 +494,7 @@ fn group_record_requires_group_capability_and_exact_group_projection() {
     wrapper.record.elements = vec![WrapperElement {
             image: None,
             video: None,
+            file: None,
             reply: None,
         element_type: 4, text_element: None, voice: Some(WrapperVoice {
             element_id: "90071992547409931235".into(), size: silk.len() as u32,
@@ -589,6 +596,8 @@ fn uploaded_png_id_sends_once_and_persists_the_public_image_id() {
                 group_forward: true,
                 private_video: false,
                 group_video: false,
+                private_file: false,
+                group_file: false,
             })
             .unwrap();
         bridge
@@ -654,6 +663,7 @@ fn uploaded_png_id_sends_once_and_persists_the_public_image_id() {
         text_element: None,
         voice: None,
         video: None,
+        file: None,
         reply: None,
         image: Some(ImageInfo {
             chat_type: 1,
@@ -752,6 +762,8 @@ fn png_send_requires_scoped_capability_and_persisted_private_or_group_readback()
                     group_forward: true,
                     private_video: false,
                     group_video: false,
+                    private_file: false,
+                    group_file: false,
                 })
                 .unwrap();
             bridge
@@ -848,6 +860,7 @@ fn png_send_requires_scoped_capability_and_persisted_private_or_group_readback()
             text_element: None,
             voice: None,
             video: None,
+            file: None,
             reply: None,
             image: Some(ImageInfo {
                 chat_type,

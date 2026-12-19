@@ -5,7 +5,7 @@
 //! The append is flushed before the int32 OneBot ID is returned to a caller.
 
 use crate::onebot::StoreReader;
-use caligo_model::{capability::{HostQuery, VoiceInfo, ImageInfo, VideoInfo}, onebot_traits::StoredMessageView, EventSource, MsgEvent, SessionKind};
+use caligo_model::{capability::{HostQuery, VoiceInfo, ImageInfo, VideoInfo, FileInfo}, onebot_traits::StoredMessageView, EventSource, MsgEvent, SessionKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -148,6 +148,8 @@ pub struct StoredMessage {
     pub image: Option<ImageInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video: Option<VideoInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<FileInfo>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -296,6 +298,7 @@ impl MessageStore {
             voice: None,
             image: None,
             video: None,
+            file: None,
         })
     }
 
@@ -433,7 +436,8 @@ impl MessageStore {
         let voice = envelope.voice();
         let image = envelope.image();
         let video = envelope.video();
-        let rich = voice.is_none() && image.is_none() && video.is_none();
+        let file = envelope.file();
+        let rich = voice.is_none() && image.is_none() && video.is_none() && file.is_none();
         let segments = if rich {
             envelope.segments().map_err(|_| "wrapper segments are invalid")?
         } else {
@@ -455,7 +459,7 @@ impl MessageStore {
             || event.native_id.0 != record.msg_id
             || event.text != text
             || event.platform_time != Some(platform_time)
-            || (voice.is_some() || image.is_some() || video.is_some()) && (event.source != EventSource::Recv
+            || (voice.is_some() || image.is_some() || video.is_some() || file.is_some()) && (event.source != EventSource::Recv
                 || match envelope.source {
                     caligo_model::wrapper_message::WrapperSource::Recv =>
                         event.direction != caligo_model::Direction::Incoming,
@@ -501,7 +505,11 @@ impl MessageStore {
                 .get(&id)
                 .cloned()
                 .ok_or("message identity index is inconsistent")?;
-            if revised.voice.is_some() || revised.image.is_some() || revised.video.is_some() {
+            if revised.voice.is_some()
+                || revised.image.is_some()
+                || revised.video.is_some()
+                || revised.file.is_some()
+            {
                 return Ok(Some(id));
             }
             revised.real_id = id;
@@ -533,6 +541,7 @@ impl MessageStore {
                 native_peer_uid,
                 image: None,
                 video: None,
+                file: None,
                 voice: Some(VoiceInfo {
                     peer_uid: record.peer_uid.clone(),
                     message_id: record.msg_id.clone(),
@@ -554,7 +563,7 @@ impl MessageStore {
                     serde_json::json!([{"type":"image","data":data}])
                 },
                 time, native_seq, native_client_seq, native_peer_uid,
-                voice:None, image:Some(image.clone()), video:None,
+                voice:None, image:Some(image.clone()), video:None, file:None,
             }).map(Some);
         }
         if let Some(video) = video {
@@ -581,6 +590,34 @@ impl MessageStore {
                 voice: None,
                 image: None,
                 video: Some(video.clone()),
+                file: None,
+            }).map(Some);
+        }
+        if let Some(file) = file {
+            let token = caligo_model::onebot_traits::file_file_token(account_id, id);
+            let mut data = serde_json::json!({
+                "file": token,
+                "name": file.name,
+                "size": file.size,
+                "hash": file.md5
+            });
+            if let Some(media_id) = file.file_uuid.as_ref() {
+                data["file_id"] = serde_json::json!(media_id);
+            }
+            return self.insert_message(StoredMessage {
+                message_id: id,
+                identity,
+                real_id: id,
+                sender: Value::Object(sender),
+                message: serde_json::json!([{"type":"file","data":data}]),
+                time,
+                native_seq,
+                native_client_seq,
+                native_peer_uid,
+                voice: None,
+                image: None,
+                video: None,
+                file: Some(file.clone()),
             }).map(Some);
         }
         self.insert_message(StoredMessage {
@@ -596,6 +633,7 @@ impl MessageStore {
             voice: None,
             image: None,
             video: None,
+            file: None,
         })
         .map(Some)
     }
@@ -638,6 +676,7 @@ impl MessageStore {
         let voice = envelope.voice();
         let image = envelope.image();
         let video = envelope.video();
+        let file = envelope.file();
         let account_id = event.session.account.0.parse::<u64>().ok()?;
         let peer_id = envelope.record.peer_uin.parse::<u64>().ok()?;
         let sender_user_id = envelope.record.sender_uin.parse::<u64>().ok()?;
@@ -658,8 +697,11 @@ impl MessageStore {
             || event.session.peer.0 != envelope.record.peer_uin
             || event.sender != envelope.record.sender_uin
             || event.native_id.0 != envelope.record.msg_id
-            || if voice.is_some() || image.is_some() || video.is_some() { !event.text.is_empty() }
-                else { event.text != envelope.plain_text().ok()? }
+            || if voice.is_some() || image.is_some() || video.is_some() || file.is_some() {
+                !event.text.is_empty()
+            } else {
+                event.text != envelope.plain_text().ok()?
+            }
             || event.platform_time != Some(envelope.record.msg_time.parse::<u64>().ok()?)
         {
             return None;
@@ -681,6 +723,7 @@ impl MessageStore {
         }
         if image != stored.image.as_ref() { return None; }
         if video != stored.video.as_ref() { return None; }
+        if file != stored.file.as_ref() { return None; }
         Some(caligo_model::OneBotMessageProjection {
             peer_id,
             sender_user_id,
@@ -955,6 +998,7 @@ mod tests {
                 voice: None,
                 image: None,
                 video: None,
+                file: None,
                 reply: None,
                 text_element: Some(caligo_model::wrapper_message::WrapperText {
                     content: text.into(), at_type: 0, at_uid: String::new(),
@@ -1041,6 +1085,7 @@ mod tests {
                 voice: None,
                 image: None,
                 video: None,
+                file: None,
                 reply: Some(WrapperReply {
                     replay_msg_id: "9007199254740993".into(),
                     replay_msg_seq: "7".into(),
@@ -1057,6 +1102,7 @@ mod tests {
                 voice: None,
                 image: None,
                 video: None,
+                file: None,
                 reply: None,
                 face: None,
                 ark: None,
@@ -1069,6 +1115,7 @@ mod tests {
                 voice: None,
                 image: None,
                 video: None,
+                file: None,
                 reply: None,
                 face: None,
                 ark: None,
@@ -1177,13 +1224,14 @@ mod tests {
         };
         let face_id = insert(&mut store, "9007199254740995", "9", vec![
             WrapperElement { element_type: 1, text_element: Some(text("hi ")), voice: None,
-                image: None, video: None, reply: None, face: None, ark: None, markdown: None, multi_forward: None },
+                image: None, video: None, file: None, reply: None, face: None, ark: None, markdown: None, multi_forward: None },
             WrapperElement { element_type: 6, text_element: None, voice: None, image: None,
                 video: None,
+                file: None,
                 reply: None, face: Some(WrapperFace { face_index: 14, face_type: 1 }),
                 ark: None, markdown: None, multi_forward: None },
             WrapperElement { element_type: 1, text_element: Some(text("!")), voice: None,
-                image: None, video: None, reply: None, face: None, ark: None, markdown: None, multi_forward: None },
+                image: None, video: None, file: None, reply: None, face: None, ark: None, markdown: None, multi_forward: None },
         ]);
         assert_eq!(store.get(face_id).unwrap().message, serde_json::json!([
             {"type":"text","data":{"text":"hi "}},
@@ -1194,6 +1242,7 @@ mod tests {
         let json_id = insert(&mut store, "9007199254740996", "10", vec![
             WrapperElement { element_type: 10, text_element: None, voice: None, image: None,
                 video: None,
+                file: None,
                 reply: None, face: None, ark: Some(WrapperArk { bytes_data: json.into() }),
                 markdown: None, multi_forward: None },
         ]);
@@ -1203,6 +1252,7 @@ mod tests {
         let markdown_id = insert(&mut store, "9007199254740997", "11", vec![
             WrapperElement { element_type: 14, text_element: None, voice: None, image: None,
                 video: None,
+                file: None,
                 reply: None, face: None, ark: None,
                 markdown: Some(WrapperMarkdown { content: "# title".into() }), multi_forward: None },
         ]);
@@ -1212,6 +1262,7 @@ mod tests {
         let forward_id = insert(&mut store, "9007199254740998", "12", vec![
             WrapperElement { element_type: 16, text_element: None, voice: None, image: None,
                 video: None,
+                file: None,
                 reply: None, face: None, ark: None, markdown: None,
                 multi_forward: Some(WrapperMultiForward {
                     res_id: "res-1".into(), file_name: "f".into(), xml_content: String::new(),
@@ -1297,6 +1348,7 @@ mod tests {
                     voice: None,
                     image: None,
                     video: None,
+                    file: None,
                     reply: None,
                     face: None,
                     ark: None,
@@ -1329,6 +1381,7 @@ mod tests {
                         voice: None,
                         image: None,
                         video: None,
+                        file: None,
                         reply: Some(WrapperReply {
                             replay_msg_id: "9007199254740993".into(),
                             replay_msg_seq: "7".into(),
@@ -1345,6 +1398,7 @@ mod tests {
                         voice: None,
                         image: None,
                         video: None,
+                        file: None,
                         reply: None,
                         face: None,
                         ark: None,
@@ -1417,6 +1471,7 @@ mod tests {
                     voice: None,
                     image: None,
                     video: Some(video.clone()),
+                    file: None,
                     reply: None,
                     face: None,
                     ark: None,
@@ -1453,6 +1508,105 @@ mod tests {
         assert_eq!(stored.message[0]["data"]["height"], 240);
         assert_eq!(stored.message[0]["data"]["duration_ms"], 2000);
         assert_eq!(store.get(id).unwrap().video.as_ref(), Some(&video));
+        let projection = store.projection_for_event(&event).unwrap();
+        assert_eq!(projection.real_id, id);
+        assert_eq!(projection.peer_id, 20002);
+
+        drop(store);
+        let reopened = MessageStore::open(&path, 10001, None).unwrap();
+        assert_eq!(reopened.get_msg(1).unwrap().message, stored.message);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn verified_self_sent_file_persists_file_segment_and_keeps_id() {
+        use caligo_model::wrapper_message::{
+            WrapperBinding, WrapperElement, WrapperMessage, WrapperMessageEnvelope, WrapperSource,
+        };
+        let path = journal_path();
+        let mut store = MessageStore::open(&path, 10001, None).unwrap();
+        let file = FileInfo {
+            chat_type: 1,
+            peer_uid: "u_friend".into(),
+            sender_uin: "10001".into(),
+            message_id: "90071992547409931234".into(),
+            element_id: "90071992547409931235".into(),
+            name: "probe.txt".into(),
+            size: 38,
+            md5: "0123456789abcdef0123456789abcdef".into(),
+            file_uuid: Some("native-file-id".into()),
+        };
+        let envelope = WrapperMessageEnvelope {
+            binding: WrapperBinding {
+                account: "10001".into(),
+                session_generation: 1,
+                host_nonce: 9,
+                wrapper_session: "nt_fixture".into(),
+            },
+            wrapper_session: "nt_fixture".into(),
+            source: WrapperSource::AddSend,
+            observed_at_unix_ms: 10,
+            record: WrapperMessage {
+                msg_id: "90071992547409931234".into(),
+                msg_seq: "1".into(),
+                msg_random: "2".into(),
+                msg_time: "1794567890".into(),
+                client_seq: None,
+                guild_id: String::new(),
+                chat_type: 1,
+                msg_type: 2,
+                sub_msg_type: 0,
+                peer_uid: "u_friend".into(),
+                peer_uin: "20002".into(),
+                sender_uid: "u_self".into(),
+                sender_uin: "10001".into(),
+                send_status: Some(2),
+                elements: vec![WrapperElement {
+                    element_type: 3,
+                    text_element: None,
+                    voice: None,
+                    image: None,
+                    video: None,
+                    file: Some(file.clone()),
+                    reply: None,
+                    face: None,
+                    ark: None,
+                    markdown: None,
+                    multi_forward: None,
+                }],
+            },
+        };
+        let event = MsgEvent {
+            event_seq: 0,
+            session_generation: 1,
+            session: caligo_model::SessionKey::new(
+                "10001",
+                SessionKind::Private,
+                "20002",
+            ),
+            direction: caligo_model::Direction::SelfSent,
+            sender: "10001".into(),
+            native_id: caligo_model::NativeMessageId("90071992547409931234".into()),
+            text: String::new(),
+            platform_time: Some(1_794_567_890),
+            wrapper_message: Some(envelope),
+            onebot_projection: None,
+            observed_at_unix_ms: 10,
+            source: EventSource::Recv,
+        };
+        let id = store.insert_event(&event).unwrap().unwrap();
+        assert_eq!(id, 1);
+        let stored = store.get_msg(id).unwrap();
+        assert_eq!(stored.message[0]["type"], "file");
+        assert_eq!(stored.message[0]["data"]["file"], "caligo-file:10001:1");
+        assert_eq!(stored.message[0]["data"]["file_id"], "native-file-id");
+        assert_eq!(stored.message[0]["data"]["name"], "probe.txt");
+        assert_eq!(stored.message[0]["data"]["size"], 38);
+        assert_eq!(
+            stored.message[0]["data"]["hash"],
+            "0123456789abcdef0123456789abcdef"
+        );
+        assert_eq!(store.get(id).unwrap().file.as_ref(), Some(&file));
         let projection = store.projection_for_event(&event).unwrap();
         assert_eq!(projection.real_id, id);
         assert_eq!(projection.peer_id, 20002);

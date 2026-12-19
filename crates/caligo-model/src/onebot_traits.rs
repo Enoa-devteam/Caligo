@@ -198,6 +198,33 @@ pub trait SendSink {
             reason: "当前宿主未支持视频发送".into(),
         })
     }
+    /// Validate and spool a bounded ordinary file. Upload and message send
+    /// remain separate phases; the native file upload happens inside sendMsg.
+    fn upload_file(
+        &mut self,
+        _name: String,
+        _bytes: Vec<u8>,
+    ) -> Result<crate::capability::FileUpload, crate::capability::FileUploadError> {
+        Err(crate::capability::FileUploadError::Unsupported)
+    }
+    fn resolve_file_upload(
+        &mut self,
+        _upload_id: &str,
+    ) -> Result<crate::capability::FileSendResource, String> {
+        Err("当前宿主未支持文件上传资源".into())
+    }
+    fn delete_file_upload(&mut self, _upload_id: &str) -> Result<(), String> {
+        Err("当前宿主未支持文件上传资源".into())
+    }
+    fn send_file(
+        &mut self,
+        _target: SendTarget,
+        _resource: crate::capability::FileSendResource,
+    ) -> Result<SendDisposition, String> {
+        Ok(SendDisposition::Unsupported {
+            reason: "当前宿主未支持文件发送".into(),
+        })
+    }
     fn send_private_voice(&mut self, _user_id: u64, _silk: Vec<u8>) -> Result<SendDisposition, String> {
         Ok(SendDisposition::Unsupported {
             reason: "当前宿主未支持私聊语音发送".into(),
@@ -281,6 +308,10 @@ pub fn image_file_token(account_id: u64, message_id: i32) -> String {
 
 pub fn video_file_token(account_id: u64, message_id: i32) -> String {
     format!("caligo-video:{account_id}:{message_id}")
+}
+
+pub fn file_file_token(account_id: u64, message_id: i32) -> String {
+    format!("caligo-file:{account_id}:{message_id}")
 }
 
 /// 解析 message 段:字符串或标准数组,提取纯文本;未支持段显式失败。
