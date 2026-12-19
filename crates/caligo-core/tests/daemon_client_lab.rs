@@ -48,7 +48,7 @@ impl HostAdapter for LabHost {
         Ok(match op {
             HostOp::ListenerAdd => HostOpResult::ListenerDeferred,
             HostOp::ListenerRemove { .. } => HostOpResult::ListenerRemoved,
-            HostOp::SendVoice { .. } | HostOp::SendImage { .. } | HostOp::SendVideo { .. } | HostOp::SendRich { .. } => panic!("fixture does not send media"),
+            HostOp::SendVoice { .. } | HostOp::SendImage { .. } | HostOp::SendVideo { .. } | HostOp::SendFile { .. } | HostOp::SendRich { .. } => panic!("fixture does not send media"),
             HostOp::Probe => HostOpResult::ProbeDone,
             HostOp::SendText { .. } => {
                 let n = LAB_SENDS.fetch_add(1, Ordering::Relaxed) + 1;

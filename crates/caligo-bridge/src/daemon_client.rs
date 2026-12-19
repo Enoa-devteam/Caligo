@@ -930,6 +930,8 @@ fn capability_messages<A: crate::host_adapter::HostAdapter>(
             group_forward: resident.supports_forward(2),
             private_video: resident.supports_video(1),
             group_video: resident.supports_video(2),
+            private_file: resident.supports_file(1),
+            group_file: resident.supports_file(2),
         },
     ]
 }
@@ -1254,6 +1256,36 @@ fn session_loop<A: crate::host_adapter::HostAdapter>(
                     request_id,
                     notice_id: 0,
                     outcome: OutcomePayload::Failure { reason: "video dispatch rejected before submission".into() },
+                }).is_err() {
+                    return SessionEnd::Broken;
+                }
+            }
+            Ok(CoreToBridgeMsg::DispatchFile { scope, request_id, wire_seq, timeout_ms, chat_type, peer_uin,
+                file_path, file_name, file_sha256, size }) => {
+                c.dispatches += 1;
+                let hex64 = |value: &str| {
+                    value.len() == 64
+                        && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                };
+                let valid = scope == query_scope && wire_seq > 0 && (1..=30_000).contains(&timeout_ms)
+                    && matches!(chat_type, 1 | 2) && resident.supports_file(chat_type)
+                    && caligo_model::capability::positive_decimal(&peer_uin)
+                    && (chat_type == 2 || peer_uin != cfg.account)
+                    && !file_path.is_empty() && file_path.len() <= 1024
+                    && caligo_model::file::valid_name(&file_name)
+                    && caligo_model::file::supported_format(&file_name)
+                    && hex64(&file_sha256)
+                    && (1..=caligo_model::file::MAX_SEND_BYTES as u32).contains(&size);
+                if valid && resident.submit(crate::resident::OwnedRequest::SendFile {
+                    request_id: request_id.clone(), wire_seq, scope, peer_uin, chat_type,
+                    file_path, file_name, file_sha256, size,
+                    deadline: Instant::now() + Duration::from_millis(timeout_ms),
+                }) == crate::resident::SubmitVerdict::Accepted {
+                    wake();
+                } else if send_json(conn, &BridgeMsg::SendResult {
+                    request_id,
+                    notice_id: 0,
+                    outcome: OutcomePayload::Failure { reason: "file dispatch rejected before submission".into() },
                 }).is_err() {
                     return SessionEnd::Broken;
                 }

@@ -42,6 +42,8 @@ struct State {
     send_group_forward: bool,
     send_private_video: bool,
     send_group_video: bool,
+    send_private_file: bool,
+    send_group_file: bool,
     pending: HashMap<String, Pending>,
     stale_results: u64,
 }
@@ -84,6 +86,8 @@ impl CapabilityBroker {
         state.send_group_forward = false;
         state.send_private_video = false;
         state.send_group_video = false;
+        state.send_private_file = false;
+        state.send_group_file = false;
     }
 
     pub(crate) fn bind(&self, scope: QueryScope) {
@@ -110,6 +114,8 @@ impl CapabilityBroker {
             state.send_group_forward = false;
             state.send_private_video = false;
             state.send_group_video = false;
+            state.send_private_file = false;
+            state.send_group_file = false;
         }
     }
 
@@ -136,6 +142,8 @@ impl CapabilityBroker {
         group_forward: bool,
         private_video: bool,
         group_video: bool,
+        private_file: bool,
+        group_file: bool,
     ) -> bool {
         let mut state = self.state.lock().unwrap();
         if epoch != state.epoch || state.scope.as_ref() != Some(scope) || scope.validate().is_err()
@@ -161,6 +169,8 @@ impl CapabilityBroker {
         state.send_group_forward = group_forward;
         state.send_private_video = private_video;
         state.send_group_video = group_video;
+        state.send_private_file = private_file;
+        state.send_group_file = group_file;
         true
     }
 
@@ -230,6 +240,13 @@ impl CapabilityBroker {
         let state = self.state.lock().unwrap();
         state.scope.as_ref() == Some(scope) && match chat_type {
             1 => state.send_private_video, 2 => state.send_group_video, _ => false,
+        }
+    }
+
+    pub(crate) fn supports_file(&self, scope: &QueryScope, chat_type: u32) -> bool {
+        let state = self.state.lock().unwrap();
+        state.scope.as_ref() == Some(scope) && match chat_type {
+            1 => state.send_private_file, 2 => state.send_group_file, _ => false,
         }
     }
 
@@ -470,14 +487,18 @@ mod tests {
         assert!(broker.advertise_send(
             2, &scope, true, true, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false,
+            false, false,
         ));
         assert!(!broker.supports_face(&scope, 1));
         assert!(!broker.supports_face(&scope, 2));
         assert!(!broker.supports_json(&scope, 1));
         assert!(!broker.supports_markdown(&scope, 2));
+        assert!(!broker.supports_file(&scope, 1));
+        assert!(!broker.supports_file(&scope, 2));
         assert!(broker.advertise_send(
             2, &scope, true, true, false, false, false, false, false, false, false,
             true, true, true, true, true, true, true, true, false, false,
+            true, true,
         ));
         assert!(broker.supports_face(&scope, 1));
         assert!(broker.supports_face(&scope, 2));
@@ -487,11 +508,14 @@ mod tests {
         assert!(broker.supports_markdown(&scope, 2));
         assert!(broker.supports_forward(&scope, 1));
         assert!(broker.supports_forward(&scope, 2));
+        assert!(broker.supports_file(&scope, 1));
+        assert!(broker.supports_file(&scope, 2));
         let mut wrong = scope.clone();
         wrong.connection_epoch += 1;
         assert!(!broker.advertise_send(
             2, &wrong, true, true, false, false, false, false, false, false, false,
             true, true, true, true, true, true, true, true, false, false,
+            true, true,
         ));
         assert!(!broker.supports_face(&wrong, 2), "wrong scope must not grant");
         assert!(broker.supports_face(&scope, 2));

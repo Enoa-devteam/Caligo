@@ -27,6 +27,7 @@ pub mod qq_protocol;
 pub mod runtime;
 pub mod transport;
 pub mod video_upload;
+pub mod file_upload;
 
 /// core 构建标识,进入握手 HelloAck。
 pub const CORE_BUILD: &str = concat!("caligo-core ", env!("CARGO_PKG_VERSION"));

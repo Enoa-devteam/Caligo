@@ -232,6 +232,50 @@ impl SendSink for DaemonSendSink {
         self.wait_for_receipt(&request_id, &target)
     }
 
+    fn upload_file(
+        &mut self,
+        name: String,
+        bytes: Vec<u8>,
+    ) -> Result<
+        caligo_model::capability::FileUpload,
+        caligo_model::capability::FileUploadError,
+    > {
+        self.daemon.upload_file(name, bytes)
+    }
+
+    fn resolve_file_upload(
+        &mut self,
+        upload_id: &str,
+    ) -> Result<caligo_model::capability::FileSendResource, String> {
+        self.daemon.resolve_file_upload(upload_id)
+    }
+
+    fn delete_file_upload(&mut self, upload_id: &str) -> Result<(), String> {
+        self.daemon.delete_file_upload(upload_id)
+    }
+
+    fn send_file(
+        &mut self,
+        target: SendTarget,
+        resource: caligo_model::capability::FileSendResource,
+    ) -> Result<SendDisposition, String> {
+        let (kind, peer, chat_type) = match target {
+            SendTarget::Private { user_id } => (SessionKind::Private, user_id, 1),
+            SendTarget::Group { group_id } => (SessionKind::Group, group_id, 2),
+        };
+        if !self.daemon.supports_file(chat_type) {
+            return Ok(SendDisposition::Unsupported {
+                reason: "当前宿主未声明绑定会话的文件发送能力".into(),
+            });
+        }
+        let peer = peer.to_string();
+        let target = SessionKey::new(&self.daemon.config.account, kind, &peer);
+        let request_id = self
+            .daemon
+            .submit_file(kind, &peer, resource, SEND_DEADLINE_MS)?;
+        self.wait_for_receipt(&request_id, &target)
+    }
+
     fn send_private_voice(&mut self, user_id: u64, silk: Vec<u8>) -> Result<SendDisposition, String> {
         if !self.daemon.supports_private_voice() {
             return Ok(SendDisposition::Unsupported {

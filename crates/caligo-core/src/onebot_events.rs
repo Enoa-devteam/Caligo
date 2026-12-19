@@ -270,6 +270,7 @@ mod tests {
             voice: None,
             image: None,
             video: None,
+            file: None,
             reply,
             face: None,
             ark: None,
@@ -366,7 +367,7 @@ mod tests {
             WrapperMessage, WrapperMessageEnvelope, WrapperSource,
         };
         let element = |element_type, face, ark, markdown| WrapperElement {
-            element_type, text_element: None, voice: None, image: None, video: None, reply: None,
+            element_type, text_element: None, voice: None, image: None, video: None, file: None, reply: None,
             face, ark, markdown,
 
             multi_forward: None,

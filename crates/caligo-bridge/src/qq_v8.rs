@@ -561,13 +561,15 @@ pub const D8_START_JS: &str = r"
     };
     var utf8Bytes = function (s) { return Buffer.byteLength(s, 'utf8'); };
     var settleSendResult = function (R, key, pending) {
-      if (R.stopped || !pending || R.sends[key] !== pending || pending.done ||
-          !pending.promiseDone || !pending.readback) return;
-      if (!pending.voice && !pending.image && !pending.video) R.noteTextSend('settled', pending.traceSeq);
-      if (pending.ambiguous || pending.promiseStatus !== 'accepted' || pending.readback.status !== 'readback') {
+      if (R.stopped || !pending || R.sends[key] !== pending || pending.done || !pending.readback) return;
+      var fileReadback = !!(pending.file && pending.readback.status === 'readback');
+      if (!pending.promiseDone && !fileReadback) return;
+      var promiseAccepted = pending.promiseDone ? pending.promiseStatus === 'accepted' : fileReadback;
+      if (!pending.voice && !pending.image && !pending.video && !pending.file) R.noteTextSend('settled', pending.traceSeq);
+      if (pending.ambiguous || !promiseAccepted || pending.readback.status !== 'readback') {
         R.sendResults[key] = {status:'unknown', reason:pending.ambiguous ? 'multiple_add_send_ids' :
-          (pending.promiseStatus !== 'accepted' ? (pending.unknownReason || 'promise_event_conflict') : pending.readback.reason)};
-      } else if ((pending.voice || pending.image || pending.video) && !push('add_send', pending.readback.record, true)) {
+          (!promiseAccepted ? (pending.unknownReason || 'promise_event_conflict') : pending.readback.reason)};
+      } else if ((pending.voice || pending.image || pending.video || pending.file) && !push('add_send', pending.readback.record, true)) {
         R.sendResults[key] = {status:'unknown', reason:'verified_voice_projection_rejected'};
       } else {
         R.sendResults[key] = {status:'done', msgId:pending.readback.msgId};
@@ -609,7 +611,7 @@ pub const D8_START_JS: &str = r"
       try {
         if (!voiceAccount || R.segmentShapes.length >= 8 || !m || !Array.isArray(m.elements) ||
             !m.elements.length || m.elements.length > 128) return;
-        var types = [], atTypes = [], textCount = 0, atCount = 0, replyIndex = -1, numericTypes = true;
+        var types = [], atTypes = [], textCount = 0, atCount = 0, replyIndex = -1, fileIndex = -1, numericTypes = true;
         for (var i = 0; i < m.elements.length; i++) {
           var e = m.elements[i];
           if (!e || typeof e !== 'object') { numericTypes = false; continue; }
@@ -626,6 +628,7 @@ pub const D8_START_JS: &str = r"
             }
           }
           if (replyIndex < 0 && e.replyElement && typeof e.replyElement === 'object') replyIndex = i;
+          if (fileIndex < 0 && e.elementType === 3) fileIndex = i;
         }
         var interesting = atCount > 0 || replyIndex >= 0 || !numericTypes;
         for (var j = 0; j < types.length; j++) {
@@ -637,6 +640,26 @@ pub const D8_START_JS: &str = r"
           element_types:types, numeric_element_types:numericTypes,
           text_count:textCount, at_count:atCount, at_types:atTypes,
           reply_present:replyIndex >= 0};
+        if (fileIndex >= 0) {
+          var fileElementRef = m.elements[fileIndex] && m.elements[fileIndex].fileElement;
+          var fileElementValid = !!fileElementRef && typeof fileElementRef === 'object';
+          var fieldShape = function (value) {
+            return value === undefined ? 'missing' : value === null ? 'null' :
+              typeof value === 'string' ? (value === '' ? 'empty' : 'string') :
+              typeof value === 'number' ? 'number' : 'other';
+          };
+          var fileElementId = m.elements[fileIndex] && m.elements[fileIndex].elementId;
+          shape.file_fields = {
+            file_present: fileElementValid,
+            element_id_valid: typeof fileElementId === 'string' && /^[0-9]{1,128}$/.test(fileElementId) && /[1-9]/.test(fileElementId),
+            file_name: fieldShape(fileElementValid ? fileElementRef.fileName : undefined),
+            file_size: fieldShape(fileElementValid ? fileElementRef.fileSize : undefined),
+            file_md5: fileElementValid && typeof fileElementRef.fileMd5 === 'string' && /^[0-9a-fA-F]{32}$/.test(fileElementRef.fileMd5) ? 'hex32' : fieldShape(fileElementValid ? fileElementRef.fileMd5 : undefined),
+            file_uuid: fileElementValid && typeof fileElementRef.fileUuid === 'string' && fileElementRef.fileUuid.length > 0 ? 'nonempty' : fieldShape(fileElementValid ? fileElementRef.fileUuid : undefined),
+            self_sent: m.senderUin === voiceAccount,
+            text_present: !!m.elements[fileIndex].textElement
+          };
+        }
         if (replyIndex >= 0) {
           var reply = m.elements[replyIndex].replyElement, fields = {};
           var names = ['replayMsgId','replayMsgSeq','sourceMsgText','msgTextWith0x14Face','tinyId'];
@@ -693,6 +716,19 @@ pub const D8_START_JS: &str = r"
         }
       }
     };
+    var validFileName = function (name) {
+      if (typeof name !== 'string' || name.length === 0 || name !== name.trim() ||
+          utf8Bytes(name) > 255 || name === '.' || name === '..' ||
+          name.charAt(name.length - 1) === '.' || /[\/\\\u0000-\u001f\u007f]/.test(name)) return false;
+      var dot = name.lastIndexOf('.');
+      var stem = (dot >= 0 ? name.slice(0, dot) : name).toLowerCase();
+      if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(stem)) return false;
+      if (dot >= 0) {
+        var ext = name.slice(dot + 1).toLowerCase();
+        if (['exe','dll','com','bat','cmd','scr','pif','msi','msp','cpl','hta','vbs','vbe','js','jse','wsf','wsh','ps1','psm1','jar','reg','lnk','url','sys','drv','iso','img'].indexOf(ext) >= 0) return false;
+      }
+      return true;
+    };
     var push = function (src, m, verifiedVoice) {
       if (!verifiedVoice) noteImageShape(src, m);
       if (!verifiedVoice) noteSegmentShape(src, m);
@@ -712,7 +748,7 @@ pub const D8_START_JS: &str = r"
         // The unverified self-sent callback only feeds D9 correlation.
         if (!verifiedVoice && (src === 'add_send' || src === 'update') && voiceAccount &&
             m.senderUin === voiceAccount &&
-            m.elements.length === 1 && m.elements[0] && (m.elements[0].elementType === 4 || m.elements[0].elementType === 2 || m.elements[0].elementType === 5)) {
+            m.elements.length === 1 && m.elements[0] && (m.elements[0].elementType === 4 || m.elements[0].elementType === 2 || m.elements[0].elementType === 5 || m.elements[0].elementType === 3)) {
           correlateSend(R, m, src);
           return;
         }
@@ -758,6 +794,21 @@ pub const D8_START_JS: &str = r"
             if (typeof video.fileUuid === 'string' && video.fileUuid.length > 0 && video.fileUuid.length <= 256)
               videoInfo.file_uuid = video.fileUuid;
             elements.push({elementType:5, video:videoInfo});
+            continue;
+          }
+          if (e && e.elementType === 3 && voiceAccount && m.elements.length === 1 && verifiedVoice) {
+            var file = e.fileElement;
+            if (t || !file || typeof e.elementId !== 'string' || !/^[0-9]{1,128}$/.test(e.elementId) ||
+                !/[1-9]/.test(e.elementId) || !validFileName(file.fileName) ||
+                typeof file.fileSize !== 'string' || !/^[1-9][0-9]{0,7}$/.test(file.fileSize) ||
+                Number(file.fileSize) > 8388608 || typeof file.fileMd5 !== 'string' ||
+                !/^[0-9a-fA-F]{32}$/.test(file.fileMd5)) { R.rejected++; return; }
+            var fileInfo = {chat_type:m.chatType, peer_uid:m.peerUid, sender_uin:m.senderUin,
+              message_id:m.msgId, element_id:e.elementId, name:file.fileName,
+              size:Number(file.fileSize), md5:file.fileMd5.toLowerCase()};
+            if (typeof file.fileUuid === 'string' && file.fileUuid.length > 0 && file.fileUuid.length <= 256)
+              fileInfo.file_uuid = file.fileUuid;
+            elements.push({elementType:3, file:fileInfo});
             continue;
           }
           if (e && e.elementType === 4 && voiceAccount && m.elements.length === 1 &&
@@ -1002,6 +1053,10 @@ pub const D8_START_JS: &str = r"
           (ve.fileWidth === undefined || ve.fileWidth === send.video.width) &&
           (ve.fileHeight === undefined || ve.fileHeight === send.video.height);
       }
+      if (send.file) {
+        return element.elementType === 3 && !element.textElement &&
+          !!element.fileElement && typeof element.fileElement === 'object';
+      }
       if (!send.voice) return element.textElement && element.textElement.content === send.text;
       var ptt = element.pttElement;
       return element.elementType === 4 && !element.textElement && ptt &&
@@ -1014,7 +1069,16 @@ pub const D8_START_JS: &str = r"
       var keys = Object.keys(R.sends);
       for (var k = 0; k < keys.length; k++) {
         var key = keys[k], send = R.sends[key];
-        // Value-free first gate label for rich sends; surfaced only on timeout.
+        // Value-free first gate label for rich/file sends; surfaced only on timeout.
+        if (send && send.file && !send.done && !send.failed && !send.corrReason) {
+          if (m.senderUin !== send.selfUin) send.corrReason = 'corr_file_sender';
+          else if (m.guildId !== send.cookie) send.corrReason = 'corr_file_cookie';
+          else if (m.chatType !== send.chat) send.corrReason = 'corr_file_chat';
+          else if (m.peerUid !== send.peer) send.corrReason = 'corr_file_peer_uid';
+          else if (m.peerUin !== send.peerUin) send.corrReason = 'corr_file_peer_uin';
+          else if (typeof m.msgId !== 'string' || !m.msgId || m.msgId === '0') send.corrReason = 'corr_file_msg';
+          else send.corrReason = matchesSendElement(m, send) ? 'corr_file_ok' : 'corr_file_element';
+        }
         if (send && (send.rich || send.forward) && !send.done && !send.failed &&
             m.senderUin === send.selfUin && !send.corrReason) {
           if (send.forward) {
@@ -1029,22 +1093,23 @@ pub const D8_START_JS: &str = r"
             m.chatType !== send.chat || m.peerUid !== send.peer ||
             typeof m.msgId !== 'string' || !m.msgId || m.msgId === '0' ||
             m.senderUin !== send.selfUin || !matchesSendElement(m, send) ||
-            ((send.voice || send.image || send.video) && (m.peerUin !== send.peerUin ||
+            ((send.voice || send.image || send.video || send.file) && (m.peerUin !== send.peerUin ||
               !/^[0-9]{1,128}$/.test(m.msgId) || !/[1-9]/.test(m.msgId)))) continue;
         if (src === 'add_send' || src === 'recv') {
-          if (!send.voice && !send.image && !send.video) {
+          if (!send.voice && !send.image && !send.video && !send.file) {
             if (traceText) observeCallback('matched_add', 'matched', key, send);
             R.noteTextSend('matched_add', send.traceSeq);
           }
           if (send.addId && (send.addId !== m.msgId ||
-              ((send.voice || send.image || send.video) && send.addElementId !== m.elements[0].elementId))) {
+              ((send.voice || send.image || send.video) && send.addElementId !== m.elements[0].elementId) ||
+              (send.file && send.addElementId && m.elements[0].elementId && send.addElementId !== m.elements[0].elementId))) {
             send.ambiguous = true;
             send.readback = {status:'unknown', reason:'multiple_add_send_ids'};
             R.sendResults[key] = {status:'unknown', reason:'multiple_add_send_ids'};
             settleSendResult(R, key, send);
           } else {
             send.addId = m.msgId;
-            if (send.voice || send.image || send.video) send.addElementId = m.elements[0].elementId;
+            if (send.voice || send.image || send.video || send.file) send.addElementId = m.elements[0].elementId || '';
           }
         }
         if (src === 'update' && send.forward && !send.readbackStarted &&
@@ -1061,10 +1126,17 @@ pub const D8_START_JS: &str = r"
             settleSendResult(R, key, send);
           }
         }
-        if (src === 'update' && !send.forward && send.addId === m.msgId &&
+        if (src === 'update' && !send.forward &&
             m.sendStatus === 2 && !send.readbackStarted &&
-            (!(send.voice || send.image || send.video) || send.addElementId === m.elements[0].elementId)) {
-          if (!send.voice && !send.image && !send.video) {
+            (send.file || send.addId === m.msgId) &&
+            (!(send.voice || send.image || send.video || send.file) ||
+              (send.file ? true :
+                send.addElementId === m.elements[0].elementId))) {
+          if (send.file) {
+            send.addId = m.msgId;
+            send.addElementId = m.elements[0].elementId || '';
+          }
+          if (!send.voice && !send.image && !send.video && !send.file) {
             if (traceText) observeCallback('matched_update', 'matched', key, send);
             R.noteTextSend('matched_update', send.traceSeq);
           }
@@ -1078,7 +1150,7 @@ pub const D8_START_JS: &str = r"
                 guildId:pending.cookie}, [pending.updateId]);
             }).then(function (response) {
               noteCallbackThread('readback');
-              var finishObservation = traceText && queryEntered && !pending.voice && !pending.image && !pending.video
+              var finishObservation = traceText && queryEntered && !pending.voice && !pending.image && !pending.video && !pending.file
                 ? beginTextClosureObservation('readback_fulfilled', key, pending) : null;
               try {
                 if (R.stopped || R.sends[key] !== pending) return;
@@ -1091,8 +1163,9 @@ pub const D8_START_JS: &str = r"
                     record.peerUid === pending.peer && record.senderUin === pending.selfUin &&
                     (record.sendStatus === 2 || (pending.forward && record.sendStatus === 3)) &&
                     matchesSendElement(record, pending) &&
-                    (!(pending.voice || pending.image || pending.video) || (record.peerUin === pending.peerUin &&
-                      record.elements[0].elementId === pending.addElementId));
+                    (!(pending.voice || pending.image || pending.video || pending.file) ||
+                      (record.peerUin === pending.peerUin &&
+                        (pending.file ? true : record.elements[0].elementId === pending.addElementId)));
                   var owned;
                   if (matched && pending.image && Array.isArray(R.mediaDiagnostics) &&
                       R.mediaDiagnostics.length < 8 && record.elements && record.elements[0]) {
@@ -1111,7 +1184,7 @@ pub const D8_START_JS: &str = r"
                         summary:receiptKind('summary')});
                     }
                   }
-                  if (matched && (pending.voice || pending.image || pending.video)) {
+                  if (matched && (pending.voice || pending.image || pending.video || pending.file)) {
                     owned = {};
                     var fields = ['msgId','msgSeq','msgRandom','msgTime','clientSeq','guildId',
                       'peerUid','peerUin','senderUid','senderUin','chatType','msgType','subMsgType','sendStatus'];
@@ -1119,7 +1192,18 @@ pub const D8_START_JS: &str = r"
                       var value = record[fields[f]];
                       if (typeof value === 'string' || typeof value === 'number') owned[fields[f]] = value;
                     }
-                    if (pending.video) {
+                    if (pending.file) {
+                      pending.addElementId = record.elements[0].elementId || '';
+                      var nativeFile = record.elements[0].fileElement || {};
+                      var fileUuid = typeof nativeFile.fileUuid === 'string' &&
+                        nativeFile.fileUuid.length > 0 && nativeFile.fileUuid.length <= 256
+                        ? nativeFile.fileUuid : undefined;
+                      var ownedFile = {fileName:pending.file.name, fileSize:String(pending.file.size),
+                        fileMd5:pending.file.md5};
+                      if (fileUuid) ownedFile.fileUuid = fileUuid;
+                      owned.elements = [{elementType:3, elementId:pending.addElementId,
+                        fileElement:ownedFile}];
+                    } else if (pending.video) {
                       var nativeVideo = record.elements[0].videoElement || {};
                       var videoUuid = typeof nativeVideo.fileUuid === 'string' &&
                         nativeVideo.fileUuid.length > 0 && nativeVideo.fileUuid.length <= 256
@@ -1149,7 +1233,7 @@ pub const D8_START_JS: &str = r"
                   pending.readback = matched
                       ? {status:'readback', msgId:record.msgId, record:owned}
                       : {status:'unknown', reason:'exact_query_identity_mismatch'};
-                  if (!pending.voice && !pending.image && !pending.video) R.noteTextSend(matched ? 'readback_matched' : 'readback_mismatch', pending.traceSeq);
+                  if (!pending.voice && !pending.image && !pending.video && !pending.file) R.noteTextSend(matched ? 'readback_matched' : 'readback_mismatch', pending.traceSeq);
                 }
                 settleSendResult(R, key, pending);
               } finally {
@@ -1157,7 +1241,7 @@ pub const D8_START_JS: &str = r"
               }
             }, function () {
               noteCallbackThread('readback');
-              var finishObservation = traceText && queryEntered && !pending.voice && !pending.image && !pending.video
+              var finishObservation = traceText && queryEntered && !pending.voice && !pending.image && !pending.video && !pending.file
                 ? beginTextClosureObservation('readback_rejected', key, pending) : null;
               try {
                 if (R.stopped || R.sends[key] !== pending) return;
@@ -1299,7 +1383,13 @@ pub const D8_POLL_JS: &str = r"
       var key = keys[k], send = R.sends[key];
       if (send && !send.done && !send.timedOut && Date.now() >= send.deadline) {
         send.timedOut = true;
-        R.sendResults[key] = {status:'unknown', reason:send.corrReason || 'timeout'};
+        var timeoutReason = send.corrReason || 'timeout';
+        if (send.file && send.corrReason) {
+          timeoutReason += ':p' + (send.promiseDone ? 1 : 0) +
+            ':r' + (send.readback ? (send.readback.status === 'readback' ? 'ok' : 'bad') : '0') +
+            ':u' + (send.readbackStarted ? 1 : 0);
+        }
+        R.sendResults[key] = {status:'unknown', reason:timeoutReason};
       }
       if (send && Date.now() >= send.deadline + 30000) delete R.sends[key];
     }
@@ -4245,6 +4335,63 @@ pub fn build_video_send_js(
         "width": width, "height": height, "durationMs": duration_ms,
     });
     Some(format!("({})({args})", include_str!("qq_video_send.js")))
+}
+
+/// Fixed bounded file preparation/submission contract used by scoped durable
+/// file dispatch. The bridge re-validates the spool file and hash before
+/// writing QQ's media cache and submitting one fileElement.
+#[allow(clippy::too_many_arguments)]
+pub fn build_file_send_js(
+    chat_type: u32,
+    account: &str,
+    peer_uin: &str,
+    request_id: &str,
+    wire_seq: u32,
+    timeout_ms: u64,
+    file_path: &str,
+    file_name: &str,
+    file_sha256: &str,
+    size: u32,
+) -> Option<String> {
+    let positive = |value: &str| {
+        !value.is_empty()
+            && value.len() <= 20
+            && !value.starts_with('0')
+            && value.bytes().all(|b| b.is_ascii_digit())
+    };
+    let hex64 = |value: &str| {
+        value.len() == 64 && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    };
+    let path_ok = |value: &str| {
+        !value.is_empty() && value.len() <= 1024 && !value.chars().any(char::is_control)
+    };
+    let request_ok = !request_id.is_empty()
+        && request_id.len() <= 128
+        && request_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if !matches!(chat_type, 1 | 2)
+        || !positive(account)
+        || !positive(peer_uin)
+        || (chat_type == 1 && peer_uin == account)
+        || !request_ok
+        || wire_seq == 0
+        || timeout_ms == 0
+        || !path_ok(file_path)
+        || !caligo_model::file::valid_name(file_name)
+        || !caligo_model::file::supported_format(file_name)
+        || !hex64(file_sha256)
+        || !(1..=caligo_model::file::MAX_SEND_BYTES as u32).contains(&size)
+    {
+        return None;
+    }
+    let args = serde_json::json!({
+        "chatType": chat_type, "account": account, "peerUin": peer_uin,
+        "requestId": request_id, "wireSeq": wire_seq, "timeoutMs": timeout_ms,
+        "filePath": file_path, "fileName": file_name,
+        "fileSha256": file_sha256, "size": size,
+    });
+    Some(format!("({})({args})", include_str!("qq_file_send.js")))
 }
 
 /// Fixed @/reply submission contract used by scoped durable rich dispatch.
