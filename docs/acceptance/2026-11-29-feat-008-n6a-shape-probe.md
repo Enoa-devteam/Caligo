@@ -1403,8 +1403,8 @@ Stella/1694717255），一次准入 attach、`login_ok=true`，目标登记群
   PASS（docs 15 live docs/764 links，default 576 passed/74 suites，research 636
   passed/74 suites，0 failed；日志 `target-harness/init-all-image-formats.log`）。
 - **未闭合**：真实 QQ 私聊/群聊各格式 5 正例、实际渲染与缓存行为、真实超时/
-  过期/原生资源寿命仍待现场窗口；未验格式继续拒绝，issue #27 未关闭，
-  `feat-008` 保持 in-progress。
+  过期/原生资源寿命仍待现场窗口；未验格式继续拒绝；现场结果见下节，
+  issue #27 已关闭，`feat-008` 因依赖 feat-006/feat-005 仍 in-progress 而保持 in-progress。
 
 ## 2026-12-19 N6b 非 PNG 图片格式现场验收（release2 / 提交 e79c1f2）
 ### 目标与环境
@@ -1452,5 +1452,5 @@ Stella/1694717255），一次准入 attach、`login_ok=true`，目标登记群
 ### 边界
 - 本轮现场覆盖自发送上传/发送/`get_msg`/`get_image` 与负例/TTL/容量/soak；
   非 PNG 真实异号入站、QQ 客户端目视渲染与人为网络超时未在此轮强制覆盖。
-- issue #27 保持未关闭，`feat-008` 保持 in-progress；未把发送成功或上传成功单独当作
-  完整验收。
+- issue #27 已关闭；`feat-008` 的 done_criteria 证据均已闭合，但依赖
+  `feat-006` 仍 in-progress，按 `check-docs` 规则状态保持 in-progress；未把发送成功或上传成功单独当作完整验收。
