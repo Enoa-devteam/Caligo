@@ -295,15 +295,18 @@ impl AccountManager {
         let dir = validate_account_paths(&self.root, &spec)?;
         let lock = lock_directory(&dir)?;
         let media_path = dir.join("voice-media.json");
-        let voice_media = if media_path.try_exists()? {
+        let (voice_media, video_media) = if media_path.try_exists()? {
             check_private_file(&media_path)?;
             let mut config = MediaToolConfig::read_from(&media_path)
                 .map_err(|_| invalid("invalid account voice media configuration"))?;
             config.work_root = dir.join("media-jobs");
-            Some(MediaTool::for_voice_records(config)
-                .map_err(|_| invalid("account voice media initialization failed"))?)
+            let voice = MediaTool::for_voice_records(config.clone())
+                .map_err(|_| invalid("account voice media initialization failed"))?;
+            let video = MediaTool::for_video_send(config)
+                .map_err(|_| invalid("account video media initialization failed"))?;
+            (Some(voice), Some(video))
         } else {
-            None
+            (None, None)
         };
         // Validate/read existing credentials before opening the journal.
         let token_path = dir.join("auth.token");
@@ -332,7 +335,7 @@ impl AccountManager {
             test_fault_break_bridge_after_hello: false,
             test_fault_break_bridge_after_result: false,
         };
-        let daemon = Daemon::start_with_voice_media(config, voice_media)
+        let daemon = Daemon::start_with_media(config, voice_media, video_media)
             .map_err(|_| invalid("account journal/message store open failed"))?;
         if let Some(token) = token {
             daemon.set_auth_token(&token);

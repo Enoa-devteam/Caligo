@@ -41,6 +41,8 @@ pub struct WrapperElement {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<crate::capability::ImageInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<crate::capability::VideoInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply: Option<WrapperReply>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub face: Option<WrapperFace>,
@@ -268,7 +270,7 @@ impl WrapperMessageEnvelope {
         if self.source == WrapperSource::AddSend && r.sender_uin != self.binding.account {
             return Err("add_send_identity");
         }
-        if self.voice().is_none() && self.image().is_none() {
+        if self.voice().is_none() && self.image().is_none() && self.video().is_none() {
             self.segments()?;
         }
         if serde_json::to_vec(r).map_err(|_| "record_encoding")?.len() > MAX_RECORD_BYTES {
@@ -300,7 +302,7 @@ impl WrapperMessageEnvelope {
         let mut segments = Vec::new();
         let mut text_bytes = 0usize;
         for element in &self.record.elements {
-            if element.voice.is_some() || element.image.is_some() {
+            if element.voice.is_some() || element.image.is_some() || element.video.is_some() {
                 return Err("unsupported_element");
             }
             match element.element_type {
@@ -550,6 +552,37 @@ impl WrapperMessageEnvelope {
             session_generation:self.binding.session_generation, connection_epoch:1 };
         QueryData::ImageInfo(info.clone()).validate_for(&query, &scope).ok()?;
         Some(info)
+    }
+
+    /// Outbound video verified by D9 readback (self-sent add_send only).
+    /// Incoming video elements remain explicitly unsupported.
+    pub fn video(&self) -> Option<&crate::capability::VideoInfo> {
+        let [element] = self.record.elements.as_slice() else {
+            return None;
+        };
+        let info = element.video.as_ref()?;
+        if element.element_type != 5
+            || element.text_element.is_some()
+            || element.voice.is_some()
+            || element.image.is_some()
+            || element.reply.is_some()
+            || self.source != WrapperSource::AddSend
+            || self.record.sender_uin != self.binding.account
+            || self.record.send_status != Some(2)
+            || !matches!(self.record.chat_type, 1 | 2)
+            || (self.record.chat_type == 1 && self.record.peer_uin == self.binding.account)
+            || (self.record.chat_type == 2 && self.record.peer_uid != self.record.peer_uin)
+        {
+            return None;
+        }
+        info.matches_element(
+            self.record.chat_type,
+            &self.record.peer_uid,
+            &self.record.sender_uin,
+            &self.record.msg_id,
+            &info.element_id,
+        )
+        .then_some(info)
     }
 
     pub fn platform_time_seconds(&self) -> Option<u64> {
@@ -870,5 +903,54 @@ mod tests {
         bad.record.elements[0].element_type = 2;
         assert!(bad.validate().is_err());
         assert!(decode_d8_batch(&"x".repeat(MAX_BATCH_BYTES + 1), &binding).is_err());
+    }
+
+    #[test]
+    fn verified_self_sent_video_requires_add_send_and_bounded_fields() {
+        let binding = WrapperBinding {
+            account: "10001".into(),
+            session_generation: 1,
+            host_nonce: 9,
+            wrapper_session: "nt_fixture".into(),
+        };
+        let record = |source: &str| {
+            serde_json::json!({
+                "source": source, "observed_at_unix_ms": 1,
+                "record": {
+                    "msgId": "90071992547409931234", "msgSeq": "1", "msgRandom": "2",
+                    "msgTime": "1794567890", "guildId": "", "chatType": 1, "msgType": 2,
+                    "subMsgType": 0, "peerUid": "u_friend", "peerUin": "20002",
+                    "senderUid": "u_self", "senderUin": "10001", "sendStatus": 2,
+                    "elements": [{"elementType": 5, "elementId": "90071992547409931235",
+                        "video": {"chat_type": 1, "peer_uid": "u_friend",
+                            "sender_uin": "10001", "message_id": "90071992547409931234",
+                            "element_id": "90071992547409931235", "size": 1024,
+                            "md5": "0123456789abcdef0123456789abcdef",
+                            "width": 320, "height": 240, "duration_ms": 2000,
+                            "file_uuid": "native-video-id"}}]
+                }
+            })
+        };
+        let batch = serde_json::json!({"schema":1,"sid":"nt_fixture","rejected":0,"overflow":0,
+            "items":[record("add_send")]});
+        let out = decode_d8_batch(&batch.to_string(), &binding).unwrap();
+        assert_eq!(out.events.len(), 1);
+        let video = out.events[0].video().unwrap();
+        assert_eq!(video.size, 1024);
+        assert_eq!(video.file_uuid.as_deref(), Some("native-video-id"));
+        assert!(out.events[0].image().is_none());
+
+        let inbound = serde_json::json!({"schema":1,"sid":"nt_fixture","rejected":0,"overflow":0,
+            "items":[record("recv")]});
+        let rejected = decode_d8_batch(&inbound.to_string(), &binding).unwrap();
+        assert_eq!(rejected.events.len(), 0);
+        assert_eq!(rejected.stats.rejected, 1);
+
+        let mut bad = record("add_send");
+        bad["record"]["elements"][0]["video"]["md5"] = serde_json::json!("not-hex");
+        let rejected = decode_d8_batch(&serde_json::json!({"schema":1,"sid":"nt_fixture",
+            "rejected":0,"overflow":0,"items":[bad]}).to_string(), &binding).unwrap();
+        assert_eq!(rejected.events.len(), 0);
+        assert_eq!(rejected.stats.rejected, 1);
     }
 }

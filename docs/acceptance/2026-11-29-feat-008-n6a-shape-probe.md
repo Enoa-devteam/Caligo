@@ -1183,3 +1183,67 @@ Stella/1694717255），一次准入 attach、`login_ok=true`，目标登记群
   发送者显示为自身,这是 wrapper 克隆的边界;
 - 非 text 自定义内容、未知/重复引用继续显式 `1404`/`1400`;
 - 停止后 daemon 退出、bridge 保留、QQ 响应。
+
+### 2026-12-19 N6c 视频私聊/群聊出站(issue #24)
+
+固定 profile 的视频出站走 wrapper 原生 `sendMsg` 视频元素与媒体缓存路径,
+不调用 #23 的手工 0x11E9/sendPacket hook。上传与消息发送分开建模:
+
+- `upload_video`:只接受有界普通 MP4(`base64://`,≤8 MiB;顶层 `ftyp`/`moov`/`mdat`
+  与固定品牌),经配置的 `ffprobe`/`ffmpeg` 探测宽高/时长并提取 PNG 缩略图;
+  文件落在 core 私有 `video-uploads-*` 目录,资源 TTL 10 分钟、单账号最多 8 个;
+  返回 `upload_id`、大小、SHA-256、宽高、时长、创建/过期时间。
+- `delete_video_upload`:删除资源并清理文件;过期/不存在/删除后的引用发送显式
+  `1404`。
+- `video` 段:仅接受单独发送的 `{"type":"video","data":{"file":...}}`(只允许
+  `base64://` 或 `caligo-video-upload:` 标识,额外字段/混段 `1400`);未声明
+  `private_video`/`group_video` 能力返回 `1404`。
+- 出站 bridge:校验 spool 路径/大小/SHA-256 与 PNG 签名,按视频 MD5 申请
+  `getRichMediaFilePathForGuild(elementType=5)` 的 `Ori` 缓存,写视频并把缩略图
+  写到相邻 `Thumb/<videoMd5>_0.png`;`videoElement` 携带
+  `fileName/filePath/videoMd5/thumbMd5/fileTime/thumbPath(0)/thumbSize/thumbWidth/
+  thumbHeight/fileSize`。D8 只关联自发 add/update、按视频 MD5/大小/元素 ID 精确
+  回读 `getMsgsByMsgId`,把原生 `fileUuid` 持久化为 `get_msg` 的 `file_id`。
+- 入站 `elementType=5` 仍保持显式拒绝,不进入事件/存储。
+- 现场发现并修复真实 `ffprobe 8.1.2` 不接受前置 `-nostdin` 的问题;修复前
+  `probe` 只在 fake runner 离线通过。`MediaTool::probe_bytes`/`thumbnail_bytes`
+  与真实 ffprobe 参数回归已补上。OneBot HTTP 请求体上限提升为 12 MiB 以覆盖
+  8 MiB 视频 Base64 上传,IPC 只传路径和哈希(不传输视频字节)。
+
+离线验证(默认构建):
+- `cargo test --workspace --locked --offline --target-dir target-harness`:
+  model 26/26、core lib 94/94、capability_query_lab 15/15(含视频能力/重启不重放)、
+  onebot_private_send_lab 7/7、media_tool_lab 9+1 ignored(含 Daemon 上传生命周期)、
+  onebot_query_lab 10/10、bridge `wrapper_video_send` 1/1(Node vm: spool 重校验、
+  Ori/Thumb 缓存、add/update+精确回读、坏回读/throw/timeout/入站拒绝)、
+  `wrapper_image_send` 3/3、`wrapper_rich_send` 4/4、`resident_lifecycle` 24/24。
+- 失败码合同:坏文件/坏 Base64/过大 `1400`;非 MP4/缺元数据 `1400`;媒体工具缺失
+  `1404`;超时/停止 `1501`;工具失败 `1502`;容量满/存储失败 `1440`;过期/未知/
+  删除后的上传资源 `1404`。上传结果与消息结果分开记录。
+
+现场验证:
+- 首个代次 `target-harness/n6c-video-release`(EXE `E548D6F1...B2A9`、bridge
+  `390A32F9...3737`)在 PID 23920(Stella/1694717255)一次准入 attach;上传
+  `video1.mp4` 因真实 ffprobe `-nostdin` 返回 `1400 视频文件无效...`,零发送,
+  bridge 保留;据此修复 probe 并重建 release2。
+- 第二个代次 `target-harness/n6c-video-release2`(EXE `12D902AE...7B2A`、bridge
+  `6ACC2F68...4F68`)在 PID 3212(`2026-12-17T23:55:46.0344449Z`,账号
+  3089665724/〈Ain〉)一次准入 attach,`login_ok=true`,目标私聊 1694717255、登记群
+  629933025。证据包:ignored `local-evidence/feat008-n6c-video-field2-20261219/`。
+- 私聊 5/5:5 个不同分辨率/时长的 MP4 上传 `ok/0`,按 `upload_id` 发送 `ok/0`,
+  本地 ID 1/3/4/5/7,`get_msg` 全部匹配视频段且含宽高/时长和原生 `file_id`;
+  上传响应与消息响应分别记录。
+- 群聊 5/5:重启前 3/3(ID 8/9/11)`get_msg` 全匹配;第 4 个上传因 8 个在存量资源
+  上限返回 `1440 视频上传资源容量已满`(显式失败,无假成功)。core 重启后资源表清空,
+  续测上传并发送 video4/video5(ID 13/14)均 `ok/0` 且 `get_msg` 匹配,随后
+  `delete_video_upload` 返回 0;合并计数群聊 5/5。
+- 负例 8/8:坏文件、非 MP4 PNG、坏 Base64、超大 Base64 均 `1400`;未知资源引用
+  `1404`;混合文本+视频、video.data 额外字段均 `1400`;文件段仍 `1404`。
+  过期资源与超时/无权限/容量/存储错误由离线合同覆盖,现场另观察到容量 `1440`。
+- 恢复/重启:soak 在 90.8s 重启 core(恢复 0.7s),全部 34 次 login/68 次 probe
+  成功,journal 前缀保持、14 个事件(10 self_sent + 4 incoming)无缺口/无重复,
+  `overall=pass`,停止 exit 0、bridge 保留、QQ 响应;重启后 `get_msg 11` 仍匹配,
+  旧 `upload_id` 发送返回 `1404` 且未自动重发。
+- 剩余:QQ 客户端实际渲染尚无操作者目视确认;上述 `get_msg` 与 native `fileUuid`
+  证明服务端受理和资源引用成立。`feat-008` 保持 `in-progress`; #23 的手工
+  0x11E9/sendPacket hook 仍未实现,视频走已验 wrapper 原生路径。

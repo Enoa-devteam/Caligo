@@ -52,6 +52,7 @@ struct FakeRunner {
 
 enum FakeMode {
     Normal,
+    Video,
     Timeout,
     OutputLimit,
     ExitFailure,
@@ -82,9 +83,13 @@ impl MediaProcessRunner for FakeRunner {
                 })
             }
             FakeMode::Stopped => return Err(MediaError::Stopped),
-            FakeMode::Normal => {}
+            FakeMode::Normal | FakeMode::Video => {}
         }
         let output = args.last().expect("operation has an output/path argument");
+        if executable.file_name().and_then(|name| name.to_str()) == Some("fake-ffprobe.exe") {
+            assert_eq!(args.first().map(|arg| arg.to_str()), Some(Some("-protocol_whitelist")));
+            assert!(!args.iter().any(|arg| arg == "-nostdin"));
+        }
         if args.first().is_some_and(|arg| arg == "decode") {
             assert_eq!(executable.file_name().unwrap(), "fake-silk.exe");
             assert_eq!(args[3], "--sample-rate");
@@ -122,13 +127,26 @@ impl MediaProcessRunner for FakeRunner {
         } else if output.extension().and_then(|value| value.to_str()) == Some("ogg") {
             fs::write(output, b"OggSfake").unwrap();
         } else if output.extension().and_then(|value| value.to_str()) == Some("png") {
-            fs::write(output, b"\x89PNG\r\n\x1a\nfake").unwrap();
+            if matches!(self.mode, FakeMode::Video) {
+                let hex = "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63105432fe0f000214016604e0de7f0000000049454e44ae426082";
+                let png: Vec<u8> = (0..hex.len())
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                    .collect();
+                fs::write(output, png).unwrap();
+            } else {
+                fs::write(output, b"\x89PNG\r\n\x1a\nfake").unwrap();
+            }
         }
+        let probe = if matches!(self.mode, FakeMode::Video) {
+            br#"{"format":{"duration":"2.0"},"streams":[{"width":320,"height":240}]}"#.to_vec()
+        } else {
+            br#"{"format":{"duration":"2.5"},"streams":[{"width":640,"height":360}]}"#.to_vec()
+        };
         Ok(ProcessResult {
             success: true,
             code: Some(0),
-            stdout: br#"{"format":{"duration":"2.5"},"streams":[{"width":640,"height":360}]}"#
-                .to_vec(),
+            stdout: probe,
             stderr: Vec::new(),
         })
     }
@@ -346,6 +364,92 @@ fn process_child_fixture() {
             }
         }
     }
+}
+
+#[test]
+fn daemon_video_upload_probes_thumbnails_and_cleans_up_resources() {
+    let root = temp_root("video-upload");
+    let mut video_bytes = Vec::new();
+    video_bytes.extend_from_slice(&24u32.to_be_bytes());
+    video_bytes.extend_from_slice(b"ftyp");
+    video_bytes.extend_from_slice(b"isom\0\0\0\0isommp41");
+    video_bytes.extend_from_slice(&8u32.to_be_bytes());
+    video_bytes.extend_from_slice(b"moov");
+    video_bytes.extend_from_slice(&9u32.to_be_bytes());
+    video_bytes.extend_from_slice(b"mdat\0");
+    let mut config = config(&root);
+    config.work_root = root.join("video-jobs");
+    let media = MediaTool::with_runner_for_tests(
+        config,
+        Arc::new(FakeRunner {
+            mode: FakeMode::Video,
+        }),
+    )
+    .unwrap();
+    let unique = format!("{}-{}", std::process::id(), root.file_name().unwrap().to_string_lossy());
+    let daemon_config = caligo_core::daemon::DaemonConfig {
+        pipe_prefix: format!("caligo-video-lab-{unique}"),
+        journal_path: root.join("journal.log"),
+        module_baseline: "lab-baseline".into(),
+        account: "10001".into(),
+        core_build: caligo_core::CORE_BUILD.into(),
+        expect_client_pid: 0,
+        runtime: caligo_core::runtime::RuntimeConfig::default(),
+        test_fault_break_bridge_after_hello: false,
+        test_fault_break_bridge_after_result: false,
+    };
+    assert!(caligo_model::video::validate_mp4(&video_bytes));
+    let stop = StopToken::default();
+    let probe = media.probe_bytes(&video_bytes, &stop).unwrap();
+    assert_eq!((probe.duration_seconds, probe.width, probe.height), (2.0, Some(320), Some(240)));
+    let thumb = media
+        .thumbnail_bytes(&video_bytes, ThumbnailFormat::Png, &stop)
+        .unwrap();
+    assert_eq!(thumb.bytes.len(), 70);
+    assert!(caligo_model::png::dimensions(&thumb.bytes).is_some());
+    let daemon = caligo_core::daemon::Daemon::start_with_media(
+        daemon_config,
+        None,
+        Some(media),
+    )
+    .unwrap();
+    let upload = daemon.upload_video(video_bytes.clone()).unwrap();
+    assert!(upload.upload_id.starts_with("caligo-video-upload:10001:"));
+    assert_eq!(upload.size, 41);
+    assert_eq!((upload.width, upload.height, upload.duration_ms), (320, 240, 2000));
+    assert_eq!(
+        upload.sha256,
+        "aeb75f1b4e23a4c22ddae6eea659368c14132eaacb7e1e646ff3099aa716584e"
+    );
+    let resource = daemon.resolve_video_upload(&upload.upload_id).unwrap();
+    assert_eq!(resource.thumb_size, 70);
+    assert_eq!(fs::read(&resource.video_path).unwrap(), video_bytes);
+    assert_eq!(fs::read(&resource.thumb_path).unwrap().len(), 70);
+    daemon.delete_video_upload(&upload.upload_id).unwrap();
+    assert!(daemon.resolve_video_upload(&upload.upload_id).is_err());
+    assert!(!Path::new(&resource.video_path).exists());
+    assert_eq!(
+        daemon.upload_video(b"not mp4".to_vec()).unwrap_err(),
+        caligo_model::capability::VideoUploadError::Invalid
+    );
+
+    let no_media = caligo_core::daemon::Daemon::start(caligo_core::daemon::DaemonConfig {
+        pipe_prefix: format!("caligo-video-lab-none-{unique}"),
+        journal_path: root.join("journal-none.log"),
+        module_baseline: "lab-baseline".into(),
+        account: "10001".into(),
+        core_build: caligo_core::CORE_BUILD.into(),
+        expect_client_pid: 0,
+        runtime: caligo_core::runtime::RuntimeConfig::default(),
+        test_fault_break_bridge_after_hello: false,
+        test_fault_break_bridge_after_result: false,
+    })
+    .unwrap();
+    assert_eq!(
+        no_media.upload_video(video_bytes).unwrap_err(),
+        caligo_model::capability::VideoUploadError::Unsupported
+    );
+    let _ = fs::remove_dir_all(root);
 }
 
 #[test]

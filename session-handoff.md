@@ -1,4 +1,5 @@
 # Session handoff
+2026-12-19 N6c 视频私聊/群聊出站现场通过：release2（EXE `12D902AE…7B2A`、bridge `6ACC2F68…4F68`）在 PID 3212（3089665724/〈Ain〉）一次 attach；私聊 5/5、群聊 5/5（3 重启前 + 2 重启后）发送 ok/0 且 get_msg 匹配，段含原生 file_id；负例 8/8 与容量 1440、坏文件/未知资源/已删资源显式失败；core 重启恢复 0.7s、journal 14 事件无缺口、停止 exit 0、bridge 保留；旧 upload 引用重启后 1404 不重发。修复真实 ffprobe `-nostdin` bug；QQ 目视渲染待操作者确认；#23 手工 hook 未实现。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
 
 2026-12-06 N6c 混合已有+自定义 node 克隆现场通过:release8 在 PID 3064 一次 attach,已有群消息取元素后与自定义 text 一起自发到自身 C2C,再合并转发到群;HTTP ok/0、message_id 8、get_msg 为 forward 段,操作者确认内容。纯已有同会话仍直转保留发送者;混合/跨会话克隆后显示自身。feat-008 保持 in-progress。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
 

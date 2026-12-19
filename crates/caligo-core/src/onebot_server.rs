@@ -189,6 +189,49 @@ impl SendSink for DaemonSendSink {
         self.daemon.delete_image_upload(upload_id)
     }
 
+    fn upload_video(
+        &mut self,
+        mp4: Vec<u8>,
+    ) -> Result<
+        caligo_model::capability::VideoUpload,
+        caligo_model::capability::VideoUploadError,
+    > {
+        self.daemon.upload_video(mp4)
+    }
+
+    fn resolve_video_upload(
+        &mut self,
+        upload_id: &str,
+    ) -> Result<caligo_model::capability::VideoSendResource, String> {
+        self.daemon.resolve_video_upload(upload_id)
+    }
+
+    fn delete_video_upload(&mut self, upload_id: &str) -> Result<(), String> {
+        self.daemon.delete_video_upload(upload_id)
+    }
+
+    fn send_video(
+        &mut self,
+        target: SendTarget,
+        resource: caligo_model::capability::VideoSendResource,
+    ) -> Result<SendDisposition, String> {
+        let (kind, peer, chat_type) = match target {
+            SendTarget::Private { user_id } => (SessionKind::Private, user_id, 1),
+            SendTarget::Group { group_id } => (SessionKind::Group, group_id, 2),
+        };
+        if !self.daemon.supports_video(chat_type) {
+            return Ok(SendDisposition::Unsupported {
+                reason: "当前宿主未声明绑定会话的视频发送能力".into(),
+            });
+        }
+        let peer = peer.to_string();
+        let target = SessionKey::new(&self.daemon.config.account, kind, &peer);
+        let request_id = self
+            .daemon
+            .submit_video(kind, &peer, resource, SEND_DEADLINE_MS)?;
+        self.wait_for_receipt(&request_id, &target)
+    }
+
     fn send_private_voice(&mut self, user_id: u64, silk: Vec<u8>) -> Result<SendDisposition, String> {
         if !self.daemon.supports_private_voice() {
             return Ok(SendDisposition::Unsupported {

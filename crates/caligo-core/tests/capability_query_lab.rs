@@ -177,6 +177,8 @@ fn send_capabilities_are_scoped_and_cleared_on_reconnect() {
             group_markdown: true,
             private_forward: true,
             group_forward: true,
+            private_video: false,
+            group_video: false,
         })
         .unwrap();
     bridge
@@ -212,6 +214,8 @@ fn send_capabilities_are_scoped_and_cleared_on_reconnect() {
             group_markdown: true,
             private_forward: true,
             group_forward: true,
+            private_video: false,
+            group_video: false,
         })
         .unwrap();
     bridge
@@ -257,6 +261,8 @@ fn private_voice_dispatch_requires_current_advertisement_and_is_never_replayed()
             group_markdown: true,
             private_forward: true,
             group_forward: true,
+            private_video: false,
+            group_video: false,
         }).unwrap();
         bridge.send(&BridgeMsg::Health { ingress_pending: 0, native_ops_total: 0 }).unwrap();
         assert!(matches!(bridge.recv().unwrap(), CoreToBridgeMsg::HealthAck {}));
@@ -689,6 +695,8 @@ fn image_dispatch_requires_current_advertisement_and_is_never_replayed() {
                 group_markdown: true,
                 private_forward: true,
                 group_forward: true,
+                private_video: false,
+                group_video: false,
             })
             .unwrap();
         bridge
@@ -776,6 +784,153 @@ fn image_dispatch_requires_current_advertisement_and_is_never_replayed() {
 }
 
 #[test]
+fn video_dispatch_requires_current_advertisement_and_is_never_replayed() {
+    use caligo_model::capability::{VideoSendResource, VideoUpload};
+    use caligo_model::ipc_v3::OutcomePayload;
+    let lab = Lab::new();
+    let (mut bridge, scope) = lab.bridge();
+    let resource = VideoSendResource {
+        info: VideoUpload {
+            upload_id: "caligo-video-upload:10001:0123456789abcdef0123456789abcdef".into(),
+            size: 41,
+            sha256: "a".repeat(64),
+            width: 320,
+            height: 240,
+            duration_ms: 2000,
+            created_at_unix_ms: 1,
+            expires_at_unix_ms: 2,
+        },
+        video_path: "C:/spool/video.mp4".into(),
+        thumb_path: "C:/spool/video.png".into(),
+        thumb_sha256: "b".repeat(64),
+        thumb_size: 70,
+    };
+    let submit = || {
+        lab.daemon.submit_video(
+            caligo_model::SessionKind::Private,
+            "20002",
+            resource.clone(),
+            10_000,
+        )
+    };
+    assert!(submit().is_err());
+    let advertise_video = |bridge: &mut BridgeClient, scope: QueryScope| {
+        bridge
+            .send(&BridgeMsg::SendCapabilities {
+                scope,
+                private_text: false,
+                group_text: false,
+                private_voice: false,
+                group_voice: false,
+                private_image: false,
+                group_image: false,
+                private_reply: false,
+                group_reply: false,
+                group_mention: false,
+                private_face: true,
+                group_face: true,
+                private_json: true,
+                group_json: true,
+                private_markdown: true,
+                group_markdown: true,
+                private_forward: true,
+                group_forward: true,
+                private_video: true,
+                group_video: false,
+            })
+            .unwrap();
+        bridge
+            .send(&BridgeMsg::Health {
+                ingress_pending: 0,
+                native_ops_total: 0,
+            })
+            .unwrap();
+        assert!(matches!(
+            bridge.recv().unwrap(),
+            CoreToBridgeMsg::HealthAck {}
+        ));
+    };
+    let mut stale = scope.clone();
+    stale.connection_epoch -= 1;
+    advertise_video(&mut bridge, stale);
+    assert!(submit().is_err());
+    advertise_video(&mut bridge, scope.clone());
+    assert!(lab.daemon.supports_video(1));
+    assert!(!lab.daemon.supports_video(2));
+    let request_id = submit().unwrap();
+    let CoreToBridgeMsg::DispatchVideo {
+        request_id: actual,
+        scope: actual_scope,
+        wire_seq,
+        timeout_ms,
+        chat_type,
+        peer_uin,
+        video_path,
+        thumb_path,
+        video_sha256,
+        thumb_sha256,
+        size,
+        thumb_size,
+        width,
+        height,
+        duration_ms,
+    } = bridge.recv().unwrap()
+    else {
+        panic!("expected typed video dispatch")
+    };
+    assert_eq!(actual, request_id);
+    assert_eq!(actual_scope, scope);
+    assert_eq!(chat_type, 1);
+    assert_eq!(peer_uin, "20002");
+    assert_eq!(video_path, "C:/spool/video.mp4");
+    assert_eq!(thumb_path, "C:/spool/video.png");
+    assert_eq!(video_sha256, "a".repeat(64));
+    assert_eq!(thumb_sha256, "b".repeat(64));
+    assert_eq!((size, thumb_size, width, height, duration_ms), (41, 70, 320, 240, 2000));
+    assert!(wire_seq > 0 && (1..=10_000).contains(&timeout_ms));
+    bridge
+        .send(&BridgeMsg::NativeStarted {
+            request_id: request_id.clone(),
+        })
+        .unwrap();
+    assert!(matches!(
+        bridge.recv().unwrap(),
+        CoreToBridgeMsg::NativeStartedAck { .. }
+    ));
+    bridge
+        .send(&BridgeMsg::SendResult {
+            notice_id: 1,
+            request_id: request_id.clone(),
+            outcome: OutcomePayload::Unknown {
+                reason: Some("video_submit_unknown".into()),
+            },
+        })
+        .unwrap();
+    assert!(matches!(
+        bridge.recv().unwrap(),
+        CoreToBridgeMsg::SendResultAck { .. }
+    ));
+    let target =
+        caligo_model::SessionKey::new("10001", caligo_model::SessionKind::Private, "20002");
+    assert_eq!(
+        lab.daemon.onebot_text_status(&request_id, &target),
+        Some((caligo_model::ActionState::DeliveryUnknown, None))
+    );
+    drop(bridge);
+    let (mut bridge, new_scope) = lab.bridge();
+    assert_ne!(new_scope.connection_epoch, scope.connection_epoch);
+    assert!(!lab.daemon.supports_video(1));
+    assert!(submit().is_err());
+    advertise_video(&mut bridge, scope);
+    assert!(submit().is_err());
+    advertise_video(&mut bridge, new_scope);
+    assert_eq!(
+        lab.daemon.onebot_text_status(&request_id, &target),
+        Some((caligo_model::ActionState::DeliveryUnknown, None))
+    );
+}
+
+#[test]
 fn rich_dispatch_requires_current_reply_mention_face_and_json_advertisement() {
     use caligo_model::onebot_traits::{ReplyReference, SendSegment};
     let lab = Lab::new();
@@ -822,6 +977,8 @@ fn rich_dispatch_requires_current_reply_mention_face_and_json_advertisement() {
                 group_markdown: markdown,
                 private_forward: forward,
                 group_forward: forward,
+                private_video: false,
+                group_video: false,
             })
             .unwrap();
         bridge

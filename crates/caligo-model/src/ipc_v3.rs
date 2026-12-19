@@ -79,6 +79,25 @@ pub enum CoreToBridgeMsg {
         peer_uin: String,
         png: Vec<u8>,
     },
+    /// Bounded video resource paths plus expected hashes/metadata. The bridge
+    /// re-validates both files before writing QQ's cache and submitting sendMsg.
+    DispatchVideo {
+        scope: QueryScope,
+        request_id: String,
+        wire_seq: u32,
+        timeout_ms: u64,
+        chat_type: u32,
+        peer_uin: String,
+        video_path: String,
+        thumb_path: String,
+        video_sha256: String,
+        thumb_sha256: String,
+        size: u32,
+        thumb_size: u32,
+        width: u32,
+        height: u32,
+        duration_ms: u32,
+    },
     /// Ordered text/mention/reply segments. Reply targets are already
     /// resolved to native identities by core; no MessageStore handle crosses
     /// the bridge protocol.
@@ -193,6 +212,10 @@ pub enum BridgeMsg {
         private_forward: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         group_forward: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        private_video: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        group_video: bool,
     },
     QueryResult {
         request_id: String,
@@ -349,6 +372,8 @@ mod tests {
             group_markdown: false,
             private_forward: false,
             group_forward: false,
+            private_video: false,
+            group_video: false,
         };
         assert_eq!(
             serde_json::from_slice::<BridgeMsg>(&serde_json::to_vec(&send_capabilities).unwrap())
@@ -371,11 +396,24 @@ mod tests {
         assert!(legacy["d"].get("group_markdown").is_none());
         assert!(legacy["d"].get("private_forward").is_none());
         assert!(legacy["d"].get("group_forward").is_none());
+        assert!(legacy["d"].get("private_video").is_none());
+        assert!(legacy["d"].get("group_video").is_none());
         assert!(matches!(serde_json::from_value::<BridgeMsg>(legacy.clone()).unwrap(),
-            BridgeMsg::SendCapabilities {private_image:false,group_image:false,..}));
+            BridgeMsg::SendCapabilities {private_image:false,group_image:false,private_video:false,group_video:false,..}));
         let image = CoreToBridgeMsg::DispatchImage {scope:scope.clone(),request_id:"image-lab".into(),
             wire_seq:9,timeout_ms:1000,chat_type:2,peer_uin:"30003".into(),png:vec![1,2,3]};
         assert_eq!(serde_json::from_value::<CoreToBridgeMsg>(serde_json::to_value(&image).unwrap()).unwrap(),image);
+        let video = CoreToBridgeMsg::DispatchVideo {
+            scope: scope.clone(), request_id: "video-lab".into(), wire_seq: 11,
+            timeout_ms: 1000, chat_type: 1, peer_uin: "20002".into(),
+            video_path: "C:/spool/a.mp4".into(), thumb_path: "C:/spool/a.png".into(),
+            video_sha256: "a".repeat(64), thumb_sha256: "b".repeat(64),
+            size: 1024, thumb_size: 70, width: 320, height: 240, duration_ms: 2000,
+        };
+        assert_eq!(
+            serde_json::from_value::<CoreToBridgeMsg>(serde_json::to_value(&video).unwrap()).unwrap(),
+            video
+        );
         let rich = CoreToBridgeMsg::DispatchRich {
             scope: scope.clone(),
             request_id: "rich-lab".into(),

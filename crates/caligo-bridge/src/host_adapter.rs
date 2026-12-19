@@ -49,6 +49,22 @@ pub enum HostOp {
         chat_type: u32,
         png: Vec<u8>,
     },
+    SendVideo {
+        request_id: String,
+        wire_seq: u32,
+        timeout_ms: u64,
+        peer_uin: String,
+        chat_type: u32,
+        video_path: String,
+        thumb_path: String,
+        video_sha256: String,
+        thumb_sha256: String,
+        size: u32,
+        thumb_size: u32,
+        width: u32,
+        height: u32,
+        duration_ms: u32,
+    },
     SendRich {
         request_id: String,
         wire_seq: u32,
@@ -136,6 +152,9 @@ pub trait HostAdapter {
         false
     }
     fn supports_image(&self, _chat_type: u32) -> bool {
+        false
+    }
+    fn supports_video(&self, _chat_type: u32) -> bool {
         false
     }
     fn supports_reply(&self, _chat_type: u32) -> bool {

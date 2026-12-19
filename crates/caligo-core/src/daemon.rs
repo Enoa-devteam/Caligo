@@ -182,6 +182,7 @@ fn load_login_cache(account: &str, path: &Path) -> Option<LoginCacheFile> {
 /// 常驻 core(LAB 形态;计划 §7-D5)。
 pub struct Daemon {
     pub(crate) voice_media: Option<MediaTool>,
+    pub(crate) video_media: Option<MediaTool>,
     pub config: DaemonConfig,
     auth_hex: std::sync::Mutex<String>,
     core_nonce: u64,
@@ -205,6 +206,7 @@ pub struct Daemon {
     login_cache: Mutex<Option<LoginCacheFile>>,
     login_cache_path: PathBuf,
     image_uploads: Mutex<crate::image_upload::ImageUploadStore>,
+    video_uploads: Mutex<crate::video_upload::VideoUploadStore>,
 }
 
 /// Every return path (including wire errors) releases ephemeral query waiters.
@@ -223,12 +225,20 @@ impl Drop for BridgeQuerySession<'_> {
 
 impl Daemon {
     pub fn start(config: DaemonConfig) -> Result<Arc<Self>, crate::runtime::OpenError> {
-        Self::start_with_voice_media(config, None)
+        Self::start_with_media(config, None, None)
     }
 
     pub fn start_with_voice_media(
         config: DaemonConfig,
         voice_media: Option<MediaTool>,
+    ) -> Result<Arc<Self>, crate::runtime::OpenError> {
+        Self::start_with_media(config, voice_media, None)
+    }
+
+    pub fn start_with_media(
+        config: DaemonConfig,
+        voice_media: Option<MediaTool>,
+        video_media: Option<MediaTool>,
     ) -> Result<Arc<Self>, crate::runtime::OpenError> {
         let message_store = match config.account.parse::<u64>() {
             Ok(account_id) if account_id > 0 => {
@@ -258,6 +268,7 @@ impl Daemon {
         })?;
         Ok(Arc::new(Self {
             voice_media,
+            video_media,
             auth_hex: std::sync::Mutex::new(token_hex(&token)),
             core_nonce: u64::from_le_bytes(token[0..8].try_into().unwrap()),
             actor: Mutex::new(actor),
@@ -276,6 +287,7 @@ impl Daemon {
             login_cache: Mutex::new(login_cache),
             login_cache_path,
             image_uploads: Mutex::new(crate::image_upload::ImageUploadStore::default()),
+            video_uploads: Mutex::new(crate::video_upload::VideoUploadStore::default()),
             config,
         }))
     }
@@ -472,6 +484,11 @@ impl Daemon {
             .is_some_and(|scope| self.query_broker.supports_forward(&scope, chat_type))
     }
 
+    pub fn supports_video(&self, chat_type: u32) -> bool {
+        self.current_send_scope()
+            .is_some_and(|scope| self.query_broker.supports_video(&scope, chat_type))
+    }
+
     fn current_send_scope(&self) -> Option<QueryScope> {
         let Ok(actor) = self.actor.lock() else {
             return None;
@@ -653,6 +670,221 @@ impl Daemon {
         } else {
             Err("上传资源不存在或已失效".into())
         }
+    }
+
+    pub fn upload_video(
+        &self,
+        mp4: Vec<u8>,
+    ) -> Result<
+        caligo_model::capability::VideoUpload,
+        caligo_model::capability::VideoUploadError,
+    > {
+        use caligo_model::capability::VideoUploadError as Error;
+        if mp4.len() > caligo_model::video::MAX_SEND_BYTES {
+            return Err(Error::TooLarge);
+        }
+        if !caligo_model::video::validate_mp4(&mp4) {
+            return Err(Error::Invalid);
+        }
+        let tool = self.video_media.as_ref().ok_or(Error::Unsupported)?;
+        let stop = crate::media_tool::StopToken::from_flag(self.stop_flag());
+        let map_media = |error: crate::media_tool::MediaError| match error {
+            crate::media_tool::MediaError::TimedOut | crate::media_tool::MediaError::Stopped => {
+                Error::Timeout
+            }
+            crate::media_tool::MediaError::FileTooLarge { .. } => Error::TooLarge,
+            crate::media_tool::MediaError::InvalidProbe(_)
+            | crate::media_tool::MediaError::ProcessFailed { .. } => Error::Invalid,
+            crate::media_tool::MediaError::ToolUnavailable(_) => Error::Unsupported,
+            _ => Error::Tool,
+        };
+        let probe = tool.probe_bytes(&mp4, &stop).map_err(map_media)?;
+        if !probe.duration_seconds.is_finite() || probe.duration_seconds <= 0.0 {
+            return Err(Error::Invalid);
+        }
+        let duration = (probe.duration_seconds * 1000.0).round();
+        if !duration.is_finite()
+            || duration < 1.0
+            || duration > caligo_model::video::MAX_DURATION_MS as f64
+        {
+            return Err(Error::Invalid);
+        }
+        let (Some(width), Some(height)) = (probe.width, probe.height) else {
+            return Err(Error::Invalid);
+        };
+        let duration_ms = duration as u32;
+        if !caligo_model::video::valid_metadata(width, height, duration_ms) {
+            return Err(Error::Invalid);
+        }
+        let thumb = tool
+            .thumbnail_bytes(&mp4, crate::media_tool::ThumbnailFormat::Png, &stop)
+            .map_err(map_media)?;
+        if thumb.bytes.len() > caligo_model::video::MAX_THUMBNAIL_BYTES
+            || caligo_model::png::dimensions(&thumb.bytes).is_none()
+        {
+            return Err(Error::Invalid);
+        }
+        let work_root = tool.config().work_root.clone();
+        let request = caligo_model::capability::VideoUploadRequest {
+            mp4,
+            thumb_png: thumb.bytes,
+            width,
+            height,
+            duration_ms,
+        };
+        let mut store = self
+            .video_uploads
+            .lock()
+            .map_err(|_| Error::Storage)?;
+        store
+            .insert(&self.config.account, request, &work_root, unix_ms_now())
+            .map_err(|reason| {
+                if reason.contains("capacity") {
+                    Error::Capacity
+                } else if reason.contains("invalid") || reason.contains("not a bounded") {
+                    Error::Invalid
+                } else {
+                    Error::Storage
+                }
+            })
+    }
+
+    pub fn resolve_video_upload(
+        &self,
+        upload_id: &str,
+    ) -> Result<caligo_model::capability::VideoSendResource, String> {
+        let mut store = self
+            .video_uploads
+            .lock()
+            .map_err(|_| "video upload lock poisoned".to_string())?;
+        store
+            .resolve(&self.config.account, upload_id, unix_ms_now())
+            .ok_or_else(|| "上传资源不存在或已失效".into())
+    }
+
+    pub fn delete_video_upload(&self, upload_id: &str) -> Result<(), String> {
+        let mut store = self
+            .video_uploads
+            .lock()
+            .map_err(|_| "video upload lock poisoned".to_string())?;
+        if store.delete(&self.config.account, upload_id, unix_ms_now()) {
+            Ok(())
+        } else {
+            Err("上传资源不存在或已失效".into())
+        }
+    }
+
+    /// Submit one already-uploaded video resource through the durable send
+    /// ledger. The bridge re-validates both spool files and submits the wrapper
+    /// video element; exact readback determines success or unknown.
+    pub fn submit_video(
+        &self,
+        kind: caligo_model::SessionKind,
+        peer_uin: &str,
+        resource: caligo_model::capability::VideoSendResource,
+        deadline_ms: u64,
+    ) -> Result<String, String> {
+        let group = kind == caligo_model::SessionKind::Group;
+        let info = &resource.info;
+        let hex64 = |value: &str| {
+            value.len() == 64
+                && value
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        };
+        if !positive_decimal(peer_uin)
+            || (!group && peer_uin == self.config.account)
+            || !(1..=30_000).contains(&deadline_ms)
+            || !caligo_model::capability::video_upload_id(&info.upload_id)
+            || resource.video_path.is_empty()
+            || resource.thumb_path.is_empty()
+            || !caligo_model::video::valid_metadata(info.width, info.height, info.duration_ms)
+            || !(1..=caligo_model::video::MAX_SEND_BYTES as u32).contains(&info.size)
+            || !(1..=caligo_model::video::MAX_THUMBNAIL_BYTES as u32).contains(&resource.thumb_size)
+            || !hex64(&info.sha256)
+            || !hex64(&resource.thumb_sha256)
+        {
+            return Err("invalid video request".into());
+        }
+        let mut actor = self
+            .actor
+            .lock()
+            .map_err(|_| "account actor lock poisoned".to_string())?;
+        let (Some(session), Some(connection)) = (actor.session(), actor.connection()) else {
+            return Err("no active QQ session".into());
+        };
+        let scope = QueryScope {
+            account: session.account.0.clone(),
+            host_nonce: session.host.host_nonce,
+            session_generation: session.session_generation,
+            connection_epoch: connection.connection_epoch,
+        };
+        if !info
+            .upload_id
+            .starts_with(&format!("caligo-video-upload:{}:", scope.account))
+        {
+            return Err("video upload belongs to another account".into());
+        }
+        let chat_type = if group { 2 } else { 1 };
+        if !self.query_broker.supports_video(&scope, chat_type) {
+            return Err("current bridge did not advertise this video send".into());
+        }
+        let sequence = self
+            .api_request_seq
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+                next.checked_add(1)
+            })
+            .map_err(|_| "request ID sequence exhausted")?;
+        let request_id = format!("video-{:016x}-{sequence}", self.core_nonce);
+        let target = caligo_model::SessionKey::new(&scope.account, kind, peer_uin);
+        let digest = format!(
+            "video:{}:{}:{}x{}:{}",
+            info.sha256, resource.thumb_sha256, info.width, info.height, info.duration_ms
+        );
+        let payload_hash = SendTextRequest::compute_payload_hash(
+            scope.session_generation,
+            &target,
+            &digest,
+            deadline_ms,
+        );
+        let request = SendTextRequest {
+            request_id: request_id.clone(),
+            session_identity: session.clone(),
+            target,
+            text: digest,
+            payload_hash,
+            deadline_ms,
+        };
+        actor
+            .submit_send(request)
+            .map_err(|error| format!("video request rejected: {error:?}"))?;
+        let wire_seq = actor
+            .dispatch_begin(&request_id)
+            .map_err(|error| format!("video dispatch preparation failed: {error:?}"))?;
+        let timeout_ms = actor.remaining_timeout_ms(&request_id).unwrap_or_default();
+        let dispatch = CoreToBridgeMsg::DispatchVideo {
+            scope,
+            request_id: request_id.clone(),
+            wire_seq,
+            timeout_ms,
+            chat_type,
+            peer_uin: peer_uin.into(),
+            video_path: resource.video_path.clone(),
+            thumb_path: resource.thumb_path.clone(),
+            video_sha256: info.sha256.clone(),
+            thumb_sha256: resource.thumb_sha256.clone(),
+            size: info.size,
+            thumb_size: resource.thumb_size,
+            width: info.width,
+            height: info.height,
+            duration_ms: info.duration_ms,
+        };
+        self.dispatch_out
+            .lock()
+            .map_err(|_| "dispatch queue lock poisoned")?
+            .push(dispatch);
+        self.bridge_wake.store(true, Ordering::Relaxed);
+        Ok(request_id)
     }
 
     pub fn submit_image(
@@ -1271,25 +1503,27 @@ impl Daemon {
             for mut m in pending {
                 let media = match &mut m {
                     CoreToBridgeMsg::DispatchPrivateVoice { scope, request_id, timeout_ms, .. } =>
-                        Some((scope, request_id, timeout_ms, false, None)),
+                        Some((scope, request_id, timeout_ms, 1u8, 0u32)),
                     CoreToBridgeMsg::DispatchGroupVoice { scope, request_id, timeout_ms, .. } =>
-                        Some((scope, request_id, timeout_ms, true, None)),
+                        Some((scope, request_id, timeout_ms, 2u8, 0u32)),
                     CoreToBridgeMsg::DispatchImage {scope,request_id,timeout_ms,chat_type,..} =>
-                        Some((scope,request_id,timeout_ms,*chat_type == 2,Some(*chat_type))),
+                        Some((scope, request_id, timeout_ms, 3u8, *chat_type)),
+                    CoreToBridgeMsg::DispatchVideo {scope,request_id,timeout_ms,chat_type,..} =>
+                        Some((scope, request_id, timeout_ms, 4u8, *chat_type)),
                     _ => None,
                 };
-                if let Some((scope, request_id, timeout_ms, group, image)) = media {
+                if let Some((scope, request_id, timeout_ms, kind, chat_type)) = media {
                     if scope.connection_epoch != epoch {
                         continue;
                     }
                     let mut actor = self.actor.lock().unwrap();
                     let remaining = actor.remaining_timeout_ms(request_id).unwrap_or_default();
-                    let supported = if let Some(chat_type) = image {
-                        self.query_broker.supports_image(scope,chat_type)
-                    } else if group {
-                        self.query_broker.supports_group_voice(scope)
-                    } else {
-                        self.query_broker.supports_private_voice(scope)
+                    let supported = match kind {
+                        1 => self.query_broker.supports_private_voice(scope),
+                        2 => self.query_broker.supports_group_voice(scope),
+                        3 => self.query_broker.supports_image(scope, chat_type),
+                        4 => self.query_broker.supports_video(scope, chat_type),
+                        _ => false,
                     };
                     if remaining == 0 || !supported {
                         let _ = actor.bridge_result(request_id, NativeResult::Failure {
@@ -1405,6 +1639,8 @@ impl Daemon {
                         group_markdown,
                         private_forward,
                         group_forward,
+                        private_video,
+                        group_video,
                     } => {
                         // A wrong-scope advertisement is ignored and cannot grant authority.
                         let _ = self.query_broker.advertise_send(
@@ -1427,6 +1663,8 @@ impl Daemon {
                             group_markdown,
                             private_forward,
                             group_forward,
+                            private_video,
+                            group_video,
                         );
                     }
                     BridgeMsg::QueryResult {

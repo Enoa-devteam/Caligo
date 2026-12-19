@@ -2,6 +2,8 @@
 
 ## Current State
 
+2026-12-19 feat-008 N6c 视频私聊/群聊出站现场通过：release2（EXE `12D902AE…7B2A`、bridge `6ACC2F68…4F68`）在 PID 3212（`2026-12-17T23:55:46.0344449Z`，账号 3089665724）一次准入 attach，`upload_video` 经真实 ffprobe/ffmpeg 探测与缩略图生成后按 `upload_id` 发送。私聊 5/5、群聊 5/5（重启前 3 + 重启后 2）发送 `ok/0` 且 `get_msg` 视频段均匹配并含原生 `file_id`；上传与消息结果分开记录。坏文件/坏 Base64/非 MP4/超大 `1400`、未知或已删资源 `1404`、混段/额外字段 `1400`、容量满 `1440`（8 资源上限实测）均无假成功；文件段仍 `1404`。soak 在 90s 时 core 崩溃重启 0.7s 恢复、34/34 login 与 68/68 probe、journal 14 事件无缺口/重复，停止 exit 0、bridge 保留、QQ 响应；重启后 `get_msg` 仍匹配、旧 upload 引用发送 `1404` 不重发。修复真实 ffprobe 8.1.2 不接受 `-nostdin` 的旧 probe bug；首个代次零发送失败如实留档。QQ 客户端目视渲染待操作者确认；#23 手工 0x11E9/sendPacket hook 未实现，视频走已验 wrapper 原生视频元素路径。feat-008 保持 in-progress。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
+
 2026-12-06 feat-008 N6c 混合已有消息+自定义 node 克隆现场通过:release8(EXE `07194B06...A598`、bridge `B95326AE...C637`)在 PID `3064`(Stella)一次 attach,已有群消息 + 自定义 text node 先克隆到自身 C2C,再合并转发到群;HTTP ok/0、message_id 8、get_msg 为 forward 段,操作者确认内容 mixed-source-1 / mixed-custom-node。纯已有同会话仍直转保留原发送者,混合/跨会话克隆后显示自身。feat-008 保持 in-progress。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
 
 2026-12-06 feat-008 N6c 自定义 node 自发/合并转发现场:release7(EXE `6CEF4F64...1853`、bridge `A55AE30D...B237`)在 PID `44280`(Stella)一次 attach,两个自定义 text node 先自发到自身 C2C,等 update 成功后合并转发到群 629933025;HTTP `ok/0`、message_id 3、get_msg 为 forward 段,操作者确认卡片可展开且内容正确。早期 add_send 后立即转发触发 native `2004001` unknown,已改为等待自发成功;未重发/假成功。混合已有+自定义或非 text 内容仍 1404。feat-008 保持 in-progress。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)

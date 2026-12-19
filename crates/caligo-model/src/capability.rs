@@ -490,6 +490,126 @@ impl ImageInfo {
     }
 }
 
+/// One video element admitted from D9 self-send readback (elementType 5).
+/// The native readback is normalized to these bounded fields; paths, keys and
+/// raw media bytes never cross IPC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VideoInfo {
+    pub chat_type: u32,
+    pub peer_uid: String,
+    pub sender_uin: String,
+    pub message_id: String,
+    pub element_id: String,
+    pub size: u32,
+    pub md5: String,
+    pub width: u32,
+    pub height: u32,
+    pub duration_ms: u32,
+    /// Native media id when the wrapper exposes one (`fileUuid`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_uuid: Option<String>,
+}
+
+impl VideoInfo {
+    pub fn matches_element(
+        &self,
+        chat_type: u32,
+        peer_uid: &str,
+        sender_uin: &str,
+        message_id: &str,
+        element_id: &str,
+    ) -> bool {
+        let peer_ok = match chat_type {
+            1 => native_uid(peer_uid),
+            2 => positive_decimal(peer_uid),
+            _ => false,
+        };
+        peer_ok
+            && peer_uid == self.peer_uid
+            && positive_decimal(sender_uin)
+            && self.chat_type == chat_type
+            && self.sender_uin == sender_uin
+            && native_message_id(message_id)
+            && self.message_id == message_id
+            && native_message_id(element_id)
+            && self.element_id == element_id
+            && (1..=crate::video::MAX_SEND_BYTES as u32).contains(&self.size)
+            && self.md5.len() == 32
+            && self
+                .md5
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            && crate::video::valid_metadata(self.width, self.height, self.duration_ms)
+            && self.file_uuid.as_ref().is_none_or(|id| {
+                !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
+            })
+    }
+}
+
+/// Uploaded Caligo video resource. Bytes and cache paths stay in the daemon;
+/// only bounded metadata crosses the action response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VideoUpload {
+    pub upload_id: String,
+    pub size: u32,
+    pub sha256: String,
+    pub width: u32,
+    pub height: u32,
+    pub duration_ms: u32,
+    pub created_at_unix_ms: u64,
+    pub expires_at_unix_ms: u64,
+}
+
+/// One bounded video upload request handed from the action layer to the store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VideoUploadRequest {
+    pub mp4: Vec<u8>,
+    pub thumb_png: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub duration_ms: u32,
+}
+
+/// Explicit video upload failure classes mapped to stable OneBot codes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VideoUploadError {
+    /// Bad container, missing video stream, invalid metadata or thumbnail.
+    Invalid,
+    /// Input exceeds the admitted byte bound.
+    TooLarge,
+    /// Media tools are not configured on this host.
+    Unsupported,
+    /// Media process timed out or was stopped.
+    Timeout,
+    /// Media process failed or produced an unusable output.
+    Tool,
+    /// Upload store capacity is exhausted.
+    Capacity,
+    /// Upload spool could not be written.
+    Storage,
+}
+
+/// Internal resolved video resource shared by core handler and bridge dispatch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VideoSendResource {
+    pub info: VideoUpload,
+    pub video_path: String,
+    pub thumb_path: String,
+    pub thumb_sha256: String,
+    pub thumb_size: u32,
+}
+
+pub const MAX_VIDEO_UPLOADS: usize = 8;
+pub const VIDEO_UPLOAD_TTL_MS: u64 = 10 * 60 * 1000;
+pub const MAX_VIDEO_UPLOAD_TOTAL_BYTES: usize =
+    MAX_VIDEO_UPLOADS * crate::video::MAX_SEND_BYTES;
+
+pub fn video_upload_id(value: &str) -> bool {
+    value.len() <= 160 && value.starts_with("caligo-video-upload:")
+}
+
 /// Uploaded Caligo image resource. Bytes stay in the daemon; only this
 /// bounded metadata crosses the action response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
