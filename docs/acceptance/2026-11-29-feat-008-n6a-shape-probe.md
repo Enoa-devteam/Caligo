@@ -1304,3 +1304,55 @@ Stella/1694717255），一次准入 attach、`login_ok=true`，目标登记群
 - 本轮未做真实 QQ attach/重启；私聊/群聊各 ≥5 正例、真实上传/消息失败与过期
   资源区分、`get_msg`/下载回读字节核对及 QQ 客户端渲染均待现场验收。
 - 因此 issue #25 与 `feat-008` 不标记完成；未把上传成功当作消息成功。
+
+## 2026-12-19 N6c 文件出站现场验收（release3 / 提交 c4cdd90）
+### 目标与环境
+- 发送账号：`1694717255`（Stella）；私聊目标：`3089665724`（〈Ain〉）；登记群：`629933025`。
+- 新 QQ 主根：PID `24544`（UTC `2026-12-19T07:27:03.2765659Z`），
+  `preflight.ps1` PASS（固定 9.9.36-53644 manifest/模块哈希/PE 审计/唯一 Environment），
+  一次准入 attach PASS，`login_ok=true`。
+- 构建：`source_head=c4cdd90`（PR #33 远端同 tree commit `831de79`），
+  `caligo.exe` SHA-256 `B630FA90A7BA9DE772356AD1B2A95F47355C172E9247E2AB9F00BE7E262B030B`，
+  `caligo_bridge.dll` SHA-256 `35F8E3388DFEB95D97BA76E6AA50B0A0B3AF2CF52A13A73DD95574135A4B710E`。
+- 证据包：ignored `local-evidence/feat008-n6c-file-field4-20261219/`。
+
+### 正例（10/10，上传与消息结果分开记录）
+- 私聊 5/5：上传 `ok/0`，按 `upload_id` 发送 `ok/0`，本地 message_id `2/3/5/6/7`；
+  `get_msg` 均为 `type=file`，`name/size/hash(MD5)/file_id` 与目标一致，发送者账号匹配。
+- 群聊 5/5：发送 `ok/0`，message_id `9/10/11/21/22`；`get_msg` 文件段全部匹配并含原生
+  `file_id`。示例：私聊 `caligo-priv-1.txt`（37 B，hash `7c812fe2...`）返回原生
+  `file_id`；群聊 `caligo-group-1.txt` 等 5 条均返回原生 `file_id` 与匹配 MD5。
+- `upload_file` 返回 `{upload_id,name,size,sha256,...}`；消息响应只返回 `message_id`，
+  未把上传成功当消息成功。
+
+### 负例（11/11）与资源寿命
+- 容量满第 9 个上传：`1440 文件上传资源容量已满`（8 资源上限实测）。
+- 删除资源后发送：`1404`；再次删除：`1404`；未知/已删资源不重发。
+- 坏 Base64、空内容、不支持后缀 `setup.exe`、路径穿越名 `../probe.txt`、上传额外字段：
+  均 `1400`；超 8 MiB 上限：`1400`。
+- 混合文本+文件、`file.data` 额外字段：`1400`；未知上传资源：`1404`。
+- 入站 `elementType=3` 继续显式拒绝，不入库、不假成功。
+
+### core 重启恢复与不重发
+- soak 窗口 361s：118/118 login、236/236 version/status、1 次 core crash/restart
+  在约 0.2s 内恢复，journal 前缀保持，`overall=pass`，停止 exit 0、bridge 保留、
+  QQ 响应。
+- 重启后旧 `upload_id` 发送返回 `1404` 且未产生新消息；重启前 `get_msg 11`
+  文件段仍可读且 name/hash/file_id 一致。
+- 说明：重启后首次 group4 发送在 bridge 重新广播能力前返回显式
+  `1404 当前宿主未声明绑定会话的文件发送能力`（未 dispatch、非 unknown）；
+  待 bridge refresh 查询就绪后同一未过期上传资源发送一次成功；未对 unknown 自动重发。
+- 现场矩阵完成后未做 QQ 客户端目视/手工另存为确认；`get_msg` 与 MD5/native
+  `file_id` 证明服务端受理与资源引用成立。
+
+### 历史失败代次与修复
+- PID `304`（账号 `1694717255`，pack 按 `3089665724` 配置）：登录身份校验返回 `1502`，
+  零发送，bridge 保留；证据包 `feat008-n6c-file-field-20261219`。
+- PID `21152`（release1，提交 `bfa2c3b`）：upload 与 native add_send/update 均到达，
+  但 D8 对文件回调字段匹配过严导致回执 1501；修复 `0b02743`（结构化匹配 + 有界
+  `file_fields` 诊断），证据包 `feat008-n6c-file-field2-20261219`。
+- PID `18148`（release2，提交 `0b02743`）：私聊 5/5 + 群聊 1/1、`get_msg` 全匹配；
+  群聊第 2 条受临时 elementId/`sendMsg` Promise 时序影响超时；修复 `c4cdd90`
+  （文件最终 update 直接触发精确回读、回读成立即收敛，不以偶发 Promise 延迟否定
+  已持久消息），证据包 `feat008-n6c-file-field3-20261219`。
+- 所有失败代次保持 bridge 保留、不重接；历史包仅本机 ignored 保存。
