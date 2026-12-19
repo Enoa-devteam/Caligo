@@ -337,13 +337,19 @@ const COMMON_JS: &str = r#"
     var samePath = function (left, right) { return windows ? left.toLowerCase() === right.toLowerCase() : left === right; };
     var cacheFile = null;
     // Register the exact host-selected cache target before dispatch, never trust a callback-selected path.
+    // QQ's Documents/Tencent Files directory may be a junction; bind the registered basename to its real parent.
     if (image && typeof service.getRichMediaFilePathForGuild === 'function') {
       var cacheName = info.md5 + '.' + extension;
-      cacheFile = service.getRichMediaFilePathForGuild({md5HexStr:info.md5,fileName:cacheName,
+      var rawCacheFile = service.getRichMediaFilePathForGuild({md5HexStr:info.md5,fileName:cacheName,
         elementType:2,elementSubType:0,thumbSize:0,needCreate:true,downloadType:1,file_uuid:''});
-      if (typeof cacheFile !== 'string' || !path.isAbsolute(cacheFile) || cacheFile !== path.normalize(cacheFile) ||
-          (windows && !/^[a-zA-Z]:[\\/]/.test(cacheFile)) || !samePath(path.basename(cacheFile),cacheName) ||
-          !samePath(fs.realpathSync(path.dirname(cacheFile)),path.dirname(cacheFile))) throw new Error('image cache path shape');
+      if (typeof rawCacheFile !== 'string' || !path.isAbsolute(rawCacheFile) ||
+          rawCacheFile !== path.normalize(rawCacheFile) ||
+          (windows && !/^[a-zA-Z]:[\\/]/.test(rawCacheFile)) ||
+          !samePath(path.basename(rawCacheFile),cacheName)) throw new Error('image cache path shape');
+      var cacheParent = fs.realpathSync(path.dirname(rawCacheFile));
+      if (typeof cacheParent !== 'string' || !path.isAbsolute(cacheParent) ||
+          (windows && !/^[a-zA-Z]:[\\/]/.test(cacheParent))) throw new Error('image cache path shape');
+      cacheFile = path.join(cacheParent, cacheName);
     }
     // The PTT path comes from the already matched wrapper element. The pilot
     // uses .amr for incoming voice and .silk for self-sent private/group voice.
@@ -389,8 +395,13 @@ const COMMON_JS: &str = r#"
       }
       if (!path.isAbsolute(result.filePath)) return null;
       var normalized = path.normalize(result.filePath);
-      return samePath(normalized,file) ? file :
-        (cacheFile && samePath(normalized,cacheFile) ? cacheFile : null);
+      var canonical = normalized;
+      try {
+        canonical = path.join(fs.realpathSync(path.dirname(normalized)), path.basename(normalized));
+      } catch (_) {}
+      if (samePath(normalized,file) || samePath(canonical,file)) return file;
+      if (cacheFile && (samePath(canonical,cacheFile) || samePath(normalized,cacheFile))) return cacheFile;
+      return null;
     }
     function cachedSelfChat(result, sourceFile) {
       // The hash-verified pilot reports null for self-sent private/group cached image callbacks.

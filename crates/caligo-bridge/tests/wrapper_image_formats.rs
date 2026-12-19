@@ -385,6 +385,8 @@ fn image_download_queries_bind_format_extension_bytes_and_failures() {
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),
   os=require('node:os'),crypto=require('node:crypto');
 const root=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'caligo-image-query-'));
+const realRoot=path.join(root,'real');fs.mkdirSync(realRoot,{recursive:true});
+const linkRoot=path.join(root,'link');fs.symlinkSync(realRoot,linkRoot,'junction');
 let listener,current,mode='good',cachePath;
 const service={
   sendMsg(){},
@@ -428,7 +430,7 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
   for (const c of cases) {
     current=c;
     current.md5=crypto.createHash('md5').update(Buffer.from(c.bytesHex,'hex')).digest('hex');
-    cachePath=path.join(root,c.format+'-'+c.chat,current.md5+'.'+c.extension);
+    cachePath=path.join(linkRoot,c.format+'-'+c.chat,current.md5+'.'+c.extension);
     fs.mkdirSync(path.dirname(cachePath),{recursive:true});
     mode='good';
     assert.equal(JSON.parse(eval(c.start)).status,'pending');await tick();
@@ -450,7 +452,7 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
   }
   current=cases.find(c=>c.format==='jpeg');
   current.md5=crypto.createHash('md5').update(Buffer.from(current.bytesHex,'hex')).digest('hex');
-  cachePath=path.join(root,'timeout',current.md5+'.'+current.extension);
+  cachePath=path.join(linkRoot,'timeout',current.md5+'.'+current.extension);
   mode='good';
   assert.equal(JSON.parse(eval(current.start)).status,'pending');
   globalThis.__caligo_d8.queryPending.get(current.id).deadline=Date.now()-1;
