@@ -1390,8 +1390,9 @@ Stella/1694717255），一次准入 attach、`login_ok=true`，目标登记群
   坏文件/坏 Base64/过大 `1400`、不支持格式 `1404`、容量满 `1440`、未知/过期/
   跨账号 `1404`；资源仍为账号隔离 8 个/1 MiB/10 分钟 TTL。发送脚本按检测格式
   生成 `<md5>.<ext>` 缓存名与元素 `picType`；查询/下载缓存与临时文件同样按
-  格式扩展名，输出校验字节/尺寸/md5；PNG 的 self-sent `chatType=null` 例外
-  仅保留给 PNG，不借给 JPEG/GIF/WebP。`get_image` 返回 `image.<ext>` 与原始
+  格式扩展名，输出校验字节/尺寸/md5；现场 release2 修正为自发送缓存回调
+  在精确消息/元素/格式/md5 路径绑定下允许 `chatType=null`，PNG `picType=1001`
+  仍保持严格。`get_image` 返回 `image.<ext>` 与原始
   字节，失败仍映射 `1440/1404/1501`。
 - **离线回归**：model 31/31、core lib 101/101、bridge lib 111/111；
   `wrapper_image_formats` 5/5（D8 入站 4 格式 × 2 会话 × 5 正例、D9 出站同
@@ -1404,3 +1405,52 @@ Stella/1694717255），一次准入 attach、`login_ok=true`，目标登记群
 - **未闭合**：真实 QQ 私聊/群聊各格式 5 正例、实际渲染与缓存行为、真实超时/
   过期/原生资源寿命仍待现场窗口；未验格式继续拒绝，issue #27 未关闭，
   `feat-008` 保持 in-progress。
+
+## 2026-12-19 N6b 非 PNG 图片格式现场验收（release2 / 提交 e79c1f2）
+### 目标与环境
+- 发送账号：`1694717255`（Stella）；私聊目标：`3089665724`（〈Ain〉）；登记群：`629933025`。
+- 新 QQ 主根：PID `9840`（UTC `2026-12-19T08:56:08.1520516Z`），`preflight.ps1` PASS
+  （固定 9.9.36-53644 manifest/模块哈希/PE 审计/唯一 Environment，无可见主窗口但
+  模块/登录确认），一次准入 attach PASS，`login_ok=true`。
+- 构建：`source_head=e79c1f2`（release2 修复目录联接缓存路径校验），
+  `caligo.exe` SHA-256 `FE71CFAC7E09AEEF98766DDB9F770CAAAA067D11A507702AEE0045BCF6F2BE09`，
+  `caligo_bridge.dll` SHA-256 `9836068B4B6B15F3A80E043EDB2341E8C097710622BAAC65FF23B4B2D3D2A4FF`。
+- 证据包：ignored `local-evidence/feat008-n6b-image-formats-field2-20261219/`。
+
+### 正例（30/30，上传与消息结果分开记录）
+- JPEG：私聊 5/5（message_id `1/3/4/8/12`），群聊 5/5（`15/17/19/24/26`）。
+- GIF：私聊 5/5（`29/31/33/37/39`），群聊 5/5（`40/41/43/44/46`）。
+- WebP：私聊 5/5（`47/49/50/52/53`），群聊 5/5（`56/58/63/68/70`）。
+- 每条均先 `upload_image`（`format/size/sha256/width/height/TTL` 匹配），再单次发送；
+  `get_msg` 全为 `image` 段且 `file` 为 `caligo-image:<account>:<id>`，原生 `file_id`
+  30/30 非空；`get_image` 返回 `image.jpg` / `image.gif` / `image.webp`，解码字节、
+  MD5、`file_size` 与发送前原始字节一致（下载 187.9–313.7ms，发送约 7.3–9.9s）。
+- 每条后 `delete_image_upload` 成功释放容量；会话结束 `get_login_info` 正常。
+
+### 负例（14/14）、TTL 与容量
+- 坏 Base64、截断 JPEG、超大图：`1400`；不支持 BMP 上传/发送：`1404`；
+  混合文本+图片：`1400`；未知上传 id：`1404`。
+- 上传后删除再发送：`1404`，再次删除：`1404`；未知 `get_image` token：
+  显式 `1440 图片文件标识不存在`（原始 runner 误期望 1400，现场复核为 1440）。
+- 文件保留 10 分钟 TTL 到期后发送与删除均 `1404`；8 资源占满后第 9 个上传 `1440`
+  且清理成功。
+- 未验格式继续显式拒绝，无丢段/无文本回退。
+
+### soak 与停止边界
+- soak 1081s：107/107 login、214/214 version/status probe、0 失败；1 次 core
+  kill/restart 0.18s 恢复、journal 前缀保持；control stop exit 0、bridge 保留、
+  QQ 响应、进程增长有界，`overall=pass`。
+
+### 历史失败代次与修复
+- PID `34688`（release1 `373e385`）：JPEG/GIF/WebP 私聊/群聊各 1 条发送与 `get_msg`
+  成功（8 个快负例通过），但 `get_image` 全部 `1440`；根因是 QQ 图片缓存目录
+  `C:\Users\Vegetable\Documents\Tencent Files` 指向 `E:\TencentData\Tencent Files`
+  的目录联接，查询脚本要求 `realpath(parent)` 等于原始父路径而拒绝。修复 `e79c1f2`
+  按真实父目录规范化预登记缓存路径，并接受联接路径/真实路径指向同一缓存文件；
+  junction 回归通过。失败包保留在 `local-evidence/feat008-n6b-image-formats-field-20261219/`。
+
+### 边界
+- 本轮现场覆盖自发送上传/发送/`get_msg`/`get_image` 与负例/TTL/容量/soak；
+  非 PNG 真实异号入站、QQ 客户端目视渲染与人为网络超时未在此轮强制覆盖。
+- issue #27 保持未关闭，`feat-008` 保持 in-progress；未把发送成功或上传成功单独当作
+  完整验收。
