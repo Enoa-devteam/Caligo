@@ -147,13 +147,27 @@ pub fn entry(args: &[String], command: &str) {
             std::process::exit(2);
         }
     };
-    let voice_media = args.media_config.as_deref().map(|path| {
-        MediaToolConfig::read_from(path).and_then(MediaTool::for_voice_records)
-            .unwrap_or_else(|error| {
+    let (voice_media, video_media) = match args.media_config.as_deref() {
+        Some(path) => {
+            let config = match MediaToolConfig::read_from(path) {
+                Ok(config) => config,
+                Err(error) => {
+                    eprintln!("[caligod] media initialization failed: {error}");
+                    std::process::exit(2);
+                }
+            };
+            let voice = MediaTool::for_voice_records(config.clone()).unwrap_or_else(|error| {
                 eprintln!("[caligod] voice media initialization failed: {error}");
                 std::process::exit(2);
-            })
-    });
+            });
+            let video = MediaTool::for_video_send(config).unwrap_or_else(|error| {
+                eprintln!("[caligod] video media initialization failed: {error}");
+                std::process::exit(2);
+            });
+            (Some(voice), Some(video))
+        }
+        None => (None, None),
+    };
     let config = crate::daemon::DaemonConfig {
         pipe_prefix: args.pipe_prefix,
         journal_path: args.journal.into(),
@@ -167,7 +181,7 @@ pub fn entry(args: &[String], command: &str) {
     };
     // 凭据:token-file 优先(重启连续性;文件 user-only,不进 argv/日志)。
     // Daemon::start 自身生成随机 token —— token-file 模式下用文件内容覆盖。
-    let daemon = match crate::daemon::Daemon::start_with_voice_media(config, voice_media) {
+    let daemon = match crate::daemon::Daemon::start_with_media(config, voice_media, video_media) {
         Ok(d) => d,
         Err(e) => {
             eprintln!("[caligod] journal open failed(不静默重建): {e}");

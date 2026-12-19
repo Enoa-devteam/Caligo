@@ -1277,6 +1277,67 @@ impl crate::host_adapter::HostAdapter for QqOwnerAdapter {
                     Err(HostError::EnvInvalid)
                 }
             }
+            HostOp::SendVideo {
+                request_id,
+                wire_seq,
+                timeout_ms,
+                peer_uin,
+                chat_type,
+                video_path,
+                thumb_path,
+                video_sha256,
+                thumb_sha256,
+                size,
+                thumb_size,
+                width,
+                height,
+                duration_ms,
+            } => {
+                if !self.voice_profile {
+                    return Err(HostError::NoProvenRoute);
+                }
+                let script = crate::qq_v8::build_video_send_js(
+                    chat_type,
+                    &self.account,
+                    &peer_uin,
+                    &request_id,
+                    wire_seq,
+                    timeout_ms,
+                    &video_path,
+                    &thumb_path,
+                    &video_sha256,
+                    &thumb_sha256,
+                    size,
+                    thumb_size,
+                    width,
+                    height,
+                    duration_ms,
+                )
+                .ok_or(HostError::Native { code: 3 })?;
+                let output = crate::qq_v8::run_fixed_query_script(&script).map_err(|error| {
+                    match error {
+                        crate::qq_v8::V8Error::NoCurrentContext => HostError::NoCurrentContext,
+                        _ => HostError::EnvInvalid,
+                    }
+                })?;
+                let value: serde_json::Value =
+                    serde_json::from_str(&output).map_err(|_| HostError::EnvInvalid)?;
+                if value.get("fired").and_then(|v| v.as_bool()) == Some(true)
+                    && value.get("mid").and_then(|v| v.as_str()) == Some(&request_id)
+                {
+                    Ok(HostOpResult::SendFired { mid: request_id })
+                } else if let Some(error) = value.get("err").and_then(|v| v.as_str()) {
+                    let label = error
+                        .chars()
+                        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .take(64)
+                        .collect::<String>();
+                    append_stage_simple("video_send_error", true, &format!("error={label}"));
+                    Err(HostError::Native { code: 3 })
+                } else {
+                    Err(HostError::EnvInvalid)
+                }
+            }
             HostOp::SendText {
                 request_id,
                 wire_seq,
@@ -1375,6 +1436,8 @@ impl crate::host_adapter::HostAdapter for QqOwnerAdapter {
     }
 
     fn supports_image(&self, chat_type: u32) -> bool { self.voice_profile && matches!(chat_type,1|2) }
+
+    fn supports_video(&self, chat_type: u32) -> bool { self.voice_profile && matches!(chat_type,1|2) }
 
     fn supports_reply(&self, chat_type: u32) -> bool { self.voice_profile && matches!(chat_type,1|2) }
 

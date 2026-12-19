@@ -6,7 +6,9 @@ use serde_json::{Map, Value};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 
-pub const DEFAULT_MAX_BODY: usize = 1024 * 1024;
+/// Bounded JSON body cap. Covers the 8 MiB raw video upload cap plus Base64
+/// expansion and action envelope overhead while keeping one hard ceiling.
+pub const DEFAULT_MAX_BODY: usize = 12 * 1024 * 1024;
 const MAX_HEADER: usize = 64 * 1024;
 const MAX_READ_DURATION: std::time::Duration = std::time::Duration::from_secs(10);
 const MAX_HTTP_WORKERS: usize = 16;

@@ -928,6 +928,8 @@ fn capability_messages<A: crate::host_adapter::HostAdapter>(
             group_markdown: resident.supports_markdown(2),
             private_forward: resident.supports_forward(1),
             group_forward: resident.supports_forward(2),
+            private_video: resident.supports_video(1),
+            group_video: resident.supports_video(2),
         },
     ]
 }
@@ -1224,6 +1226,37 @@ fn session_loop<A: crate::host_adapter::HostAdapter>(
                 else if send_json(conn,&BridgeMsg::SendResult {request_id, notice_id: 0,
                     outcome:OutcomePayload::Failure {reason:"image dispatch rejected before submission".into()},
                 }).is_err() {return SessionEnd::Broken;}
+            }
+            Ok(CoreToBridgeMsg::DispatchVideo { scope, request_id, wire_seq, timeout_ms, chat_type, peer_uin,
+                video_path, thumb_path, video_sha256, thumb_sha256, size, thumb_size, width, height, duration_ms }) => {
+                c.dispatches += 1;
+                let hex64 = |value: &str| {
+                    value.len() == 64
+                        && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                };
+                let valid = scope == query_scope && wire_seq > 0 && (1..=30_000).contains(&timeout_ms)
+                    && matches!(chat_type, 1 | 2) && resident.supports_video(chat_type)
+                    && caligo_model::capability::positive_decimal(&peer_uin)
+                    && (chat_type == 2 || peer_uin != cfg.account)
+                    && !video_path.is_empty() && !thumb_path.is_empty()
+                    && hex64(&video_sha256) && hex64(&thumb_sha256)
+                    && caligo_model::video::valid_metadata(width, height, duration_ms)
+                    && (1..=caligo_model::video::MAX_SEND_BYTES as u32).contains(&size)
+                    && (1..=caligo_model::video::MAX_THUMBNAIL_BYTES as u32).contains(&thumb_size);
+                if valid && resident.submit(crate::resident::OwnedRequest::SendVideo {
+                    request_id: request_id.clone(), wire_seq, scope, peer_uin, chat_type,
+                    video_path, thumb_path, video_sha256, thumb_sha256, size, thumb_size,
+                    width, height, duration_ms,
+                    deadline: Instant::now() + Duration::from_millis(timeout_ms),
+                }) == crate::resident::SubmitVerdict::Accepted {
+                    wake();
+                } else if send_json(conn, &BridgeMsg::SendResult {
+                    request_id,
+                    notice_id: 0,
+                    outcome: OutcomePayload::Failure { reason: "video dispatch rejected before submission".into() },
+                }).is_err() {
+                    return SessionEnd::Broken;
+                }
             }
             Ok(CoreToBridgeMsg::DispatchRich { scope,request_id,wire_seq,timeout_ms,chat_type,peer_uin,segments }) => {
                 c.dispatches += 1;

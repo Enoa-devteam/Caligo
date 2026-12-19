@@ -81,6 +81,23 @@ pub enum OwnedRequest {
         chat_type: u32,
         png: Vec<u8>,
     },
+    SendVideo {
+        request_id: String,
+        wire_seq: u32,
+        deadline: std::time::Instant,
+        scope: QueryScope,
+        peer_uin: String,
+        chat_type: u32,
+        video_path: String,
+        thumb_path: String,
+        video_sha256: String,
+        thumb_sha256: String,
+        size: u32,
+        thumb_size: u32,
+        width: u32,
+        height: u32,
+        duration_ms: u32,
+    },
     SendRich {
         request_id: String,
         wire_seq: u32,
@@ -95,7 +112,7 @@ pub enum OwnedRequest {
 impl OwnedRequest {
     fn send_id(&self) -> Option<&String> {
         match self {
-            Self::SendText { request_id, .. } | Self::SendVoice { request_id, .. } | Self::SendImage { request_id, .. } | Self::SendRich { request_id, .. } => {
+            Self::SendText { request_id, .. } | Self::SendVoice { request_id, .. } | Self::SendImage { request_id, .. } | Self::SendVideo { request_id, .. } | Self::SendRich { request_id, .. } => {
                 Some(request_id)
             }
             Self::Probe { .. } => None,
@@ -144,7 +161,7 @@ impl OwnedEvent {
             peer_uin: envelope.record.peer_uin.clone(),
             sender_uin: envelope.record.sender_uin.clone(),
             native_id: envelope.record.msg_id.clone(),
-            text: if envelope.voice().is_some() || envelope.image().is_some() {
+            text: if envelope.voice().is_some() || envelope.image().is_some() || envelope.video().is_some() {
                 String::new()
             } else {
                 envelope.plain_text()?
@@ -453,6 +470,10 @@ impl<A: HostAdapter> Resident<A> {
         self.adapter.lock().unwrap().supports_image(chat_type)
     }
 
+    pub fn supports_video(&self, chat_type: u32) -> bool {
+        self.adapter.lock().unwrap().supports_video(chat_type)
+    }
+
     pub fn supports_reply(&self, chat_type: u32) -> bool {
         self.adapter.lock().unwrap().supports_reply(chat_type)
     }
@@ -567,6 +588,36 @@ impl<A: HostAdapter> Resident<A> {
         if let OwnedRequest::SendRich { segments, .. } = &req {
             if segments.is_empty()
                 || segments.len() > caligo_model::onebot_traits::MAX_SEND_SEGMENTS
+            {
+                return SubmitVerdict::Invalid;
+            }
+        }
+        if let OwnedRequest::SendVideo {
+            video_path,
+            thumb_path,
+            video_sha256,
+            thumb_sha256,
+            size,
+            thumb_size,
+            width,
+            height,
+            duration_ms,
+            ..
+        } = &req
+        {
+            let hex64 = |value: &str| {
+                value.len() == 64
+                    && value
+                        .bytes()
+                        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            };
+            if video_path.is_empty()
+                || thumb_path.is_empty()
+                || !hex64(video_sha256)
+                || !hex64(thumb_sha256)
+                || !caligo_model::video::valid_metadata(*width, *height, *duration_ms)
+                || !(1..=caligo_model::video::MAX_SEND_BYTES as u32).contains(size)
+                || !(1..=caligo_model::video::MAX_THUMBNAIL_BYTES as u32).contains(thumb_size)
             {
                 return SubmitVerdict::Invalid;
             }
@@ -696,6 +747,38 @@ impl<A: HostAdapter> Resident<A> {
                             png: png.clone(),
                         }
                     }
+                    OwnedRequest::SendVideo {
+                        request_id,
+                        wire_seq,
+                        deadline,
+                        scope: _,
+                        peer_uin,
+                        chat_type,
+                        video_path,
+                        thumb_path,
+                        video_sha256,
+                        thumb_sha256,
+                        size,
+                        thumb_size,
+                        width,
+                        height,
+                        duration_ms,
+                    } => HostOp::SendVideo {
+                        request_id: request_id.clone(),
+                        wire_seq: *wire_seq,
+                        timeout_ms: deadline.saturating_duration_since(std::time::Instant::now()).as_millis() as u64,
+                        peer_uin: peer_uin.clone(),
+                        chat_type: *chat_type,
+                        video_path: video_path.clone(),
+                        thumb_path: thumb_path.clone(),
+                        video_sha256: video_sha256.clone(),
+                        thumb_sha256: thumb_sha256.clone(),
+                        size: *size,
+                        thumb_size: *thumb_size,
+                        width: *width,
+                        height: *height,
+                        duration_ms: *duration_ms,
+                    },
                     OwnedRequest::SendRich { request_id, wire_seq, deadline, peer_uin, chat_type, segments, .. } => {
                         HostOp::SendRich {
                             request_id: request_id.clone(),
@@ -731,6 +814,7 @@ impl<A: HostAdapter> Resident<A> {
                 }
                 if let OwnedRequest::SendVoice { deadline, scope, chat_type, .. }
                     | OwnedRequest::SendImage { deadline, scope, chat_type, .. }
+                    | OwnedRequest::SendVideo { deadline, scope, chat_type, .. }
                     | OwnedRequest::SendRich { deadline, scope, chat_type, .. } = &req {
                     let core = self.core.lock().unwrap();
                     let current = core.state == ResidentState::Ready && core.bridge_scope.as_ref() == Some(scope);
@@ -739,6 +823,36 @@ impl<A: HostAdapter> Resident<A> {
                         matches!(chat_type, 1 | 2) && adapter.supports_image(*chat_type) && caligo_model::png::dimensions(png).is_some()
                             && caligo_model::capability::positive_decimal(peer_uin)
                             && (*chat_type == 2 || peer_uin != &scope.account)
+                    } else if let OwnedRequest::SendVideo {
+                        video_path,
+                        thumb_path,
+                        video_sha256,
+                        thumb_sha256,
+                        size,
+                        thumb_size,
+                        width,
+                        height,
+                        duration_ms,
+                        peer_uin,
+                        ..
+                    } = &req {
+                        let hex64 = |value: &str| {
+                            value.len() == 64
+                                && value
+                                    .bytes()
+                                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                        };
+                        matches!(chat_type, 1 | 2)
+                            && adapter.supports_video(*chat_type)
+                            && caligo_model::capability::positive_decimal(peer_uin)
+                            && (*chat_type == 2 || peer_uin != &scope.account)
+                            && !video_path.is_empty()
+                            && !thumb_path.is_empty()
+                            && hex64(video_sha256)
+                            && hex64(thumb_sha256)
+                            && caligo_model::video::valid_metadata(*width, *height, *duration_ms)
+                            && (1..=caligo_model::video::MAX_SEND_BYTES as u32).contains(size)
+                            && (1..=caligo_model::video::MAX_THUMBNAIL_BYTES as u32).contains(thumb_size)
                     } else if let OwnedRequest::SendRich { segments, peer_uin, .. } = &req {
                         let has_reply = segments.iter().any(|segment| matches!(segment, caligo_model::onebot_traits::SendSegment::Reply { .. }));
                         let has_mention = segments.iter().any(|segment| matches!(segment, caligo_model::onebot_traits::SendSegment::Mention { .. }));

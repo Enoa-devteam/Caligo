@@ -514,6 +514,22 @@ impl MediaTool {
         Self::new(config)
     }
 
+    pub fn for_video_send(mut config: MediaToolConfig) -> Result<Self, MediaError> {
+        config.validate()?;
+        config.max_input_bytes = config
+            .max_input_bytes
+            .min(caligo_model::video::MAX_SEND_BYTES as u64);
+        config.max_output_bytes = config.max_output_bytes.min(MAX_RECORD_OUTPUT_BYTES);
+        if let Some(parent) = config.work_root.parent() {
+            crate::account_manager::reject_reparse_chain(parent)
+                .map_err(|error| MediaError::InvalidConfig(format!("video work root parent: {error}")))?;
+        }
+        crate::account_manager::ensure_private_dir(&config.work_root).map_err(|error| {
+            MediaError::InvalidConfig(format!("private video work root: {error}"))
+        })?;
+        Self::new(config)
+    }
+
     pub fn new(config: MediaToolConfig) -> Result<Self, MediaError> {
         config.verify_tools()?;
         let runner: Arc<dyn MediaProcessRunner> = Arc::new(OsProcessRunner);
@@ -570,8 +586,9 @@ impl MediaTool {
     pub fn probe(&self, input: &Path, stop: &StopToken) -> Result<ProbeResult, MediaError> {
         let input = self.prepare_input(input)?;
         let job = JobDirectory::new(&self.config.work_root)?;
+        // ffprobe 8.1.2 rejects `-nostdin` before positional options; it does
+        // not read stdin for file inputs, so omit that ffmpeg-only flag.
         let args = vec![
-            OsString::from("-nostdin"),
             OsString::from("-protocol_whitelist"),
             OsString::from("file,pipe"),
             OsString::from("-v"),
@@ -610,6 +627,40 @@ impl MediaTool {
             width,
             height,
         })
+    }
+
+    /// Write bounded owned bytes into one private job directory, probe them and
+    /// remove the temporary input before returning.
+    pub fn probe_bytes(&self, input: &[u8], stop: &StopToken) -> Result<ProbeResult, MediaError> {
+        let job = JobDirectory::new(&self.config.work_root)?;
+        let path = job.path.join("input.mp4");
+        self.write_bounded_input(&path, input)?;
+        self.probe(&path, stop)
+    }
+
+    pub fn thumbnail_bytes(
+        &self,
+        input: &[u8],
+        format: ThumbnailFormat,
+        stop: &StopToken,
+    ) -> Result<MediaArtifact, MediaError> {
+        let job = JobDirectory::new(&self.config.work_root)?;
+        let path = job.path.join("input.mp4");
+        self.write_bounded_input(&path, input)?;
+        self.thumbnail(&path, format, stop)
+    }
+
+    fn write_bounded_input(&self, path: &Path, input: &[u8]) -> Result<(), MediaError> {
+        if input.is_empty() {
+            return Err(MediaError::InvalidInput("input is empty".into()));
+        }
+        if input.len() as u64 > self.config.max_input_bytes {
+            return Err(MediaError::FileTooLarge {
+                path: path.to_path_buf(),
+                limit: self.config.max_input_bytes,
+            });
+        }
+        write_private_file(path, input)
     }
 
     pub fn audio_to_pcm(
