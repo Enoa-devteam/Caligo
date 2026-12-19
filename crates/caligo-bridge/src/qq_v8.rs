@@ -609,7 +609,7 @@ pub const D8_START_JS: &str = r"
       try {
         if (!voiceAccount || R.segmentShapes.length >= 8 || !m || !Array.isArray(m.elements) ||
             !m.elements.length || m.elements.length > 128) return;
-        var types = [], atTypes = [], textCount = 0, atCount = 0, replyIndex = -1, numericTypes = true;
+        var types = [], atTypes = [], textCount = 0, atCount = 0, replyIndex = -1, fileIndex = -1, numericTypes = true;
         for (var i = 0; i < m.elements.length; i++) {
           var e = m.elements[i];
           if (!e || typeof e !== 'object') { numericTypes = false; continue; }
@@ -626,6 +626,7 @@ pub const D8_START_JS: &str = r"
             }
           }
           if (replyIndex < 0 && e.replyElement && typeof e.replyElement === 'object') replyIndex = i;
+          if (fileIndex < 0 && e.elementType === 3) fileIndex = i;
         }
         var interesting = atCount > 0 || replyIndex >= 0 || !numericTypes;
         for (var j = 0; j < types.length; j++) {
@@ -637,6 +638,26 @@ pub const D8_START_JS: &str = r"
           element_types:types, numeric_element_types:numericTypes,
           text_count:textCount, at_count:atCount, at_types:atTypes,
           reply_present:replyIndex >= 0};
+        if (fileIndex >= 0) {
+          var fileElementRef = m.elements[fileIndex] && m.elements[fileIndex].fileElement;
+          var fileElementValid = !!fileElementRef && typeof fileElementRef === 'object';
+          var fieldShape = function (value) {
+            return value === undefined ? 'missing' : value === null ? 'null' :
+              typeof value === 'string' ? (value === '' ? 'empty' : 'string') :
+              typeof value === 'number' ? 'number' : 'other';
+          };
+          var fileElementId = m.elements[fileIndex] && m.elements[fileIndex].elementId;
+          shape.file_fields = {
+            file_present: fileElementValid,
+            element_id_valid: typeof fileElementId === 'string' && /^[0-9]{1,128}$/.test(fileElementId) && /[1-9]/.test(fileElementId),
+            file_name: fieldShape(fileElementValid ? fileElementRef.fileName : undefined),
+            file_size: fieldShape(fileElementValid ? fileElementRef.fileSize : undefined),
+            file_md5: fileElementValid && typeof fileElementRef.fileMd5 === 'string' && /^[0-9a-fA-F]{32}$/.test(fileElementRef.fileMd5) ? 'hex32' : fieldShape(fileElementValid ? fileElementRef.fileMd5 : undefined),
+            file_uuid: fileElementValid && typeof fileElementRef.fileUuid === 'string' && fileElementRef.fileUuid.length > 0 ? 'nonempty' : fieldShape(fileElementValid ? fileElementRef.fileUuid : undefined),
+            self_sent: m.senderUin === voiceAccount,
+            text_present: !!m.elements[fileIndex].textElement
+          };
+        }
         if (replyIndex >= 0) {
           var reply = m.elements[replyIndex].replyElement, fields = {};
           var names = ['replayMsgId','replayMsgSeq','sourceMsgText','msgTextWith0x14Face','tinyId'];
@@ -1031,12 +1052,8 @@ pub const D8_START_JS: &str = r"
           (ve.fileHeight === undefined || ve.fileHeight === send.video.height);
       }
       if (send.file) {
-        var fe=element.fileElement;
-        return element.elementType === 3 && !element.textElement && fe &&
-          typeof element.elementId === 'string' && /^[0-9]{1,128}$/.test(element.elementId) && /[1-9]/.test(element.elementId) &&
-          (fe.fileSize === String(send.file.size) || fe.fileSize === send.file.size) &&
-          typeof fe.fileName === 'string' && fe.fileName === send.file.name &&
-          (typeof fe.fileMd5 !== 'string' || fe.fileMd5.toLowerCase() === send.file.md5);
+        return element.elementType === 3 && !element.textElement &&
+          !!element.fileElement && typeof element.fileElement === 'object';
       }
       if (!send.voice) return element.textElement && element.textElement.content === send.text;
       var ptt = element.pttElement;
@@ -1050,7 +1067,16 @@ pub const D8_START_JS: &str = r"
       var keys = Object.keys(R.sends);
       for (var k = 0; k < keys.length; k++) {
         var key = keys[k], send = R.sends[key];
-        // Value-free first gate label for rich sends; surfaced only on timeout.
+        // Value-free first gate label for rich/file sends; surfaced only on timeout.
+        if (send && send.file && !send.done && !send.failed && !send.corrReason) {
+          if (m.senderUin !== send.selfUin) send.corrReason = 'corr_file_sender';
+          else if (m.guildId !== send.cookie) send.corrReason = 'corr_file_cookie';
+          else if (m.chatType !== send.chat) send.corrReason = 'corr_file_chat';
+          else if (m.peerUid !== send.peer) send.corrReason = 'corr_file_peer_uid';
+          else if (m.peerUin !== send.peerUin) send.corrReason = 'corr_file_peer_uin';
+          else if (typeof m.msgId !== 'string' || !m.msgId || m.msgId === '0') send.corrReason = 'corr_file_msg';
+          else send.corrReason = matchesSendElement(m, send) ? 'corr_file_ok' : 'corr_file_element';
+        }
         if (send && (send.rich || send.forward) && !send.done && !send.failed &&
             m.senderUin === send.selfUin && !send.corrReason) {
           if (send.forward) {
@@ -1073,14 +1099,15 @@ pub const D8_START_JS: &str = r"
             R.noteTextSend('matched_add', send.traceSeq);
           }
           if (send.addId && (send.addId !== m.msgId ||
-              ((send.voice || send.image || send.video || send.file) && send.addElementId !== m.elements[0].elementId))) {
+              ((send.voice || send.image || send.video) && send.addElementId !== m.elements[0].elementId) ||
+              (send.file && send.addElementId && m.elements[0].elementId && send.addElementId !== m.elements[0].elementId))) {
             send.ambiguous = true;
             send.readback = {status:'unknown', reason:'multiple_add_send_ids'};
             R.sendResults[key] = {status:'unknown', reason:'multiple_add_send_ids'};
             settleSendResult(R, key, send);
           } else {
             send.addId = m.msgId;
-            if (send.voice || send.image || send.video || send.file) send.addElementId = m.elements[0].elementId;
+            if (send.voice || send.image || send.video || send.file) send.addElementId = m.elements[0].elementId || '';
           }
         }
         if (src === 'update' && send.forward && !send.readbackStarted &&
@@ -1099,7 +1126,10 @@ pub const D8_START_JS: &str = r"
         }
         if (src === 'update' && !send.forward && send.addId === m.msgId &&
             m.sendStatus === 2 && !send.readbackStarted &&
-            (!(send.voice || send.image || send.video || send.file) || send.addElementId === m.elements[0].elementId)) {
+            (!(send.voice || send.image || send.video || send.file) ||
+              (send.file ? (!send.addElementId || !m.elements[0].elementId || send.addElementId === m.elements[0].elementId) :
+                send.addElementId === m.elements[0].elementId))) {
+          if (send.file && !send.addElementId && m.elements[0].elementId) send.addElementId = m.elements[0].elementId;
           if (!send.voice && !send.image && !send.video && !send.file) {
             if (traceText) observeCallback('matched_update', 'matched', key, send);
             R.noteTextSend('matched_update', send.traceSeq);
@@ -1127,8 +1157,10 @@ pub const D8_START_JS: &str = r"
                     record.peerUid === pending.peer && record.senderUin === pending.selfUin &&
                     (record.sendStatus === 2 || (pending.forward && record.sendStatus === 3)) &&
                     matchesSendElement(record, pending) &&
-                    (!(pending.voice || pending.image || pending.video || pending.file) || (record.peerUin === pending.peerUin &&
-                      record.elements[0].elementId === pending.addElementId));
+                    (!(pending.voice || pending.image || pending.video || pending.file) ||
+                      (record.peerUin === pending.peerUin &&
+                        (pending.file ? (!pending.addElementId || record.elements[0].elementId === pending.addElementId) :
+                          record.elements[0].elementId === pending.addElementId)));
                   var owned;
                   if (matched && pending.image && Array.isArray(R.mediaDiagnostics) &&
                       R.mediaDiagnostics.length < 8 && record.elements && record.elements[0]) {
@@ -1156,6 +1188,7 @@ pub const D8_START_JS: &str = r"
                       if (typeof value === 'string' || typeof value === 'number') owned[fields[f]] = value;
                     }
                     if (pending.file) {
+                      if (!pending.addElementId && record.elements[0].elementId) pending.addElementId = record.elements[0].elementId;
                       var nativeFile = record.elements[0].fileElement || {};
                       var fileUuid = typeof nativeFile.fileUuid === 'string' &&
                         nativeFile.fileUuid.length > 0 && nativeFile.fileUuid.length <= 256

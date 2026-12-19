@@ -370,6 +370,35 @@ pub(crate) fn sanitize_segment_shapes(input: &str) -> Option<String> {
                 row.insert("reply_element_type".into(), json!("other"));
             }
         }
+        if let Some(fields) = shape.get("file_fields").and_then(Value::as_object) {
+            let mut bounded = Map::new();
+            for name in ["file_present", "element_id_valid", "self_sent", "text_present"] {
+                if let Some(value) = fields.get(name).and_then(Value::as_bool) {
+                    bounded.insert(name.into(), json!(value));
+                }
+            }
+            for name in ["file_name", "file_size", "file_md5", "file_uuid"] {
+                if let Some(value) = fields.get(name).and_then(Value::as_str) {
+                    if [
+                        "missing",
+                        "null",
+                        "empty",
+                        "string",
+                        "number",
+                        "other",
+                        "hex32",
+                        "nonempty",
+                    ]
+                    .contains(&value)
+                    {
+                        bounded.insert(name.into(), json!(value));
+                    }
+                }
+            }
+            if !bounded.is_empty() {
+                row.insert("file_fields".into(), Value::Object(bounded));
+            }
+        }
         if let Some(fields) = shape.get("reply_fields").and_then(Value::as_object) {
             let mut bounded = Map::new();
             for name in [
@@ -602,6 +631,24 @@ mod tests {
             assert_eq!(sanitize_segment_shapes(input), None);
         }
         assert_eq!(sanitize_segment_shapes(&" ".repeat(524_289)), None);
+    }
+
+    #[test]
+    fn file_shape_diagnostics_keep_only_bounded_labels() {
+        let input = json!({"segmentShapes":[{"source":"add_send","chat":"private","arity":"single",
+            "element_types":[3],"file_fields":{"file_present":true,"element_id_valid":false,
+            "self_sent":true,"text_present":false,"file_name":"string","file_size":"number",
+            "file_md5":"empty","file_uuid":"missing","secret":"SECRET","path":"C:/secret"}}]})
+            .to_string();
+        let output = sanitize_segment_shapes(&input).unwrap();
+        assert!(!output.contains("SECRET") && !output.contains("secret"));
+        assert_eq!(
+            serde_json::from_str::<Value>(&output).unwrap(),
+            json!({"segment_shapes":[{"source":"add_send","chat":"private","arity":"single",
+                "element_types":[3],"file_fields":{"file_present":true,"element_id_valid":false,
+                    "self_sent":true,"text_present":false,"file_name":"string","file_size":"number",
+                    "file_md5":"empty","file_uuid":"missing"}}]})
+        );
     }
 
     #[test]
