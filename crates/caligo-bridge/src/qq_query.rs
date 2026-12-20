@@ -148,11 +148,12 @@ fn query_args(query: &HostQuery) -> String {
             "{{chatType:{chat_type},peerUid:{},senderUin:{},msgId:{},elementId:{},maxBytes:{MAX_VOICE_DOWNLOAD_BYTES}}}",
             json_string(peer_uid), json_string(sender_uin), json_string(message_id), json_string(element_id)
         ),
-        HostQuery::ImageInfo { chat_type, peer_uid, sender_uin, message_id, element_id }
-        | HostQuery::ImageDownload { chat_type, peer_uid, sender_uin, message_id, element_id } => format!(
-            "{{chatType:{chat_type},peerUid:{},senderUin:{},msgId:{},elementId:{},maxBytes:{}}}",
+        HostQuery::ImageInfo { chat_type, peer_uid, sender_uin, message_id, element_id, format }
+        | HostQuery::ImageDownload { chat_type, peer_uid, sender_uin, message_id, element_id, format } => format!(
+            "{{chatType:{chat_type},peerUid:{},senderUin:{},msgId:{},elementId:{},maxBytes:{},format:{}}}",
             json_string(peer_uid), json_string(sender_uin), json_string(message_id), json_string(element_id),
-            if matches!(query, HostQuery::ImageDownload { .. }) { MAX_IMAGE_DOWNLOAD_BYTES } else { MAX_IMAGE_BYTES }
+            if matches!(query, HostQuery::ImageDownload { .. }) { MAX_IMAGE_DOWNLOAD_BYTES } else { MAX_IMAGE_BYTES },
+            json_string(format.as_str())
         ),
         HostQuery::LoginInfo | HostQuery::SelfProfile | HostQuery::FriendList | HostQuery::GroupList => "{}".into(),
     }
@@ -250,6 +251,78 @@ const COMMON_JS: &str = r#"
       if (R.mediaDiagnostics.length < 8) R.mediaDiagnostics.push(row);
     } catch (_) {}
   }
+  function imageExtension(format) {
+    if (format === 'png') return 'png';
+    if (format === 'jpeg') return 'jpg';
+    if (format === 'gif') return 'gif';
+    if (format === 'webp') return 'webp';
+    return null;
+  }
+  function imagePicTypeAllowed(format, picType, selfSent) {
+    if (format === 'png') return selfSent ? (picType === 1000 || picType === 1001) : picType === 1001;
+    if (format === 'jpeg') return picType === 1000 || picType === 1003;
+    if (format === 'gif') return picType === 2000;
+    if (format === 'webp') return picType === 1002;
+    return false;
+  }
+  function imageMinBytes(format) {
+    if (format === 'png') return 33;
+    if (format === 'jpeg') return 4;
+    if (format === 'gif') return 14;
+    if (format === 'webp') return 20;
+    return 1;
+  }
+  function imageInspectHeader(data) {
+    try {
+      function be16(o) { return (data[o] << 8) | data[o + 1]; }
+      function le16(o) { return data[o] | (data[o + 1] << 8); }
+      function le32(o) { return (data[o] | (data[o + 1] << 8) | (data[o + 2] << 16) | (data[o + 3] << 24)) >>> 0; }
+      if (data.length >= 24 && data.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' &&
+          data.subarray(12, 16).toString('ascii') === 'IHDR') {
+        return {format:'png', width:data.readUInt32BE(16), height:data.readUInt32BE(20)};
+      }
+      if (data.length >= 4 && data[0] === 0xFF && data[1] === 0xD8) {
+        var at = 2;
+        while (at + 4 <= data.length) {
+          if (data[at] !== 0xFF) return null;
+          while (at < data.length && data[at] === 0xFF) at++;
+          if (at >= data.length) return null;
+          var marker = data[at++];
+          if (marker === 0xD9 || marker === 0xDA) return null;
+          if (marker === 0x01 || (marker >= 0xD0 && marker <= 0xD7)) continue;
+          if (at + 2 > data.length) return null;
+          var len = be16(at);
+          if (len < 2 || at + len > data.length) return null;
+          if (marker >= 0xC0 && marker <= 0xCF && marker !== 0xC4 && marker !== 0xC8 && marker !== 0xCC) {
+            if (len < 8) return null;
+            return {format:'jpeg', height:be16(at + 3), width:be16(at + 5)};
+          }
+          at += len;
+        }
+        return null;
+      }
+      if (data.length >= 10 && (data.subarray(0, 6).toString('ascii') === 'GIF87a' ||
+          data.subarray(0, 6).toString('ascii') === 'GIF89a')) {
+        return {format:'gif', width:le16(6), height:le16(8)};
+      }
+      if (data.length >= 20 && data.subarray(0, 4).toString('ascii') === 'RIFF' &&
+          data.subarray(8, 12).toString('ascii') === 'WEBP') {
+        var chunk = data.subarray(12, 16).toString('ascii');
+        if (chunk === 'VP8 ' && data.length >= 30)
+          return {format:'webp', width:le16(26) & 0x3fff, height:le16(28) & 0x3fff};
+        if (chunk === 'VP8L' && data.length >= 25) {
+          var bits = le32(21);
+          return {format:'webp', width:1 + (bits & 0x3fff), height:1 + ((bits >>> 14) & 0x3fff)};
+        }
+        if (chunk === 'VP8X' && data.length >= 30) {
+          return {format:'webp',
+            width:1 + (data[24] | (data[25] << 8) | (data[26] << 16)),
+            height:1 + (data[27] | (data[28] << 8) | (data[29] << 16))};
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
   function startMediaDownload(R, p, service, info, chatType, voiceCache) {
     var fs = process.getBuiltinModule('node:fs');
     var path = process.getBuiltinModule('node:path');
@@ -257,17 +330,26 @@ const COMMON_JS: &str = r#"
     var crypto = process.getBuiltinModule('node:crypto');
     if (!fs || !path || !os || !crypto) throw new Error('voice file helpers unavailable');
     var root = fs.realpathSync(os.tmpdir());
-    var image = info.pic_type === 1001 || info.pic_type === 1000;
+    var format = typeof info.format === 'string' ? info.format : null;
+    var image = imageExtension(format) !== null;
+    var extension = image ? imageExtension(format) : null;
     var windows = process.platform === 'win32';
     var samePath = function (left, right) { return windows ? left.toLowerCase() === right.toLowerCase() : left === right; };
     var cacheFile = null;
     // Register the exact host-selected cache target before dispatch, never trust a callback-selected path.
+    // QQ's Documents/Tencent Files directory may be a junction; bind the registered basename to its real parent.
     if (image && typeof service.getRichMediaFilePathForGuild === 'function') {
-      cacheFile = service.getRichMediaFilePathForGuild({md5HexStr:info.md5,fileName:info.md5+'.png',
+      var cacheName = info.md5 + '.' + extension;
+      var rawCacheFile = service.getRichMediaFilePathForGuild({md5HexStr:info.md5,fileName:cacheName,
         elementType:2,elementSubType:0,thumbSize:0,needCreate:true,downloadType:1,file_uuid:''});
-      if (typeof cacheFile !== 'string' || !path.isAbsolute(cacheFile) || cacheFile !== path.normalize(cacheFile) ||
-          (windows && !/^[a-zA-Z]:[\\/]/.test(cacheFile)) || !samePath(path.basename(cacheFile),info.md5+'.png') ||
-          !samePath(fs.realpathSync(path.dirname(cacheFile)),path.dirname(cacheFile))) throw new Error('image cache path shape');
+      if (typeof rawCacheFile !== 'string' || !path.isAbsolute(rawCacheFile) ||
+          rawCacheFile !== path.normalize(rawCacheFile) ||
+          (windows && !/^[a-zA-Z]:[\\/]/.test(rawCacheFile)) ||
+          !samePath(path.basename(rawCacheFile),cacheName)) throw new Error('image cache path shape');
+      var cacheParent = fs.realpathSync(path.dirname(rawCacheFile));
+      if (typeof cacheParent !== 'string' || !path.isAbsolute(cacheParent) ||
+          (windows && !/^[a-zA-Z]:[\\/]/.test(cacheParent))) throw new Error('image cache path shape');
+      cacheFile = path.join(cacheParent, cacheName);
     }
     // The PTT path comes from the already matched wrapper element. The pilot
     // uses .amr for incoming voice and .silk for self-sent private/group voice.
@@ -289,7 +371,7 @@ const COMMON_JS: &str = r#"
       }
     }
     var directory = fs.mkdtempSync(path.join(root, 'caligo-media-'));
-    var file = path.join(directory, image ? 'image.png' : 'voice.silk');
+    var file = path.join(directory, image ? 'image.' + extension : 'voice.silk');
     function pttCallbackPath(value) {
       if (!pilot9936 || image || !voiceCache) return false;
       if (typeof value !== 'string' || !path.isAbsolute(value) || value !== path.normalize(value) ||
@@ -313,15 +395,22 @@ const COMMON_JS: &str = r#"
       }
       if (!path.isAbsolute(result.filePath)) return null;
       var normalized = path.normalize(result.filePath);
-      return samePath(normalized,file) ? file :
-        (cacheFile && samePath(normalized,cacheFile) ? cacheFile : null);
+      var canonical = normalized;
+      try {
+        canonical = path.join(fs.realpathSync(path.dirname(normalized)), path.basename(normalized));
+      } catch (_) {}
+      if (samePath(normalized,file) || samePath(canonical,file)) return file;
+      if (cacheFile && (samePath(canonical,cacheFile) || samePath(normalized,cacheFile))) return cacheFile;
+      return null;
     }
     function cachedSelfChat(result, sourceFile) {
-      // The hash-verified pilot reports null for these self-sent private/group cached PNG shapes.
-      // Identity comes from the preceding scoped message/element readback; paths remain pre-registered.
-      return pilot9936 && image && (chatType === 1 || chatType === 2) && info.pic_type === 1000 &&
-        info.sender_uin === p.scope.account && result && result.chatType === null &&
-        cacheFile !== null && sourceFile === cacheFile;
+      // The hash-verified pilot reports null for self-sent private/group cached image callbacks.
+      // Identity is already bound to the exact stored message/element and format-specific md5 path.
+      if (!(pilot9936 && image && (chatType === 1 || chatType === 2) &&
+        info.sender_uin === p.scope.account &&
+        result && result.chatType === null && cacheFile !== null && sourceFile === cacheFile)) return false;
+      // PNG picType 1001 was not part of the observed 1000 null-chat shape and stays strict.
+      return format !== 'png' || info.pic_type === 1000;
     }
     function cachedVoice(result, sourceFile) {
       return !image && result && result.chatType === null && result.fileErrCode === '0' &&
@@ -423,9 +512,11 @@ const COMMON_JS: &str = r#"
         if (fs.fstatSync(descriptor).size !== info.size ||
             crypto.createHash('md5').update(data).digest('hex') !== info.md5) throw new Error('voice output integrity');
         if (image) {
-          if (data.length < 33 || data.subarray(0,16).toString('hex') !== '89504e470d0a1a0a0000000d49484452' ||
-              data.readUInt32BE(16) !== info.width || data.readUInt32BE(20) !== info.height) throw new Error('image output format');
-          finish(p, {kind:'image_download',data:{info:info,png_hex:data.toString('hex')}});
+          var header = imageInspectHeader(data);
+          if (!header || header.format !== format ||
+              header.width !== info.width || header.height !== info.height)
+            throw new Error('image output format');
+          finish(p, {kind:'image_download',data:{info:info,image_hex:data.toString('hex')}});
         } else {
           if (data.subarray(0,9).toString('ascii') !== '#!SILK_V3' &&
               !(data[0] === 2 && data.subarray(1,10).toString('ascii') === '#!SILK_V3')) throw new Error('voice output format');
@@ -608,6 +699,15 @@ pub fn build_profile_query_start_js(
           !R.listener || typeof R.listener.onRichMediaDownloadComplete !== 'function' ||
           typeof process.getBuiltinModule !== 'function')) return terminal(p, 'unsupported');
       if (imageDownload && R.voiceDownload) return terminal(p, 'rejected', 409, 'media download already in flight');
+      var imageFormat = args.format;
+      var selfSent = args.senderUin === scope.account;
+      if (imageExtension(imageFormat) === null) return terminal(p, 'unsupported');
+      var formatCaps = selfSent
+        ? (R.imageOutbound && R.imageOutbound[args.chatType])
+        : (R.imageInbound && R.imageInbound[args.chatType]);
+      var formatAllowed = Array.isArray(formatCaps)
+        ? formatCaps.indexOf(imageFormat) >= 0 : imageFormat === 'png';
+      if (!formatAllowed) return terminal(p, 'unsupported');
       settle(imageService.getMsgsByMsgId({chatType:args.chatType,peerUid:args.peerUid,guildId:''}, [args.msgId]), p, function(value) {
         if (R.stopped || R.queryPending.get(requestId) !== p || p.status !== 'pending' || Date.now() >= p.deadline) return;
         if (value && (value.result !== 0 || (Array.isArray(value.msgList) && value.msgList.length === 0))) {
@@ -631,13 +731,13 @@ pub fn build_profile_query_start_js(
           return;
         }
         var pic = element.picElement;
-        if ((pic.picType !== 1001 && !(m.senderUin === scope.account && pic.picType === 1000)) || pic.picSubType !== 0) {
+        if (!imagePicTypeAllowed(imageFormat, pic.picType, selfSent) || pic.picSubType !== 0) {
           terminal(p, 'rejected', 404, 'image message unavailable');
           return;
         }
         var size = pic.fileSize;
         if (typeof size === 'string' && /^[1-9][0-9]{0,7}$/.test(size)) size = Number(size);
-        if (!Number.isInteger(size) || size < 33 || size > args.maxBytes ||
+        if (!Number.isInteger(size) || size < imageMinBytes(imageFormat) || size > args.maxBytes ||
             !Number.isInteger(pic.picWidth) || pic.picWidth < 1 || pic.picWidth > 32768 ||
             !Number.isInteger(pic.picHeight) || pic.picHeight < 1 || pic.picHeight > 32768 ||
             pic.picWidth * pic.picHeight > 100000000 || typeof pic.md5HexStr !== 'string' ||
@@ -647,7 +747,7 @@ pub fn build_profile_query_start_js(
         }
         var info = {chat_type:args.chatType,peer_uid:args.peerUid,sender_uin:args.senderUin,
           message_id:args.msgId,element_id:args.elementId,size:size,md5:pic.md5HexStr.toLowerCase(),
-          width:pic.picWidth,height:pic.picHeight,pic_type:pic.picType};
+          width:pic.picWidth,height:pic.picHeight,pic_type:pic.picType,format:imageFormat};
         if (typeof pic.fileUuid === 'string' && pic.fileUuid.length > 0 && pic.fileUuid.length <= 256)
           info.file_uuid = pic.fileUuid;
         if (!imageDownload) { finish(p, {kind:'image_info',data:info}); return; }

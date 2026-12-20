@@ -165,6 +165,20 @@ pub trait HostAdapter {
     fn supports_image(&self, _chat_type: u32) -> bool {
         false
     }
+    /// Per-direction/per-chat image format admission. Synthetic adapters that
+    /// only implement `supports_image` keep the legacy PNG-only contract.
+    fn image_capabilities(&self) -> caligo_model::image::ImageCapabilities {
+        let mut capabilities = caligo_model::image::ImageCapabilities::default();
+        if self.supports_image(1) {
+            capabilities.private_inbound = vec![caligo_model::image::ImageFormat::Png];
+            capabilities.private_outbound = vec![caligo_model::image::ImageFormat::Png];
+        }
+        if self.supports_image(2) {
+            capabilities.group_inbound = vec![caligo_model::image::ImageFormat::Png];
+            capabilities.group_outbound = vec![caligo_model::image::ImageFormat::Png];
+        }
+        capabilities
+    }
     fn supports_video(&self, _chat_type: u32) -> bool {
         false
     }

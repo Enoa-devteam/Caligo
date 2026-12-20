@@ -285,6 +285,53 @@ fn silk_encoder_converts_audio_and_requires_configuration() {
 }
 
 #[test]
+fn silk_encoder_accepts_bounded_wav_and_ogg_bytes() {
+    let root = temp_root("silk-encoder-bytes");
+    let stop = StopToken::default();
+    let runner = Arc::new(FakeRunner {
+        mode: FakeMode::Normal,
+    });
+    let configuration = config(&root);
+    let media = MediaTool::with_runner_for_tests(configuration.clone(), runner.clone()).unwrap();
+    assert!(matches!(
+        media.container_bytes_to_silk(b"RIFFfakeWAVE", &stop),
+        Err(MediaError::ToolUnavailable(_))
+    ));
+    let encoder = root.join("fake-silk.exe");
+    let mut configuration = configuration;
+    configuration.silk_encoder = Some(declaration(&encoder, b"fixture encoder"));
+    let media = MediaTool::with_runner_for_tests(configuration.clone(), runner).unwrap();
+    for bytes in [&b"RIFFfakeWAVE"[..], &b"OggSfixture"[..]] {
+        let encoded = media.container_bytes_to_silk(bytes, &stop).unwrap();
+        assert_eq!(encoded.format, "silk");
+        assert!(encoded.bytes.starts_with(b"\x02#!SILK_V3"));
+    }
+    for bad in [&b""[..], &b"RIFFxxxxNOPE"[..], &b"Ogg"[..], &b"not audio"[..]] {
+        assert!(matches!(
+            media.container_bytes_to_silk(bad, &stop),
+            Err(MediaError::InvalidInput(_))
+        ));
+    }
+    let stopped = StopToken::default();
+    stopped.stop();
+    assert!(matches!(
+        media.container_bytes_to_silk(b"RIFFfakeWAVE", &stopped),
+        Err(MediaError::Stopped)
+    ));
+    let mut limited_config = configuration;
+    limited_config.max_input_bytes = 8;
+    let limited =
+        MediaTool::with_runner_for_tests(limited_config, Arc::new(FakeRunner { mode: FakeMode::Normal }))
+            .unwrap();
+    assert!(matches!(
+        limited.container_bytes_to_silk(b"RIFFfakeWAVE", &stop),
+        Err(MediaError::FileTooLarge { .. })
+    ));
+    assert!(fs::read_dir(root.join("jobs")).unwrap().next().is_none());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn timeout_output_limit_and_exit_failure_are_preserved() {
     let root = temp_root("failures");
     let input = root.join("input.local");

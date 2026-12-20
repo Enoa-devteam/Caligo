@@ -1356,3 +1356,205 @@ Stella/1694717255），一次准入 attach、`login_ok=true`，目标登记群
   （文件最终 update 直接触发精确回读、回读成立即收敛，不以偶发 Promise 延迟否定
   已持久消息），证据包 `feat008-n6c-file-field3-20261219`。
 - 所有失败代次保持 bridge 保留、不重接；历史包仅本机 ignored 保存。
+
+## 2026-12-19 N6b 非 PNG 图片格式离线切片（issue #27，现场待验收）
+
+### 固定格式清单与 wrapper 证据
+
+固定普通图片准入清单为 **PNG / JPEG / GIF / WebP**。证据来自固定私有参考
+`7cf025f` 的静态合同与类型定义（只读，不引入参考代码或新依赖）：
+
+- `packages/snowcat-core/types/msg.ts`：`PicType` 定义 `NEWPIC_JPEG=1000`、
+  `NEWPIC_PNG=1001`、`NEWPIC_WEBP=1002`、`NEWPIC_PROGERSSIV_JPEG=1003`、
+  `NEWPIC_GIF=2000`；`NEWPIC_APNG=2001`、`NEWPIC_SHARPP=1004`、
+  `NEWPIC_BMP=1005` 不在本轮准入清单，继续显式拒绝。
+- `packages/snowcat-core/helper/msg.ts`：发送参考默认 `NEWPIC_JPEG=1000`，
+  当前主动映射为 `gif -> 2000`；Caligo 依检测到的真实 magic 选择扩展名与
+  `picType`（PNG/JPEG 发送 `1000`，GIF `2000`，WebP `1002`），不信任文件名。
+- `packages/snowcat-image-size`：JPEG/GIF/WebP 尺寸解析器形态；Caligo 以纯
+  Rust 有界结构校验实现，不调用外部程序或网络。
+
+### 实现与边界
+
+- **校验/模型**：`image.rs` 限定单文件 ≤128 KiB、边长 ≤32768、像素积 ≤1e8；
+  PNG 复用原 chunk/CRC/IHDR/IDAT/IEND 校验，JPEG 校验 SOI/SOF/SOS/EOI 与
+  尾随数据，GIF 校验头/扩展/图像块/终止符与子块边界，WebP 校验 RIFF 长度、
+  已知块与 VP8/VP8L/VP8X 尺寸；APNG/动画 WebP 与 BMP/TIFF/SVG 等显式
+  `UnsupportedFormat`。`ImageInfo`/`ImageUpload` 携带 `format`（旧记录默认
+  PNG），`ImageDownload` 返回 `image_hex` 并按格式校验字节/尺寸/格式。
+- **按方向/格式独立准入**：新增 `BridgeMsg::ImageCapabilities`（私聊/群聊 ×
+  入站/出站 × 四格式）；缺省 advertisement 仅保留旧 PNG 合同。D8 入站按
+  `picType` 推导格式并拒绝未准入格式；D9 发送、查询回读与 daemon 事件/查询
+  分别按方向与格式门控。未准入或未验格式返回显式 `1404`，不走文本回退。
+- **上传/发送/下载**：`upload_image` 接受四格式 Base64 与 `caligo-upload` 引用；
+  坏文件/坏 Base64/过大 `1400`、不支持格式 `1404`、容量满 `1440`、未知/过期/
+  跨账号 `1404`；资源仍为账号隔离 8 个/1 MiB/10 分钟 TTL。发送脚本按检测格式
+  生成 `<md5>.<ext>` 缓存名与元素 `picType`；查询/下载缓存与临时文件同样按
+  格式扩展名，输出校验字节/尺寸/md5；现场 release2 修正为自发送缓存回调
+  在精确消息/元素/格式/md5 路径绑定下允许 `chatType=null`，PNG `picType=1001`
+  仍保持严格。`get_image` 返回 `image.<ext>` 与原始
+  字节，失败仍映射 `1440/1404/1501`。
+- **离线回归**：model 31/31、core lib 101/101、bridge lib 111/111；
+  `wrapper_image_formats` 5/5（D8 入站 4 格式 × 2 会话 × 5 正例、D9 出站同
+  维度 5 正例、格式/会话独立准入负例、坏文件/坏格式/超时/缺失/未准入显式失败、
+  查询下载四格式正例与失败码）；`wrapper_image_contract` 5/5、
+  `wrapper_image_send` 3/3、`wrapper_media_result` 2/2、
+  `capability_query_lab` 17/17、`wrapper_image_chain` 1/1；`./init.sh -Mode all`
+  PASS（docs 15 live docs/764 links，default 576 passed/74 suites，research 636
+  passed/74 suites，0 failed；日志 `target-harness/init-all-image-formats.log`）。
+- **未闭合**：真实 QQ 私聊/群聊各格式 5 正例、实际渲染与缓存行为、真实超时/
+  过期/原生资源寿命仍待现场窗口；未验格式继续拒绝；现场结果见下节，
+  issue #27 已关闭，`feat-008` 因依赖 feat-006/feat-005 仍 in-progress 而保持 in-progress。
+
+## 2026-12-19 N6b 非 PNG 图片格式现场验收（release2 / 提交 e79c1f2）
+### 目标与环境
+- 发送账号：`1694717255`（Stella）；私聊目标：`3089665724`（〈Ain〉）；登记群：`629933025`。
+- 新 QQ 主根：PID `9840`（UTC `2026-12-19T08:56:08.1520516Z`），`preflight.ps1` PASS
+  （固定 9.9.36-53644 manifest/模块哈希/PE 审计/唯一 Environment，无可见主窗口但
+  模块/登录确认），一次准入 attach PASS，`login_ok=true`。
+- 构建：`source_head=e79c1f2`（release2 修复目录联接缓存路径校验），
+  `caligo.exe` SHA-256 `FE71CFAC7E09AEEF98766DDB9F770CAAAA067D11A507702AEE0045BCF6F2BE09`，
+  `caligo_bridge.dll` SHA-256 `9836068B4B6B15F3A80E043EDB2341E8C097710622BAAC65FF23B4B2D3D2A4FF`。
+- 证据包：ignored `local-evidence/feat008-n6b-image-formats-field2-20261219/`。
+
+### 正例（30/30，上传与消息结果分开记录）
+- JPEG：私聊 5/5（message_id `1/3/4/8/12`），群聊 5/5（`15/17/19/24/26`）。
+- GIF：私聊 5/5（`29/31/33/37/39`），群聊 5/5（`40/41/43/44/46`）。
+- WebP：私聊 5/5（`47/49/50/52/53`），群聊 5/5（`56/58/63/68/70`）。
+- 每条均先 `upload_image`（`format/size/sha256/width/height/TTL` 匹配），再单次发送；
+  `get_msg` 全为 `image` 段且 `file` 为 `caligo-image:<account>:<id>`，原生 `file_id`
+  30/30 非空；`get_image` 返回 `image.jpg` / `image.gif` / `image.webp`，解码字节、
+  MD5、`file_size` 与发送前原始字节一致（下载 187.9–313.7ms，发送约 7.3–9.9s）。
+- 每条后 `delete_image_upload` 成功释放容量；会话结束 `get_login_info` 正常。
+
+### 负例（14/14）、TTL 与容量
+- 坏 Base64、截断 JPEG、超大图：`1400`；不支持 BMP 上传/发送：`1404`；
+  混合文本+图片：`1400`；未知上传 id：`1404`。
+- 上传后删除再发送：`1404`，再次删除：`1404`；未知 `get_image` token：
+  显式 `1440 图片文件标识不存在`（原始 runner 误期望 1400，现场复核为 1440）。
+- 文件保留 10 分钟 TTL 到期后发送与删除均 `1404`；8 资源占满后第 9 个上传 `1440`
+  且清理成功。
+- 未验格式继续显式拒绝，无丢段/无文本回退。
+
+### soak 与停止边界
+- soak 1081s：107/107 login、214/214 version/status probe、0 失败；1 次 core
+  kill/restart 0.18s 恢复、journal 前缀保持；control stop exit 0、bridge 保留、
+  QQ 响应、进程增长有界，`overall=pass`。
+
+### 历史失败代次与修复
+- PID `34688`（release1 `373e385`）：JPEG/GIF/WebP 私聊/群聊各 1 条发送与 `get_msg`
+  成功（8 个快负例通过），但 `get_image` 全部 `1440`；根因是 QQ 图片缓存目录
+  `C:\Users\Vegetable\Documents\Tencent Files` 指向 `E:\TencentData\Tencent Files`
+  的目录联接，查询脚本要求 `realpath(parent)` 等于原始父路径而拒绝。修复 `e79c1f2`
+  按真实父目录规范化预登记缓存路径，并接受联接路径/真实路径指向同一缓存文件；
+  junction 回归通过。失败包保留在 `local-evidence/feat008-n6b-image-formats-field-20261219/`。
+
+### 边界
+- 本轮现场覆盖自发送上传/发送/`get_msg`/`get_image` 与负例/TTL/容量/soak；
+  非 PNG 真实异号入站、QQ 客户端目视渲染与人为网络超时未在此轮强制覆盖。
+- issue #27 已关闭；`feat-008` 的 done_criteria 证据均已闭合，但依赖
+  `feat-006` 仍 in-progress，按 `check-docs` 规则状态保持 in-progress；未把发送成功或上传成功单独当作完整验收。
+
+## 2026-12-20 N6c OneBot 语音 record 接受 WAV/OGG 并自动编码 SILK（issue #29，离线实现）
+
+### 实现边界
+- `record.data.file` 在既有腾讯前缀 SILK v3 的 `base64://` 行为之外，识别
+  `RIFF....WAVE` 与 `OggS` 输入；按配置的 `silk_encoder` 在私有任务目录内转码为
+  有界腾讯 SILK v3，再走既有语音发送、能力门控、发送回执与持久 `get_msg` 路径。
+- 输入上限 4 MiB 且受本机 `max_input_bytes` 限制；中间 PCM 与编码输出受本机
+  `max_output_bytes` 限制，编码结果还必须满足 128 KiB/50 封装包发送上限。
+- 缺编码器 `1404`；坏 Base64/坏 magic/超大输入 `1400`；超时或停止 `1501`；
+  工具失败/坏输出 `1502`；编码输出超限 `1404`。转码失败不派发、不假成功；
+  转码成功仍须等待 native 回执和持久 `get_msg` 投影。
+
+### 离线验证
+- `cargo test -p caligo-core --test media_tool_lab --test voice_record_transcode_lab --locked --offline --target-dir target-harness`：
+  `media_tool_lab` 10 passed / 1 ignored；`voice_record_transcode_lab` 2 passed
+  （WAV/OGG × 私聊/群聊各 5 即 20 个正例均匹配精确回执与 `get_msg`；坏输入、
+  超大、缺工具、超时、停止、工具失败、坏输出、输出超限与未声明能力反例均无派发）。
+  该组测试使用 fake process runner，只证明本地合同，不构成 QQ 现场验收。
+- 真实工具冒烟：`caligo-media --config ... wav-silk/ogg-silk` 将本机样本转为
+  470 B / 581 B 腾讯前缀 SILK，任务目录保持为空。
+
+### 现场验收
+- 现场结果见下节：真实 QQ 私聊/群聊 WAV/OGG 各 5 正例、16 个反例、受控 core
+  重启与 journal 保持均通过；issue #29 已关闭，`feat-008` 因依赖链
+  feat-006 → feat-005 仍 in-progress 而保持 in-progress。
+
+## 2026-12-20 N6c OneBot 语音 record WAV/OGG 自动编码现场验收（issue #29，通过）
+
+### 目标与环境
+- 发送账号：`1694717255`（Stella）；私聊目标：`3089665724`（〈Ain〉）；登记群：
+  `1060875482`（Entropy Studio）。
+- 新 QQ 主根：PID `28764`（UTC `2026-12-20T08:59:04.5613520Z`），
+  `preflight.ps1` PASS（固定 9.9.36-53644 manifest/模块哈希/PE 审计/唯一 Environment），
+  一次准入 attach PASS，`login_ok=true`。
+- 构建：`source_head=d21b48f`（release2：`4c33b73` 自动编码 + `d21b48f` 语音缓存路径
+  realpath 规范化）；`caligo.exe` SHA-256
+  `14389F42CDC0BCAA7F402BAF209A5C92C4676062F3949580B0A9BE3AB03BE9BA`，
+  `caligo_bridge.dll` SHA-256
+  `C5AC361B996F3D704A012D4ECE3E743DC518D1BFDBD66CCAC13E929D56EB86FD`。
+- 证据包：ignored `local-evidence/feat008-n6c-voice-record-field-20261220c/`；
+  汇总 `field-voice-summary.private.json`（`overall=pass`）、逐条
+  `field-voice-send.private.json`、阶段 `field-voice-phases.private.json`。
+- 发送前只读 `get_group_member_info(group=1060875482, user=1694717255)`：
+  `shut_up_timestamp=0`，群成员门通过。
+
+### 正例（20/20，WAV/OGG × 私聊/群聊各 5）
+- 私聊 WAV 5/5：message_id `1/3/12/13/19`。
+- 私聊 OGG 5/5：message_id `21/24/27/29/33`。
+- 群聊 WAV 5/5：message_id `34/36/37/38/40`。
+- 群聊 OGG 5/5：message_id `41/42/43/44/46`。
+- 每条均为单次 `send_private_msg`/`send_group_msg`：HTTP `ok/0`；`get_msg`
+  验证 `message_type`、发送者账号、单 `record` 段及 `file` token
+  `caligo-voice:1694717255:<id>`；`get_record` 返回 `voice.silk`，`file_size`、
+  腾讯 SILK 头、字节/MD5/SHA-256 与独立 `caligo-media` 编码出的预期 SILK 完全一致。
+  转码成功未单独当作发送成功；每条仍需 native 回执与持久 `get_msg` 投影。
+- 发送耗时约 6.5–9.9 秒（QQ `update` 回调延迟），20/20 均在 30 秒发送预算内完成。
+
+### 反例（16/16，均无派发/无新消息）
+- 普通反例 10/10：坏 Base64 `1400`、坏 magic `1400`、空内容 `1400`、路径输入
+  `1400`、URL 输入 `1400`、损坏 WAV 工具失败 `1502`、超 4 MiB 输入 `1400`、
+  编码输出超 128 KiB 发送上限 `1404`、文本与语音混段 `1400`、非法目标 `1400`。
+- 缺编码器可执行文件 2/2：将配置的 `rust-silk-encode.exe` 改名后，WAV/OGG
+  分别返回 `1404 未配置或不可用语音编码器`，消息存储不变。
+- 缺编码器配置 2/2（受控 core 重启）：换用无 `silk_encoder` 配置的重启后
+  WAV/OGG 均返回 `1404 未配置语音编码器`；恢复 3.5 秒，bridge 保持映射、login
+  恢复、journal 前缀保持，重启前最后一条正例 `get_msg 46` 仍匹配。
+- 超时 2/2：首版 `timeout_ms=1` 导致 daemon 启动自检 `--version` 先超时并正确
+  拒绝启动；改为 `timeout_ms=1000` 并以 73 秒大 WAV/OGG 验证（启动约 0.1–0.2 秒、
+  编码约 3 秒），启动成功后在发送阶段超时，WAV/OGG 分别返回
+  `1501 语音转码超时或已停止`（约 1.27 秒 / 1.39 秒），outbound 消息数保持 20。
+- 全部反例后 outbound 消息数保持 20，journal 消息记录总数保持 47；失败请求未
+  进入派发或产生假成功。
+
+### 重启与停止
+- 初次 attach 后受控 core 崩溃/重启（缺编码器配置）恢复 3.5 秒；journal 前缀
+  SHA-256 保持；bridge 重连并恢复 login。
+- 超时阶段初次 daemon 起动失败后，在同一已映射 bridge/同一 journal 上以修正配置
+  补跑成功；运行 4.32 秒恢复、journal 前缀保持。
+- 最终正常停止：daemon exit 0、HTTP 端口关闭、bridge 保留、QQ PID `28764`
+  响应正常、无残留 caligo 进程；QQ 客户端人工播放/目视未在本轮强制确认。
+
+### 历史失败代次与修复
+- PID `2464`（release1 / 提交 `4c33b73`）：首条 WAV 转码成功到达 bridge，但返回
+  `1502 native send rejected: native code 3`，bridge 诊断
+  `invalid_voice_storage_path`；根因是 QQ 语音缓存父目录存在 junction/realpath
+  差异，`qq_voice_send.js` 仍做严格字符串相等。修复提交 `d21b48f`：接受对象/路径
+  返回并规范化 `realpath(parent)`，保留绝对路径/basename/文件身份检查；新增
+  junction 与对象返回回归（`wrapper_send` 17/17、`wrapper_voice_cookie` 2/2、
+  `wrapper_media_result` 2/2、`wrapper_result_capacity` 1/1）。失败包
+  `local-evidence/feat008-n6c-voice-record-field-20261220/`。
+- PID `12808`（release2 / 提交 `d21b48f`）：5 条私聊 WAV 全部通过，群 `629933025`
+  首条 WAV 返回 `1501`（约 9.98 秒），`ReceiptAudit` 为
+  `send_result_ambiguous=120`；只读续查未发现该群语音落库（ID 9–15 不存在，
+  ID 8 为群内其他成员文本），未证明 `120` 语义；操作员改用群 `1060875482`。
+  runner 增加群成员禁言只读门与私聊优先顺序。失败包
+  `local-evidence/feat008-n6c-voice-record-field-20261220b/`。
+
+### 边界
+- 本轮未由操作者确认 QQ 客户端播放/渲染；未解析群 `629933025` 的
+  `send_result_ambiguous=120` 语义；未做网络故障注入（仅做编码器超时）。
+- issue #29 已关闭；`feat-008` 的 done_criteria 证据已闭合，但依赖
+  `feat-006` → `feat-005` 仍 in-progress，按 `check-docs` 规则保持 in-progress；
+  未把转码成功或群切换当作未验证能力的替代证据。

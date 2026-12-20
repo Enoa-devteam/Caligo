@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use caligo_model::capability::{
     HostQuery, QueryCapability, QueryOutcome, QueryScope, MAX_QUERY_TIMEOUT_MS,
 };
+use caligo_model::image::{ImageCapabilities, ImageFormat};
 use caligo_model::ipc_v3::{CoreToBridgeMsg, CAPABILITY_QUERY_REVISION};
 
 pub const QUERY_CAPACITY: usize = 32;
@@ -29,6 +30,7 @@ struct State {
     send_group_voice: bool,
     send_private_image: bool,
     send_group_image: bool,
+    image_capabilities: Option<ImageCapabilities>,
     send_private_reply: bool,
     send_group_reply: bool,
     send_group_mention: bool,
@@ -73,6 +75,7 @@ impl CapabilityBroker {
         state.send_group_voice = false;
         state.send_private_image = false;
         state.send_group_image = false;
+        state.image_capabilities = None;
         state.send_private_reply = false;
         state.send_group_reply = false;
         state.send_group_mention = false;
@@ -101,6 +104,7 @@ impl CapabilityBroker {
             state.send_group_voice = false;
             state.send_private_image = false;
             state.send_group_image = false;
+            state.image_capabilities = None;
             state.send_private_reply = false;
             state.send_group_reply = false;
             state.send_group_mention = false;
@@ -191,9 +195,72 @@ impl CapabilityBroker {
 
     pub(crate) fn supports_image(&self, scope: &QueryScope, chat_type: u32) -> bool {
         let state = self.state.lock().unwrap();
-        state.scope.as_ref() == Some(scope) && match chat_type {
-            1 => state.send_private_image, 2 => state.send_group_image, _ => false,
+        if state.scope.as_ref() != Some(scope) {
+            return false;
         }
+        if let Some(capabilities) = state.image_capabilities.as_ref() {
+            return !capabilities.outbound(chat_type).is_empty();
+        }
+        match chat_type {
+            1 => state.send_private_image,
+            2 => state.send_group_image,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn advertise_image_capabilities(
+        &self,
+        epoch: u64,
+        scope: &QueryScope,
+        capabilities: ImageCapabilities,
+    ) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if epoch != state.epoch
+            || state.scope.as_ref() != Some(scope)
+            || scope.validate().is_err()
+            || !capabilities.validate()
+        {
+            return false;
+        }
+        state.image_capabilities = Some(capabilities);
+        true
+    }
+
+    pub(crate) fn supports_outbound_image(
+        &self,
+        scope: &QueryScope,
+        chat_type: u32,
+        format: ImageFormat,
+    ) -> bool {
+        let state = self.state.lock().unwrap();
+        if state.scope.as_ref() != Some(scope) {
+            return false;
+        }
+        if let Some(capabilities) = state.image_capabilities.as_ref() {
+            return capabilities.allows_outbound(chat_type, format);
+        }
+        format == ImageFormat::Png
+            && match chat_type {
+                1 => state.send_private_image,
+                2 => state.send_group_image,
+                _ => false,
+            }
+    }
+
+    pub(crate) fn supports_inbound_image(
+        &self,
+        scope: &QueryScope,
+        chat_type: u32,
+        format: ImageFormat,
+    ) -> bool {
+        let state = self.state.lock().unwrap();
+        if state.scope.as_ref() != Some(scope) {
+            return false;
+        }
+        if let Some(capabilities) = state.image_capabilities.as_ref() {
+            return capabilities.allows_inbound(chat_type, format);
+        }
+        format == ImageFormat::Png && matches!(chat_type, 1 | 2)
     }
 
     pub(crate) fn supports_reply(&self, scope: &QueryScope, chat_type: u32) -> bool {
@@ -401,6 +468,7 @@ impl CapabilityBroker {
             state.send_group_voice = false;
             state.send_private_image = false;
             state.send_group_image = false;
+            state.image_capabilities = None;
             Self::drain(&mut state);
         }
     }

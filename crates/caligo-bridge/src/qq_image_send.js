@@ -5,12 +5,25 @@ function (args) {
   if (!R || R.stopped || !/^[1-9][0-9]{0,19}$/.test(args.account) || R.voiceAccount !== args.account)
     return failure('image_profile_unavailable');
   const chatType = args.chatType;
+  const formatSpec = {
+    png: {extension:'png', picType:1000},
+    jpeg: {extension:'jpg', picType:1000},
+    gif: {extension:'gif', picType:2000},
+    webp: {extension:'webp', picType:1002}
+  }[args.format];
   if ((chatType !== 1 && chatType !== 2) ||
       !/^[1-9][0-9]{0,19}$/.test(args.peerUin) || (chatType === 1 && args.peerUin === args.account) ||
       !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(args.requestId) ||
       !Number.isInteger(args.wireSeq) || args.wireSeq <= 0 ||
-      !Number.isInteger(args.timeoutMs) || args.timeoutMs <= 0)
+      !Number.isInteger(args.timeoutMs) || args.timeoutMs <= 0 ||
+      !formatSpec || args.extension !== formatSpec.extension || args.picType !== formatSpec.picType ||
+      !Number.isInteger(args.width) || args.width < 1 || args.width > 32768 ||
+      !Number.isInteger(args.height) || args.height < 1 || args.height > 32768 ||
+      args.width * args.height > 100000000 || typeof args.image !== 'string')
     return failure('invalid_image_request');
+  const outbound = R.imageOutbound && (chatType === 1 ? R.imageOutbound[1] : R.imageOutbound[2]);
+  const outboundAllowed = Array.isArray(outbound) ? outbound.indexOf(args.format) >= 0 : args.format === 'png';
+  if (!outboundAllowed) return failure('image_format_unavailable');
   if (Object.hasOwn(R.sends, args.requestId) || Object.hasOwn(R.sendResults, args.requestId) ||
       Object.keys(R.sends).length >= 128 || Object.keys(R.sendResults).length >= 128)
     return failure('send_capacity_or_duplicate');
@@ -61,11 +74,14 @@ function (args) {
     const claim = guard.value(cookie);
     if (claim !== 'ok') return failure(claim);
 
-    const bytes = Buffer.from(args.png, 'hex');
+    const bytes = Buffer.from(args.image, 'hex');
+    if (bytes.length < 1 || bytes.length > 128 * 1024 || bytes.toString('hex') !== args.image)
+      return failure('invalid_image_request');
     const md5 = crypto.createHash('md5').update(bytes).digest('hex');
     const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
-    image = {size:bytes.length, md5, width:args.width, height:args.height, picType:1000};
-    const name = md5 + '.png';
+    image = {size:bytes.length, md5, width:args.width, height:args.height,
+      format:args.format, extension:args.extension, picType:args.picType};
+    const name = md5 + '.' + image.extension;
     const rawDest = R.ms.getRichMediaFilePathForGuild({
       md5HexStr:md5, fileName:name, elementType:2, elementSubType:0,
       thumbSize:0, needCreate:true, downloadType:1, file_uuid:''
@@ -93,9 +109,10 @@ function (args) {
       return failure('invalid_image_storage_path_absolute');
     if (!samePath(path.basename(dest), name)) {
       const base = path.basename(dest).toLowerCase();
-      const ext = path.extname(base);
+      const ext = path.extname(base).slice(1);
       return failure('invalid_image_storage_basename_' +
-        (base.startsWith(md5) ? 'md5' : 'other') + '_' + (ext === '.png' ? 'png' : 'other'));
+        (base.startsWith(md5) ? 'md5' : 'other') + '_' +
+        (['png', 'jpg', 'gif', 'webp'].indexOf(ext) >= 0 ? ext : 'other'));
     }
     const parent = path.dirname(dest);
     fs.mkdirSync(parent, {recursive:true});

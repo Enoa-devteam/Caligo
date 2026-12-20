@@ -235,6 +235,12 @@ pub enum BridgeMsg {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         group_file: bool,
     },
+    /// Per-direction, per-chat image format admission. Absence keeps the
+    /// legacy PNG-only contract for older bridges.
+    ImageCapabilities {
+        scope: QueryScope,
+        capabilities: crate::image::ImageCapabilities,
+    },
     QueryResult {
         request_id: String,
         scope: QueryScope,

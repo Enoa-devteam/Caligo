@@ -552,6 +552,41 @@ pub const D8_START_JS: &str = r"
     };
     var voiceAccount = typeof caligoVoiceAccount === 'string' ? caligoVoiceAccount : null;
     R.voiceAccount = voiceAccount;
+    var IMAGE_FORMATS = ['png', 'jpeg', 'gif', 'webp'];
+    var imageCapabilities = typeof caligoImageCapabilities === 'object' && caligoImageCapabilities ? caligoImageCapabilities : null;
+    var imageCapList = function (direction, chatType) {
+      if (!imageCapabilities) return ['png'];
+      if (chatType !== 1 && chatType !== 2) return [];
+      var list = imageCapabilities[(chatType === 1 ? 'private_' : 'group_') + direction];
+      if (!Array.isArray(list)) return [];
+      return list.filter(function (value) { return IMAGE_FORMATS.indexOf(value) >= 0; });
+    };
+    var imageFormatAllowed = function (direction, chatType, format) {
+      return IMAGE_FORMATS.indexOf(format) >= 0 && imageCapList(direction, chatType).indexOf(format) >= 0;
+    };
+    R.imageInbound = {1: imageCapList('inbound', 1), 2: imageCapList('inbound', 2)};
+    R.imageOutbound = {1: imageCapList('outbound', 1), 2: imageCapList('outbound', 2)};
+    var imageFormatFromInboundPicType = function (picType) {
+      if (picType === 1001) return 'png';
+      if (picType === 1000 || picType === 1003) return 'jpeg';
+      if (picType === 2000) return 'gif';
+      if (picType === 1002) return 'webp';
+      return null;
+    };
+    var imagePicTypeAllowed = function (format, picType, selfSent) {
+      if (format === 'png') return selfSent ? (picType === 1000 || picType === 1001) : picType === 1001;
+      if (format === 'jpeg') return picType === 1000 || picType === 1003;
+      if (format === 'gif') return picType === 2000;
+      if (format === 'webp') return picType === 1002;
+      return false;
+    };
+    var imageMinBytes = function (format) {
+      if (format === 'png') return 33;
+      if (format === 'jpeg') return 4;
+      if (format === 'gif') return 14;
+      if (format === 'webp') return 20;
+      return 1;
+    };
     // The pinned wrapper serializes absent numeric mention IDs as '0' and the optional NT UID as null.
     var emptyNumericMention = function (id) {
       return id === undefined || id === '' || (voiceAccount !== null && id === '0');
@@ -589,7 +624,9 @@ pub const D8_START_JS: &str = r"
         if (typeof size === 'string' && /^[1-9][0-9]{0,7}$/.test(size)) size = Number(size);
         R.imageShapes.push({source:src, chat:m.chatType === 1 ? 'private' : (m.chatType === 2 ? 'group' : 'other'),
           arity:m.elements.length === 1 ? 'single' : 'multiple', numeric_element_type:e.elementType === 2,
-          pic_type:p.picType === 1001 ? 'png' : (p.picType === 1000 ? 'default' : 'other'),
+          pic_type:p.picType === 1001 ? 'png' : (p.picType === 1000 ? 'default' :
+            (p.picType === 2000 ? 'gif' : (p.picType === 1002 ? 'webp' :
+            (p.picType === 1003 ? 'progressive_jpeg' : 'other')))),
           subtype:p.picSubType === 0 ? 'ordinary' : 'other',
           wire_strings_valid:['msgId','msgSeq','msgRandom','msgTime','guildId','peerUid','peerUin','senderUid','senderUin']
             .every(function (f) { return typeof m[f] === 'string'; }),
@@ -761,16 +798,34 @@ pub const D8_START_JS: &str = r"
                (m.chatType === 2 && m.peerUid === m.peerUin))))) {
             var pic = e.picElement, size = pic && pic.fileSize;
             if (typeof size === 'string' && /^[1-9][0-9]{0,7}$/.test(size)) size = Number(size);
-            if (t || !pic || typeof e.elementId !== 'string' || !/^[0-9]{1,128}$/.test(e.elementId) ||
-                !/[1-9]/.test(e.elementId) || (pic.picType !== 1001 && !(verifiedVoice && pic.picType === 1000)) || pic.picSubType !== 0 ||
-                !Number.isInteger(size) || size < 33 || size > 16777216 ||
+            var imageFormat = null;
+            if (pic) {
+              if (verifiedVoice) {
+                imageFormat = typeof pic.imageFormat === 'string' && IMAGE_FORMATS.indexOf(pic.imageFormat) >= 0
+                  ? pic.imageFormat : null;
+                if (!imageFormat) {
+                  imageFormat = (pic.picType === 1000 || pic.picType === 1001)
+                    ? 'png' : imageFormatFromInboundPicType(pic.picType);
+                }
+                if (!imageFormat || !imageFormatAllowed('outbound', m.chatType, imageFormat) ||
+                    !imagePicTypeAllowed(imageFormat, pic.picType, true)) imageFormat = null;
+              } else {
+                imageFormat = imageFormatFromInboundPicType(pic.picType);
+                if (!imageFormat || !imageFormatAllowed('inbound', m.chatType, imageFormat) ||
+                    !imagePicTypeAllowed(imageFormat, pic.picType, false)) imageFormat = null;
+              }
+            }
+            if (t || !pic || !imageFormat || typeof e.elementId !== 'string' || !/^[0-9]{1,128}$/.test(e.elementId) ||
+                !/[1-9]/.test(e.elementId) || pic.picSubType !== 0 ||
+                !Number.isInteger(size) || size < imageMinBytes(imageFormat) || size > 16777216 ||
                 !Number.isInteger(pic.picWidth) || pic.picWidth < 1 || pic.picWidth > 32768 ||
                 !Number.isInteger(pic.picHeight) || pic.picHeight < 1 || pic.picHeight > 32768 ||
                 pic.picWidth * pic.picHeight > 100000000 || typeof pic.md5HexStr !== 'string' ||
                 !/^[0-9a-fA-F]{32}$/.test(pic.md5HexStr)) { R.rejected++; return; }
             var imageInfo = {chat_type:m.chatType,peer_uid:m.peerUid,
               sender_uin:m.senderUin,message_id:m.msgId,element_id:e.elementId,size:size,
-              md5:pic.md5HexStr.toLowerCase(),width:pic.picWidth,height:pic.picHeight,pic_type:pic.picType};
+              md5:pic.md5HexStr.toLowerCase(),width:pic.picWidth,height:pic.picHeight,pic_type:pic.picType,
+              format:imageFormat};
             if (typeof pic.fileUuid === 'string' && pic.fileUuid.length > 0 && pic.fileUuid.length <= 256)
               imageInfo.file_uuid = pic.fileUuid;
             elements.push({elementType:2,image:imageInfo});
@@ -1036,10 +1091,10 @@ pub const D8_START_JS: &str = r"
       if (record.elements.length !== 1 || !record.elements[0]) return false;
       var element = record.elements[0];
       if (send.image) {
-        var pic=element.picElement;
+        var pic=element.picElement, sendFormat=send.image.format || 'png';
         return element.elementType === 2 && !element.textElement && pic &&
           typeof element.elementId === 'string' && /^[0-9]{1,128}$/.test(element.elementId) && /[1-9]/.test(element.elementId) &&
-          (pic.picType === 1000 || pic.picType === 1001) && pic.picSubType === 0 &&
+          imagePicTypeAllowed(sendFormat, pic.picType, true) && pic.picSubType === 0 &&
           (pic.fileSize === String(send.image.size) || pic.fileSize === send.image.size) &&
           pic.picWidth === send.image.width && pic.picHeight === send.image.height &&
           typeof pic.md5HexStr === 'string' && pic.md5HexStr.toLowerCase() === send.image.md5;
@@ -1222,6 +1277,7 @@ pub const D8_START_JS: &str = r"
                         ? [{elementType:2,elementId:pending.addElementId,picElement:{fileSize:String(pending.image.size),
                           md5HexStr:pending.image.md5,picWidth:pending.image.width,picHeight:pending.image.height,
                           picType:record.elements[0].picElement.picType,picSubType:0,
+                          imageFormat:pending.image.format,
                           fileUuid:typeof record.elements[0].picElement.fileUuid === 'string' &&
                             record.elements[0].picElement.fileUuid.length > 0 &&
                             record.elements[0].picElement.fileUuid.length <= 256
@@ -2380,10 +2436,13 @@ pub fn listener_session() -> Option<String> {
 
 /// 注册监听器(D8_START_JS)。返回 "ARMED sid=.. lidRet=N" / "ALREADY .." / "ERR:.."。
 pub fn start_listener() -> Result<String, V8Error> {
-    start_listener_with_voice(None)
+    start_listener_with_voice(None, None)
 }
 
-pub(crate) fn start_listener_with_voice(account: Option<&str>) -> Result<String, V8Error> {
+pub(crate) fn start_listener_with_voice(
+    account: Option<&str>,
+    image_capabilities: Option<&caligo_model::image::ImageCapabilities>,
+) -> Result<String, V8Error> {
     let Some(syms) = symbols() else {
         return Err(V8Error::NoCurrentContext);
     };
@@ -2396,9 +2455,16 @@ pub(crate) fn start_listener_with_voice(account: Option<&str>) -> Result<String,
         crate::qq_entry::append_stage_simple("js_callback_thread_install", observers_ready,
             if observers_ready { "exact_runtime_observers_ready" } else { "observation_unavailable" });
     }
-    let listener = account.map(listener_script_with_account).unwrap_or_else(|| {
-        format!("(function(caligoSendTrace) {{ return ({}); }})(false)", D8_START_JS)
-    });
+    let listener = account
+        .map(|account| {
+            let capabilities = image_capabilities
+                .cloned()
+                .unwrap_or_else(caligo_model::image::ImageCapabilities::default);
+            listener_script_with_capabilities(account, &capabilities)
+        })
+        .unwrap_or_else(|| {
+            format!("(function(caligoSendTrace) {{ return ({}); }})(false)", D8_START_JS)
+        });
     #[cfg(feature = "research")]
     let getter_ready = observers_ready && callback_threads::getter_installed();
     #[cfg(not(feature = "research"))]
@@ -2450,11 +2516,19 @@ pub(crate) fn start_listener_with_voice(account: Option<&str>) -> Result<String,
 }
 
 fn listener_script_with_account(account: &str) -> String {
+    listener_script_with_capabilities(account, &caligo_model::image::ImageCapabilities::all())
+}
+
+fn listener_script_with_capabilities(
+    account: &str,
+    image_capabilities: &caligo_model::image::ImageCapabilities,
+) -> String {
     format!(
-        "(function(caligoVoiceAccount, caligoSendTrace) {{ return ({}); }})({}, {})",
+        "(function(caligoVoiceAccount, caligoSendTrace, caligoImageCapabilities) {{ return ({}); }})({}, {}, {})",
         D8_START_JS,
         serde_json::to_string(account).expect("serializable account"),
-        cfg!(feature = "research")
+        cfg!(feature = "research"),
+        serde_json::to_string(image_capabilities).expect("serializable image capabilities")
     )
 }
 
@@ -3444,11 +3518,12 @@ mod uid_map_script_tests {
     #[test]
     fn send_trace_is_enabled_only_in_research_listener_wrapper() {
         let js = listener_script_with_account("10001");
-        assert!(js.ends_with(if cfg!(feature = "research") {
-            ", true)"
-        } else {
-            ", false)"
-        }));
+        let expected = format!(
+            ", {}, {})",
+            cfg!(feature = "research"),
+            serde_json::to_string(&caligo_model::image::ImageCapabilities::all()).unwrap()
+        );
+        assert!(js.ends_with(&expected));
     }
 
     #[test]
@@ -4257,18 +4332,32 @@ pub fn build_voice_send_js(
     Some(format!("({})({args})", include_str!("qq_voice_send.js")))
 }
 
-/// Fixed PNG preparation/submission contract used by scoped durable image dispatch.
+/// Fixed image preparation/submission contract used by scoped durable image
+/// dispatch. The detected format determines cache name, extension and picType.
 pub fn build_image_send_js(
-    chat_type: u32, account: &str, peer_uin: &str, request_id: &str,
-    wire_seq: u32, timeout_ms: u64, png: &[u8],
+    chat_type: u32,
+    account: &str,
+    peer_uin: &str,
+    request_id: &str,
+    wire_seq: u32,
+    timeout_ms: u64,
+    image: &[u8],
 ) -> Option<String> {
-    let (width,height) = caligo_model::png::dimensions(png)?;
-    let mut hex = String::with_capacity(png.len()*2);
+    let metadata = caligo_model::image::inspect(image).ok()?;
+    let mut hex = String::with_capacity(image.len() * 2);
     use std::fmt::Write;
-    for byte in png { write!(hex,"{byte:02x}").ok()?; }
-    let args = serde_json::json!({"chatType":chat_type,"account":account,"peerUin":peer_uin,
-        "requestId":request_id,"wireSeq":wire_seq,"timeoutMs":timeout_ms,"png":hex,"width":width,"height":height});
-    Some(format!("({})({args})",include_str!("qq_image_send.js")))
+    for byte in image {
+        write!(hex, "{byte:02x}").ok()?;
+    }
+    let args = serde_json::json!({
+        "chatType": chat_type, "account": account, "peerUin": peer_uin,
+        "requestId": request_id, "wireSeq": wire_seq, "timeoutMs": timeout_ms,
+        "image": hex, "format": metadata.format.as_str(),
+        "width": metadata.width, "height": metadata.height,
+        "extension": metadata.format.extension(),
+        "picType": metadata.format.send_pic_type()
+    });
+    Some(format!("({})({args})", include_str!("qq_image_send.js")))
 }
 
 /// Fixed bounded video preparation/submission contract used by scoped durable

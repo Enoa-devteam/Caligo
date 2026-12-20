@@ -6,15 +6,15 @@
 //! claim that a QQ media id exists.
 
 use caligo_model::capability::{
-    image_upload_id, positive_decimal, ImageUpload, IMAGE_UPLOAD_TTL_MS, MAX_IMAGE_UPLOADS,
-    MAX_IMAGE_UPLOAD_TOTAL_BYTES,
+    image_upload_id, positive_decimal, ImageUpload, ImageUploadError, IMAGE_UPLOAD_TTL_MS,
+    MAX_IMAGE_UPLOADS, MAX_IMAGE_UPLOAD_TOTAL_BYTES,
 };
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hash, Hasher};
 struct Entry {
-    png: Vec<u8>,
+    bytes: Vec<u8>,
     info: ImageUpload,
 }
 
@@ -26,28 +26,41 @@ pub struct ImageUploadStore {
 }
 
 impl ImageUploadStore {
-    pub fn insert(&mut self, account: &str, png: Vec<u8>, now_ms: u64) -> Result<ImageUpload, String> {
+    pub fn insert(
+        &mut self,
+        account: &str,
+        bytes: Vec<u8>,
+        now_ms: u64,
+    ) -> Result<ImageUpload, ImageUploadError> {
         if !positive_decimal(account) {
-            return Err("invalid upload account".into());
+            return Err(ImageUploadError::Invalid);
         }
-        let Some((width, height)) = caligo_model::png::dimensions(&png) else {
-            return Err("upload is not an ordinary PNG".into());
+        let metadata = match caligo_model::image::inspect(&bytes) {
+            Ok(metadata) => metadata,
+            Err(caligo_model::image::ImageError::UnsupportedFormat) => {
+                return Err(ImageUploadError::UnsupportedFormat)
+            }
+            Err(caligo_model::image::ImageError::TooLarge) => {
+                return Err(ImageUploadError::TooLarge)
+            }
+            Err(caligo_model::image::ImageError::Invalid) => {
+                return Err(ImageUploadError::Invalid)
+            }
         };
-        if png.len() < 33 || png.len() > caligo_model::png::MAX_SEND_BYTES {
-            return Err("upload exceeds the bounded PNG size".into());
-        }
         self.cleanup(now_ms);
         if self.entries.len() >= MAX_IMAGE_UPLOADS
-            || self.total_bytes.saturating_add(png.len()) > MAX_IMAGE_UPLOAD_TOTAL_BYTES
+            || self.total_bytes.saturating_add(bytes.len()) > MAX_IMAGE_UPLOAD_TOTAL_BYTES
         {
-            return Err("image upload capacity exhausted".into());
+            return Err(ImageUploadError::Capacity);
         }
-        let sha256 = format!("{:x}", Sha256::digest(&png));
+        let sha256 = format!("{:x}", Sha256::digest(&bytes));
         let mut guard = 0u64;
         let upload_id = loop {
-            guard = guard.checked_add(1).ok_or("upload id exhausted")?;
+            guard = guard
+                .checked_add(1)
+                .ok_or(ImageUploadError::Storage)?;
             if guard > 1024 {
-                return Err("upload id exhausted".into());
+                return Err(ImageUploadError::Storage);
             }
             self.counter = self.counter.wrapping_add(1);
             let mut hasher = RandomState::new().build_hasher();
@@ -62,15 +75,16 @@ impl ImageUploadStore {
         };
         let info = ImageUpload {
             upload_id: upload_id.clone(),
-            size: png.len() as u32,
+            size: bytes.len() as u32,
             sha256,
-            width,
-            height,
+            width: metadata.width,
+            height: metadata.height,
+            format: metadata.format,
             created_at_unix_ms: now_ms,
             expires_at_unix_ms: now_ms.saturating_add(IMAGE_UPLOAD_TTL_MS),
         };
-        self.total_bytes = self.total_bytes.saturating_add(png.len());
-        self.entries.insert(upload_id, Entry { png, info: info.clone() });
+        self.total_bytes = self.total_bytes.saturating_add(bytes.len());
+        self.entries.insert(upload_id, Entry { bytes, info: info.clone() });
         Ok(info)
     }
 
@@ -83,7 +97,7 @@ impl ImageUploadStore {
         if !upload_id.starts_with(&format!("caligo-upload:{account}:")) {
             return None;
         }
-        Some(entry.png.clone())
+        Some(entry.bytes.clone())
     }
 
     pub fn delete(&mut self, account: &str, upload_id: &str, now_ms: u64) -> bool {
@@ -92,7 +106,7 @@ impl ImageUploadStore {
             return false;
         }
         self.entries.remove(upload_id).is_some_and(|entry| {
-            self.total_bytes = self.total_bytes.saturating_sub(entry.png.len());
+            self.total_bytes = self.total_bytes.saturating_sub(entry.bytes.len());
             true
         })
     }
@@ -106,7 +120,7 @@ impl ImageUploadStore {
             .collect::<Vec<_>>();
         for id in expired {
             if let Some(entry) = self.entries.remove(&id) {
-                self.total_bytes = self.total_bytes.saturating_sub(entry.png.len());
+                self.total_bytes = self.total_bytes.saturating_sub(entry.bytes.len());
             }
         }
     }
@@ -123,6 +137,29 @@ mod tests {
         0x9c, 0x63, 0x10, 0x54, 0x32, 0xfe, 0x0f, 0x00, 0x02, 0x14, 0x01, 0x66, 0x04, 0xe0,
         0xde, 0x7f, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
     ];
+    const JPEG_HEX: &str = concat!(
+        "ffd8ffe000104a46494600010100000100010000ffdb004300",
+        "281c1e231e19282321232d2b28303c64413c37373c7b585d49",
+        "64918099968f808c8aa0b4e6c3a0aadaad8a8cc8ffcbdaeef5",
+        "ffffff9bc1fffffffaffe6fdfff8ffdb0043012b2d2d3c353c",
+        "76414176f8a58ca5f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8",
+        "f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8",
+        "f8f8f8f8f8f8f8f8ffc0001108000100010301220002110103",
+        "1101ffc4001500010100000000000000000000000000000004",
+        "ffc40014100100000000000000000000000000000000ffc400",
+        "1501010100000000000000000000000000000405ffc4001411",
+        "0100000000000000000000000000000000ffda000c03010002",
+        "110311003f009401d61fffd9"
+    );
+    const GIF_HEX: &str = "474946383761010001008000000000000000002c000000000100010000080400010404003b";
+    const WEBP_HEX: &str = "524946461c000000574542505650384c0f0000002f000000000710fd8ffe0722a2ff0100";
+
+    fn hex(value: &str) -> Vec<u8> {
+        (0..value.len())
+            .step_by(2)
+            .map(|index| u8::from_str_radix(&value[index..index + 2], 16).unwrap())
+            .collect()
+    }
 
     #[test]
     fn upload_lifetime_is_bounded_and_account_scoped() {
@@ -149,14 +186,79 @@ mod tests {
         for _ in 0..MAX_IMAGE_UPLOADS {
             store.insert("10001", PNG.to_vec(), 1_000).unwrap();
         }
-        assert!(store.insert("10001", PNG.to_vec(), 1_001).is_err());
+        assert_eq!(
+            store.insert("10001", PNG.to_vec(), 1_001),
+            Err(ImageUploadError::Capacity)
+        );
     }
 
     #[test]
-    fn upload_rejects_non_png_and_wrong_account() {
+    fn upload_accepts_each_admitted_format_with_its_own_metadata_and_lifetime() {
+        for (bytes, format, width, height) in [
+            (PNG.to_vec(), caligo_model::image::ImageFormat::Png, 1, 1),
+            (
+                hex(JPEG_HEX),
+                caligo_model::image::ImageFormat::Jpeg,
+                1,
+                1,
+            ),
+            (
+                hex(GIF_HEX),
+                caligo_model::image::ImageFormat::Gif,
+                1,
+                1,
+            ),
+            (
+                hex(WEBP_HEX),
+                caligo_model::image::ImageFormat::Webp,
+                1,
+                1,
+            ),
+        ] {
+            let mut store = ImageUploadStore::default();
+            let info = store.insert("10001", bytes.clone(), 1_000).unwrap();
+            assert_eq!(info.format, format);
+            assert_eq!((info.width, info.height), (width, height));
+            assert_eq!(info.size, bytes.len() as u32);
+            assert_eq!(info.expires_at_unix_ms, 1_000 + IMAGE_UPLOAD_TTL_MS);
+            assert_eq!(store.resolve("10001", &info.upload_id, 1_001).unwrap(), bytes);
+            assert!(store.resolve("20002", &info.upload_id, 1_001).is_none());
+            assert!(store.delete("10001", &info.upload_id, 1_002));
+            assert!(store.resolve("10001", &info.upload_id, 1_002).is_none());
+            let expired = store.insert("10001", bytes, 2_000).unwrap();
+            assert!(store
+                .resolve("10001", &expired.upload_id, expired.expires_at_unix_ms)
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn upload_rejects_unsupported_corrupt_oversized_and_wrong_account() {
         let mut store = ImageUploadStore::default();
-        assert!(store.insert("10001", b"not-png".to_vec(), 1_000).is_err());
-        assert!(store.insert("not-an-account", PNG.to_vec(), 1_000).is_err());
+        assert_eq!(
+            store.insert("10001", b"BM\x00\x00\x00\x00".to_vec(), 1_000),
+            Err(ImageUploadError::UnsupportedFormat)
+        );
+        assert_eq!(
+            store.insert("10001", b"not-png".to_vec(), 1_000),
+            Err(ImageUploadError::Invalid)
+        );
+        let mut truncated = hex(JPEG_HEX);
+        truncated.pop();
+        assert_eq!(
+            store.insert("10001", truncated, 1_000),
+            Err(ImageUploadError::Invalid)
+        );
+        let mut oversized = PNG.to_vec();
+        oversized.resize(caligo_model::image::MAX_SEND_BYTES + 1, 0);
+        assert_eq!(
+            store.insert("10001", oversized, 1_000),
+            Err(ImageUploadError::TooLarge)
+        );
+        assert_eq!(
+            store.insert("not-an-account", PNG.to_vec(), 1_000),
+            Err(ImageUploadError::Invalid)
+        );
         let info = store.insert("10001", PNG.to_vec(), 1_000).unwrap();
         assert!(store.resolve("10001", "caligo-upload:10001:deadbeef", 1_000).is_none());
         assert!(store.delete("10001", &info.upload_id, 1_000));

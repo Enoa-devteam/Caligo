@@ -261,7 +261,7 @@ pub(crate) fn sanitize_image_shapes(input: &str) -> Option<String> {
             ("source", &["recv", "update", "add_send"][..]),
             ("chat", &["private", "group", "other"][..]),
             ("arity", &["single", "multiple"][..]),
-            ("pic_type", &["png", "default", "other"][..]),
+            ("pic_type", &["png", "default", "gif", "webp", "progressive_jpeg", "other"][..]),
             ("subtype", &["ordinary", "other"][..]),
         ] {
             if let Some(value) = shape.get(field).and_then(Value::as_str) {

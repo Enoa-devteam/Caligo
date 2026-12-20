@@ -267,7 +267,8 @@ fn png_identity_events_get_image_and_restart_share_the_same_account_token() {
                 peer_uid: info.peer_uid.clone(),
                 sender_uin: info.sender_uin.clone(),
                 message_id: info.message_id.clone(),
-                element_id: info.element_id.clone()
+                element_id: info.element_id.clone(),
+                format: info.format,
             }
         );
         let mut returned = info;
@@ -280,7 +281,7 @@ fn png_identity_events_get_image_and_restart_share_the_same_account_token() {
                 scope: scope.clone(),
                 outcome: QueryOutcome::Success(QueryData::ImageDownload(ImageDownload {
                     info: returned,
-                    png_hex: PNG_HEX.into(),
+                    image_hex: PNG_HEX.into(),
                 })),
             })
             .unwrap();

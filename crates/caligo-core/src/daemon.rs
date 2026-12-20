@@ -420,6 +420,31 @@ impl Daemon {
                 session_generation: session.session_generation,
                 connection_epoch: connection.connection_epoch,
             };
+            if let HostQuery::ImageInfo {
+                chat_type,
+                sender_uin,
+                format,
+                ..
+            }
+            | HostQuery::ImageDownload {
+                chat_type,
+                sender_uin,
+                format,
+                ..
+            } = &query
+            {
+                let self_sent = sender_uin == &scope.account;
+                let allowed = if self_sent {
+                    self.query_broker
+                        .supports_outbound_image(&scope, *chat_type, *format)
+                } else {
+                    self.query_broker
+                        .supports_inbound_image(&scope, *chat_type, *format)
+                };
+                if !allowed {
+                    return QueryOutcome::Unsupported;
+                }
+            }
             self.query_broker
                 .begin(request_id, scope, query, timeout, &self.dispatch_out)
         };
@@ -454,6 +479,11 @@ impl Daemon {
 
     pub fn supports_image(&self, chat_type: u32) -> bool {
         self.current_send_scope().is_some_and(|scope| self.query_broker.supports_image(&scope,chat_type))
+    }
+
+    pub fn supports_image_format(&self, chat_type: u32, format: caligo_model::image::ImageFormat) -> bool {
+        self.current_send_scope()
+            .is_some_and(|scope| self.query_broker.supports_outbound_image(&scope, chat_type, format))
     }
 
     pub fn supports_reply(&self, chat_type: u32) -> bool {
@@ -656,11 +686,17 @@ impl Daemon {
         Ok(request_id)
     }
 
-    /// Separate upload phase for the bounded PNG resource store. This does
-    /// not claim a native QQ media id; the native upload remains inside send.
-    pub fn upload_image(&self, png: Vec<u8>) -> Result<caligo_model::capability::ImageUpload, String> {
-        let mut store = self.image_uploads.lock().map_err(|_| "image upload lock poisoned")?;
-        store.insert(&self.config.account, png, unix_ms_now())
+    /// Separate upload phase for the bounded ordinary image resource store.
+    /// This does not claim a native QQ media id; the native upload remains
+    /// inside send.
+    pub fn upload_image(
+        &self,
+        bytes: Vec<u8>,
+    ) -> Result<caligo_model::capability::ImageUpload, caligo_model::capability::ImageUploadError>
+    {
+        use caligo_model::capability::ImageUploadError as Error;
+        let mut store = self.image_uploads.lock().map_err(|_| Error::Storage)?;
+        store.insert(&self.config.account, bytes, unix_ms_now())
     }
 
     pub fn resolve_image_upload(&self, upload_id: &str) -> Result<Vec<u8>, String> {
@@ -1070,10 +1106,11 @@ impl Daemon {
         deadline_ms: u64,
     ) -> Result<String, String> {
         let group = kind == caligo_model::SessionKind::Group;
+        let metadata = caligo_model::image::inspect(&png)
+            .map_err(|_| "invalid image request".to_string())?;
         if !positive_decimal(peer_uin)
             || (!group && peer_uin == self.config.account)
             || !(1..=30_000).contains(&deadline_ms)
-            || caligo_model::png::dimensions(&png).is_none()
         {
             return Err("invalid image request".into());
         }
@@ -1090,13 +1127,12 @@ impl Daemon {
             session_generation: session.session_generation,
             connection_epoch: connection.connection_epoch,
         };
-        let supported = if group {
-            self.query_broker.supports_image(&scope, 2)
-        } else {
-            self.query_broker.supports_image(&scope, 1)
-        };
-        if !supported {
-            return Err("current bridge did not advertise this image send".into());
+        let chat_type = if group { 2 } else { 1 };
+        if !self
+            .query_broker
+            .supports_outbound_image(&scope, chat_type, metadata.format)
+        {
+            return Err("current bridge did not advertise this image format send".into());
         }
         let sequence = self
             .api_request_seq
@@ -1135,7 +1171,7 @@ impl Daemon {
             request_id: request_id.clone(),
             wire_seq,
             timeout_ms,
-            chat_type: if group { 2 } else { 1 },
+            chat_type,
             peer_uin: peer_uin.into(),
             png,
         };
@@ -1676,6 +1712,12 @@ impl Daemon {
             let pending: Vec<CoreToBridgeMsg> =
                 std::mem::take(&mut *self.dispatch_out.lock().unwrap());
             for mut m in pending {
+                let dispatched_image_format = match &m {
+                    CoreToBridgeMsg::DispatchImage { png, .. } => {
+                        caligo_model::image::inspect(png).ok().map(|metadata| metadata.format)
+                    }
+                    _ => None,
+                };
                 let media = match &mut m {
                     CoreToBridgeMsg::DispatchPrivateVoice { scope, request_id, timeout_ms, .. } =>
                         Some((scope, request_id, timeout_ms, 1u8, 0u32)),
@@ -1698,7 +1740,10 @@ impl Daemon {
                     let supported = match kind {
                         1 => self.query_broker.supports_private_voice(scope),
                         2 => self.query_broker.supports_group_voice(scope),
-                        3 => self.query_broker.supports_image(scope, chat_type),
+                        3 => dispatched_image_format.is_some_and(|format| {
+                            self.query_broker
+                                .supports_outbound_image(scope, chat_type, format)
+                        }),
                         4 => self.query_broker.supports_video(scope, chat_type),
                         5 => self.query_broker.supports_file(scope, chat_type),
                         _ => false,
@@ -1849,6 +1894,22 @@ impl Daemon {
                             group_file,
                         );
                     }
+                    BridgeMsg::ImageCapabilities {
+                        scope,
+                        capabilities,
+                    } => {
+                        if !self
+                            .query_broker
+                            .advertise_image_capabilities(epoch, &scope, capabilities)
+                        {
+                            send_json(
+                                &conn,
+                                &CoreToBridgeMsg::Reject {
+                                    reason: "invalid image capability advertisement".into(),
+                                },
+                            )?;
+                        }
+                    }
                     BridgeMsg::QueryResult {
                         request_id,
                         scope,
@@ -1927,6 +1988,42 @@ impl Daemon {
                         // 前移以此为准 —— 抑制回显 0 曾致重放风暴,D8 现场)。
                         let wire_seq = event.event_seq;
                         let accepted_event = self.to_event(event);
+                        if let Some(image) = accepted_event
+                            .wrapper_message
+                            .as_ref()
+                            .and_then(|record| record.image())
+                        {
+                            let scope = QueryScope {
+                                account: account.clone(),
+                                host_nonce,
+                                session_generation,
+                                connection_epoch: epoch,
+                            };
+                            let self_sent = image.sender_uin == account;
+                            let allowed = if self_sent {
+                                self.query_broker.supports_outbound_image(
+                                    &scope,
+                                    image.chat_type,
+                                    image.format,
+                                )
+                            } else {
+                                self.query_broker.supports_inbound_image(
+                                    &scope,
+                                    image.chat_type,
+                                    image.format,
+                                )
+                            };
+                            if !allowed {
+                                send_json(
+                                    &conn,
+                                    &CoreToBridgeMsg::EventAck {
+                                        event_seq: wire_seq,
+                                        suppressed: true,
+                                    },
+                                )?;
+                                continue;
+                            }
+                        }
                         let receipt = self.actor.lock().unwrap().on_event(accepted_event.clone());
                         if matches!(&receipt, Ok(crate::runtime::EventReceipt::Published { .. })) {
                             // The actor journal and MessageStore append have both
