@@ -1,5 +1,9 @@
 # Session handoff
 
+2026-12-20 issue #29 已关闭；`feature_list.json` 的 `feat-008` 保持 `in-progress`（done_criteria 证据已闭合，但依赖 `feat-006` 仍 in-progress，`check-docs` 禁止标 done）；N6c 语音现场证据见 `local-evidence/feat008-n6c-voice-record-field-20261220c/` 与 `docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md`。
+
+2026-12-20 N6c OneBot 语音 `record` WAV/OGG 自动编码现场验收通过（issue #29 / release2 提交 `d21b48f`）：新 QQ 主根 PID 28764（Stella/1694717255）一次准入，群 `1060875482`（Entropy Studio）禁言门通过；私聊/群聊各 10/10（WAV 私聊 ID `1/3/12/13/19`、OGG `21/24/27/29/33`，群 WAV `34/36/37/38/40`、OGG `41/42/43/44/46`），发送均 `ok/0`，`get_msg` 与 `get_record` 返回的 `voice.silk` 字节与预期完全一致；16/16 反例（含缺工具/缺编码器 1404、73 秒样本编码超时 1501、损坏 WAV 1502、超大/坏输入/输出超限 1400/1404）无新 outbound 消息。受控 core 重启 3.5 秒恢复、journal 前缀保持、`get_msg 46` 跨重启可读；最终 stop exit 0、bridge 保留、QQ responsive。历史失败代次 PID 2464（`invalid_voice_storage_path` → 修复 `d21b48f` 缓存路径 realpath 规范化 + junction/对象回归）与 PID 12808（群 `629933025` `send_result_ambiguous=120`，改用 `1060875482`）留档；`feat-008` 因依赖链 feat-006→feat-005 仍 in-progress。
+
 2026-12-20 N6c OneBot 语音 `record` WAV/OGG 自动编码（issue #29，离线实现，现场待验收）：`record.data.file` 保持 SILK Base64 行为，新增 RIFF/WAVE 与 OggS 识别并调用配置的 `silk_encoder`，含 4 MiB 输入/本机限额、128 KiB/50 包输出限额、超时/停止/缺工具/坏文件错误码；转码成功仍须发送回执与持久 `get_msg`。离线 `media_tool_lab` 10/1 ignored、`voice_record_transcode_lab` 2（20 正例 + 反例），真实 `caligo-media` 470 B/581 B 冒烟；真实 QQ 私聊/群聊各 ≥5 正例与现场反例待做。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
 2026-12-19 issue #27 已关闭；`feature_list.json` 的 `feat-008` 保持 `in-progress`（done_criteria 证据已闭合，但依赖 `feat-006` 仍 in-progress，`check-docs` 禁止标 done）；N6b 非 PNG 现场证据见 `local-evidence/feat008-n6b-image-formats-field2-20261219/` 与 `docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md`。
 

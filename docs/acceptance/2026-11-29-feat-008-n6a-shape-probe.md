@@ -1476,7 +1476,85 @@ Stella/1694717255），一次准入 attach、`login_ok=true`，目标登记群
 - 真实工具冒烟：`caligo-media --config ... wav-silk/ogg-silk` 将本机样本转为
   470 B / 581 B 腾讯前缀 SILK，任务目录保持为空。
 
-### 剩余（现场待验收）
-- 真实 QQ 私聊/群聊 WAV/OGG 各 ≥5 正例、发送回执与 `get_msg` 一致、客户端播放、
-  真实缺编码器/坏文件/超大/超时/停止反例尚未在本轮执行；issue #29 与
-  `feat-008` 不标记完成。
+### 现场验收
+- 现场结果见下节：真实 QQ 私聊/群聊 WAV/OGG 各 5 正例、16 个反例、受控 core
+  重启与 journal 保持均通过；issue #29 已关闭，`feat-008` 因依赖链
+  feat-006 → feat-005 仍 in-progress 而保持 in-progress。
+
+## 2026-12-20 N6c OneBot 语音 record WAV/OGG 自动编码现场验收（issue #29，通过）
+
+### 目标与环境
+- 发送账号：`1694717255`（Stella）；私聊目标：`3089665724`（〈Ain〉）；登记群：
+  `1060875482`（Entropy Studio）。
+- 新 QQ 主根：PID `28764`（UTC `2026-12-20T08:59:04.5613520Z`），
+  `preflight.ps1` PASS（固定 9.9.36-53644 manifest/模块哈希/PE 审计/唯一 Environment），
+  一次准入 attach PASS，`login_ok=true`。
+- 构建：`source_head=d21b48f`（release2：`4c33b73` 自动编码 + `d21b48f` 语音缓存路径
+  realpath 规范化）；`caligo.exe` SHA-256
+  `14389F42CDC0BCAA7F402BAF209A5C92C4676062F3949580B0A9BE3AB03BE9BA`，
+  `caligo_bridge.dll` SHA-256
+  `C5AC361B996F3D704A012D4ECE3E743DC518D1BFDBD66CCAC13E929D56EB86FD`。
+- 证据包：ignored `local-evidence/feat008-n6c-voice-record-field-20261220c/`；
+  汇总 `field-voice-summary.private.json`（`overall=pass`）、逐条
+  `field-voice-send.private.json`、阶段 `field-voice-phases.private.json`。
+- 发送前只读 `get_group_member_info(group=1060875482, user=1694717255)`：
+  `shut_up_timestamp=0`，群成员门通过。
+
+### 正例（20/20，WAV/OGG × 私聊/群聊各 5）
+- 私聊 WAV 5/5：message_id `1/3/12/13/19`。
+- 私聊 OGG 5/5：message_id `21/24/27/29/33`。
+- 群聊 WAV 5/5：message_id `34/36/37/38/40`。
+- 群聊 OGG 5/5：message_id `41/42/43/44/46`。
+- 每条均为单次 `send_private_msg`/`send_group_msg`：HTTP `ok/0`；`get_msg`
+  验证 `message_type`、发送者账号、单 `record` 段及 `file` token
+  `caligo-voice:1694717255:<id>`；`get_record` 返回 `voice.silk`，`file_size`、
+  腾讯 SILK 头、字节/MD5/SHA-256 与独立 `caligo-media` 编码出的预期 SILK 完全一致。
+  转码成功未单独当作发送成功；每条仍需 native 回执与持久 `get_msg` 投影。
+- 发送耗时约 6.5–9.9 秒（QQ `update` 回调延迟），20/20 均在 30 秒发送预算内完成。
+
+### 反例（16/16，均无派发/无新消息）
+- 普通反例 10/10：坏 Base64 `1400`、坏 magic `1400`、空内容 `1400`、路径输入
+  `1400`、URL 输入 `1400`、损坏 WAV 工具失败 `1502`、超 4 MiB 输入 `1400`、
+  编码输出超 128 KiB 发送上限 `1404`、文本与语音混段 `1400`、非法目标 `1400`。
+- 缺编码器可执行文件 2/2：将配置的 `rust-silk-encode.exe` 改名后，WAV/OGG
+  分别返回 `1404 未配置或不可用语音编码器`，消息存储不变。
+- 缺编码器配置 2/2（受控 core 重启）：换用无 `silk_encoder` 配置的重启后
+  WAV/OGG 均返回 `1404 未配置语音编码器`；恢复 3.5 秒，bridge 保持映射、login
+  恢复、journal 前缀保持，重启前最后一条正例 `get_msg 46` 仍匹配。
+- 超时 2/2：首版 `timeout_ms=1` 导致 daemon 启动自检 `--version` 先超时并正确
+  拒绝启动；改为 `timeout_ms=1000` 并以 73 秒大 WAV/OGG 验证（启动约 0.1–0.2 秒、
+  编码约 3 秒），启动成功后在发送阶段超时，WAV/OGG 分别返回
+  `1501 语音转码超时或已停止`（约 1.27 秒 / 1.39 秒），outbound 消息数保持 20。
+- 全部反例后 outbound 消息数保持 20，journal 消息记录总数保持 47；失败请求未
+  进入派发或产生假成功。
+
+### 重启与停止
+- 初次 attach 后受控 core 崩溃/重启（缺编码器配置）恢复 3.5 秒；journal 前缀
+  SHA-256 保持；bridge 重连并恢复 login。
+- 超时阶段初次 daemon 起动失败后，在同一已映射 bridge/同一 journal 上以修正配置
+  补跑成功；运行 4.32 秒恢复、journal 前缀保持。
+- 最终正常停止：daemon exit 0、HTTP 端口关闭、bridge 保留、QQ PID `28764`
+  响应正常、无残留 caligo 进程；QQ 客户端人工播放/目视未在本轮强制确认。
+
+### 历史失败代次与修复
+- PID `2464`（release1 / 提交 `4c33b73`）：首条 WAV 转码成功到达 bridge，但返回
+  `1502 native send rejected: native code 3`，bridge 诊断
+  `invalid_voice_storage_path`；根因是 QQ 语音缓存父目录存在 junction/realpath
+  差异，`qq_voice_send.js` 仍做严格字符串相等。修复提交 `d21b48f`：接受对象/路径
+  返回并规范化 `realpath(parent)`，保留绝对路径/basename/文件身份检查；新增
+  junction 与对象返回回归（`wrapper_send` 17/17、`wrapper_voice_cookie` 2/2、
+  `wrapper_media_result` 2/2、`wrapper_result_capacity` 1/1）。失败包
+  `local-evidence/feat008-n6c-voice-record-field-20261220/`。
+- PID `12808`（release2 / 提交 `d21b48f`）：5 条私聊 WAV 全部通过，群 `629933025`
+  首条 WAV 返回 `1501`（约 9.98 秒），`ReceiptAudit` 为
+  `send_result_ambiguous=120`；只读续查未发现该群语音落库（ID 9–15 不存在，
+  ID 8 为群内其他成员文本），未证明 `120` 语义；操作员改用群 `1060875482`。
+  runner 增加群成员禁言只读门与私聊优先顺序。失败包
+  `local-evidence/feat008-n6c-voice-record-field-20261220b/`。
+
+### 边界
+- 本轮未由操作者确认 QQ 客户端播放/渲染；未解析群 `629933025` 的
+  `send_result_ambiguous=120` 语义；未做网络故障注入（仅做编码器超时）。
+- issue #29 已关闭；`feat-008` 的 done_criteria 证据已闭合，但依赖
+  `feat-006` → `feat-005` 仍 in-progress，按 `check-docs` 规则保持 in-progress；
+  未把转码成功或群切换当作未验证能力的替代证据。
