@@ -34,6 +34,7 @@ const md5 = crypto.createHash('md5').update(bytes).digest('hex');
 const msgId = '90071992547409931237', elementId = '90071992547409931238';
 const caligoVoiceAccount = '10001';
 let listener, submits, reads, storageCalls, settle, mode, dest, cookie, now = 1000;
+let objectReturn = false;
 let chatType=1, peerUid='u_peer', peerUin='20002';
 Date.now = () => now;
 const flush = () => new Promise(resolve=>setImmediate(resolve));
@@ -51,7 +52,7 @@ const service = {
     storageCalls++;
     assert.deepEqual(args,{md5HexStr:md5,fileName:md5+'.silk',elementType:4,elementSubType:0,
       thumbSize:0,needCreate:true,downloadType:1,file_uuid:''});
-    return dest;
+    return objectReturn ? {filePath: dest} : dest;
   },
   sendMsg(id,peer,[element],options) {
     submits++;
@@ -84,6 +85,7 @@ process._linkedBinding = () => ({NodeIQQNTWrapperSession:{getNTWrapperSession:()
 function setup(kind, armedAccount='10001') {
   if (globalThis.__caligo_res) eval(stop);
   mode=kind; cookie='voice-cookie-'+kind; submits=reads=storageCalls=0; settle=undefined; now=1000;
+  objectReturn=false;
   dest=path.join(root,kind,md5+'.silk');
   const caligoVoiceAccount=armedAccount;
   assert.ok(eval(start).startsWith('ARMED'));
@@ -119,9 +121,25 @@ function notify() {
   assert.equal(submits,0);
   setup('bad_path');
   dest=path.join(root,'bad_path','other.silk');
-  assert.deepEqual(run(),{err:'invalid_voice_storage_path'});
+  assert.deepEqual(run(),{err:'invalid_voice_storage_basename_other_silk'});
   assert.equal(submits,0);
   assert.equal(fs.existsSync(dest),false);
+
+  const realDir=path.join(root,'junction-real');
+  fs.mkdirSync(realDir,{recursive:true});
+  const linkDir=path.join(root,'junction-link');
+  fs.symlinkSync(realDir,linkDir,'junction');
+  setup('junction');
+  dest=path.join(linkDir,md5+'.silk');
+  assert.deepEqual(run(),{fired:true,mid:'voice-7'});
+  assert.equal(submits,1);
+  assert.deepEqual(fs.readFileSync(path.join(fs.realpathSync(realDir),md5+'.silk')),bytes);
+
+  setup('object_path');
+  objectReturn=true;
+  assert.deepEqual(run(),{fired:true,mid:'voice-7'});
+  assert.equal(submits,1);
+  assert.deepEqual(fs.readFileSync(dest),bytes);
 
   setup('good');
   assert.deepEqual(run(),{fired:true,mid:'voice-7'});
