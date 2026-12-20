@@ -20,6 +20,7 @@ const DEFAULT_FILE_LIMIT: u64 = 512 * 1024 * 1024;
 const MAX_EXECUTABLE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
 pub(crate) const MAX_RECORD_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
+pub(crate) const MAX_RECORD_INPUT_BYTES: u64 = 4 * 1024 * 1024;
 const HASH_READ_CHUNK: usize = 1024 * 1024;
 static JOB_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -216,6 +217,15 @@ impl MediaToolConfig {
 pub enum ContainerFormat {
     Wav,
     Ogg,
+}
+pub(crate) fn detect_audio_container(input: &[u8]) -> Option<ContainerFormat> {
+    if input.len() >= 12 && &input[..4] == b"RIFF" && &input[8..12] == b"WAVE" {
+        Some(ContainerFormat::Wav)
+    } else if input.len() >= 4 && &input[..4] == b"OggS" {
+        Some(ContainerFormat::Ogg)
+    } else {
+        None
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -502,7 +512,7 @@ pub struct MediaTool {
 impl MediaTool {
     pub fn for_voice_records(mut config: MediaToolConfig) -> Result<Self, MediaError> {
         config.validate()?;
-        config.max_input_bytes = config.max_input_bytes.min(MAX_RECORD_OUTPUT_BYTES);
+        config.max_input_bytes = config.max_input_bytes.min(MAX_RECORD_INPUT_BYTES);
         config.max_output_bytes = config.max_output_bytes.min(MAX_RECORD_OUTPUT_BYTES);
         if let Some(parent) = config.work_root.parent() {
             crate::account_manager::reject_reparse_chain(parent)
@@ -711,16 +721,17 @@ impl MediaTool {
         if stop.is_stopped() {
             return Err(MediaError::Stopped);
         }
-        let pcm = self.audio_to_pcm(input, stop)?;
+        let input = self.prepare_input(input)?;
+        let encoder = self.config.silk_encoder.as_ref().ok_or_else(|| {
+            MediaError::ToolUnavailable("SILK encoder is not configured".into())
+        })?;
+        encoder.verify(ToolRole::SilkEncoder)?;
+        let pcm = self.audio_to_pcm(&input, stop)?;
         if pcm.bytes.is_empty() || pcm.bytes.len() % 2 != 0 {
             return Err(MediaError::InvalidInput(
                 "PCM must be non-empty and contain complete s16le samples".into(),
             ));
         }
-        let encoder = self.config.silk_encoder.as_ref().ok_or_else(|| {
-            MediaError::ToolUnavailable("SILK encoder is not configured".into())
-        })?;
-        encoder.verify(ToolRole::SilkEncoder)?;
         let job = JobDirectory::new(&self.config.work_root)?;
         let pcm_path = job.path.join("input.pcm");
         let output = job.path.join("output.silk");
@@ -747,6 +758,32 @@ impl MediaTool {
             format: "silk",
             bytes,
         })
+    }
+
+    /// Encode owned RIFF/WAVE or OggS bytes under the configured limits.
+    pub fn container_bytes_to_silk(
+        &self,
+        input: &[u8],
+        stop: &StopToken,
+    ) -> Result<MediaArtifact, MediaError> {
+        if stop.is_stopped() {
+            return Err(MediaError::Stopped);
+        }
+        let format = detect_audio_container(input).ok_or_else(|| {
+            MediaError::InvalidInput("expected RIFF/WAVE or OggS audio".into())
+        })?;
+        if self.config.silk_encoder.is_none() {
+            return Err(MediaError::ToolUnavailable(
+                "SILK encoder is not configured".into(),
+            ));
+        }
+        let job = JobDirectory::new(&self.config.work_root)?;
+        let path = job.path.join(match format {
+            ContainerFormat::Wav => "input.wav",
+            ContainerFormat::Ogg => "input.ogg",
+        });
+        self.write_bounded_input(&path, input)?;
+        self.container_file_to_silk(&path, stop)
     }
 
     /// Decode one local SILK v3 file and wrap the mono 24 kHz PCM as WAV or Ogg.

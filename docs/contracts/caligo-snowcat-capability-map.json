@@ -1583,7 +1583,7 @@
     },
     "record": {
       "status": "partial_offline",
-      "reason": "Private and group record segments support bounded Tencent SILK sends and durable message readback. get_record retrieves original Silk and optionally converts it to WAV or OGG.",
+      "reason": "Private and group record segments support bounded Tencent SILK sends, including WAV/OGG auto-encoding through a configured encoder, and durable message readback. get_record retrieves original Silk and optionally converts it to WAV or OGG.",
       "implementation": [
         {
           "path": "crates/caligo-core/src/onebot.rs",
@@ -1600,6 +1600,10 @@
         {
           "path": "crates/caligo-core/src/media_tool.rs",
           "symbol": "pub fn silk_to_container("
+        },
+        {
+          "path": "crates/caligo-core/src/media_tool.rs",
+          "symbol": "pub fn container_bytes_to_silk("
         }
       ],
       "normal_entry": [
@@ -1648,6 +1652,10 @@
             {
               "path": "crates/caligo-core/src/onebot_server.rs",
               "symbol": "fn voice_media("
+            },
+            {
+              "path": "crates/caligo-core/src/onebot_server.rs",
+              "symbol": "fn voice_encoder("
             }
           ]
         },
@@ -1709,9 +1717,13 @@
           {
             "path": "crates/caligo-core/tests/onebot_private_send_lab.rs",
             "symbol": "fn group_record_requires_group_capability_and_exact_group_projection()"
+          },
+          {
+            "path": "crates/caligo-core/tests/voice_record_transcode_lab.rs",
+            "symbol": "fn record_wav_ogg_private_and_group_positive_cases_match_readback()"
           }
         ],
-        "limits": "Only short Tencent SILK v3 Base64 can be sent. WAV and OGG retrieval requires a pinned decoder and FFmpeg. QQ field acceptance remains open."
+        "limits": "Short Tencent SILK v3 Base64 and bounded RIFF/WAVE or OggS Base64 can be sent; WAV/OGG auto-encoding requires a configured silk_encoder and local FFmpeg. WAV and OGG retrieval requires a pinned decoder. QQ field acceptance remains open."
       }
     },
     "image": {
@@ -2746,7 +2758,7 @@
       "reference_id": "onebot.action.get_record",
       "category": "actions",
       "status": "partial_offline",
-      "reason": "Private and group record segments support bounded Tencent SILK sends and durable message readback. get_record retrieves original Silk and optionally converts it to WAV or OGG.",
+      "reason": "Private and group record segments support bounded Tencent SILK sends, including WAV/OGG auto-encoding through a configured encoder, and durable message readback. get_record retrieves original Silk and optionally converts it to WAV or OGG.",
       "assessment": "record"
     },
     {
@@ -6575,7 +6587,7 @@
       "reference_id": "message_segment.record",
       "category": "message_segments",
       "status": "partial_offline",
-      "reason": "Private and group record segments support bounded Tencent SILK sends and durable message readback. get_record retrieves original Silk and optionally converts it to WAV or OGG.",
+      "reason": "Private and group record segments support bounded Tencent SILK sends, including WAV/OGG auto-encoding through a configured encoder, and durable message readback. get_record retrieves original Silk and optionally converts it to WAV or OGG.",
       "assessment": "record"
     },
     {

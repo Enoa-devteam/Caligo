@@ -1454,3 +1454,29 @@ Stella/1694717255），一次准入 attach、`login_ok=true`，目标登记群
   非 PNG 真实异号入站、QQ 客户端目视渲染与人为网络超时未在此轮强制覆盖。
 - issue #27 已关闭；`feat-008` 的 done_criteria 证据均已闭合，但依赖
   `feat-006` 仍 in-progress，按 `check-docs` 规则状态保持 in-progress；未把发送成功或上传成功单独当作完整验收。
+
+## 2026-12-20 N6c OneBot 语音 record 接受 WAV/OGG 并自动编码 SILK（issue #29，离线实现）
+
+### 实现边界
+- `record.data.file` 在既有腾讯前缀 SILK v3 的 `base64://` 行为之外，识别
+  `RIFF....WAVE` 与 `OggS` 输入；按配置的 `silk_encoder` 在私有任务目录内转码为
+  有界腾讯 SILK v3，再走既有语音发送、能力门控、发送回执与持久 `get_msg` 路径。
+- 输入上限 4 MiB 且受本机 `max_input_bytes` 限制；中间 PCM 与编码输出受本机
+  `max_output_bytes` 限制，编码结果还必须满足 128 KiB/50 封装包发送上限。
+- 缺编码器 `1404`；坏 Base64/坏 magic/超大输入 `1400`；超时或停止 `1501`；
+  工具失败/坏输出 `1502`；编码输出超限 `1404`。转码失败不派发、不假成功；
+  转码成功仍须等待 native 回执和持久 `get_msg` 投影。
+
+### 离线验证
+- `cargo test -p caligo-core --test media_tool_lab --test voice_record_transcode_lab --locked --offline --target-dir target-harness`：
+  `media_tool_lab` 10 passed / 1 ignored；`voice_record_transcode_lab` 2 passed
+  （WAV/OGG × 私聊/群聊各 5 即 20 个正例均匹配精确回执与 `get_msg`；坏输入、
+  超大、缺工具、超时、停止、工具失败、坏输出、输出超限与未声明能力反例均无派发）。
+  该组测试使用 fake process runner，只证明本地合同，不构成 QQ 现场验收。
+- 真实工具冒烟：`caligo-media --config ... wav-silk/ogg-silk` 将本机样本转为
+  470 B / 581 B 腾讯前缀 SILK，任务目录保持为空。
+
+### 剩余（现场待验收）
+- 真实 QQ 私聊/群聊 WAV/OGG 各 ≥5 正例、发送回执与 `get_msg` 一致、客户端播放、
+  真实缺编码器/坏文件/超大/超时/停止反例尚未在本轮执行；issue #29 与
+  `feat-008` 不标记完成。

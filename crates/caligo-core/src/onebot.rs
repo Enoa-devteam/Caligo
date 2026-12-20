@@ -1,7 +1,10 @@
 //! OneBot V11 action layer. All transports share this action registry and
 //! dispatch exactly once through `SendSink`.
 
-use crate::media_tool::{ContainerFormat, MediaError, MediaTool, StopToken, MAX_RECORD_OUTPUT_BYTES};
+use crate::media_tool::{
+    detect_audio_container, ContainerFormat, MediaError, MediaTool, StopToken,
+    MAX_RECORD_INPUT_BYTES, MAX_RECORD_OUTPUT_BYTES,
+};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use caligo_model::capability::{positive_decimal, GroupInfo, HostQuery, QueryData, QueryOutcome, VoiceDownload, VoiceInfo, MAX_VOICE_DOWNLOAD_BYTES};
 use caligo_model::onebot_traits::{
@@ -67,6 +70,11 @@ pub trait QueryBackend {
     fn query_host(&self, query: HostQuery, timeout: Duration) -> QueryOutcome;
 
     fn voice_media(&self) -> Option<(&MediaTool, StopToken)> {
+        None
+    }
+
+    /// Configured encoder-backed media tool for WAV/OGG `record` input.
+    fn voice_encoder(&self) -> Option<(&MediaTool, StopToken)> {
         None
     }
 }
@@ -165,7 +173,7 @@ impl ActionInputSchema {
             ]
         });
         if matches!(self, Self::GroupMessage | Self::PrivateMessage | Self::Message) {
-            message["description"] = Value::from("Literal text, text segments, face segments, one mention/reply segment set, one Ark json card, one markdown card, one merged-forward node set, one Tencent SILK v3 record, one ordinary PNG/JPEG/GIF/WebP image, one bounded MP4 video, or one bounded ordinary file");
+            message["description"] = Value::from("Literal text, text segments, face segments, one mention/reply segment set, one Ark json card, one markdown card, one merged-forward node set, one Tencent SILK v3/WAV/OGG record, one ordinary PNG/JPEG/GIF/WebP image, one bounded MP4 video, or one bounded ordinary file");
             message["anyOf"].as_array_mut().unwrap().push(serde_json::json!({
                 "type":"array", "minItems":1, "maxItems":64, "items":{
                     "type":"object", "required":["type","data"],
@@ -175,11 +183,12 @@ impl ActionInputSchema {
             }));
             message["anyOf"].as_array_mut().unwrap().push(serde_json::json!({
                 "type":"array", "minItems":1, "maxItems":1, "items":{
-                    "type":"object", "required":["type","data"],
+                    "type":"object","required":["type","data"],
                     "properties":{"type":{"const":"record"}, "data":{
                         "type":"object","required":["file"],
                         "properties":{"file":{"type":"string","pattern":"^base64://",
-                            "maxLength":9+4*caligo_model::voice::MAX_SEND_BYTES.div_ceil(3)}}
+                            "maxLength":9+4*(MAX_RECORD_INPUT_BYTES as usize).div_ceil(3),
+                            "description":"Bounded Tencent SILK v3, WAV, or OGG Base64; WAV/OGG require a configured SILK encoder"}}
                     }}
                 }
             }));
@@ -915,6 +924,85 @@ fn resolve_mentions(
     Ok(())
 }
 
+enum RecordInput {
+    Silk(Vec<u8>),
+    Container(Vec<u8>),
+}
+
+fn decode_record_base64(file: &str) -> Result<RecordInput, (i32, &'static str)> {
+    let encoded = file
+        .strip_prefix("base64://")
+        .ok_or((RET_BAD_PARAMS, "语音 file 须为 base64:// 的腾讯 SILK v3、WAV 或 OGG"))?;
+    if encoded.len() > 4 * (MAX_RECORD_INPUT_BYTES as usize).div_ceil(3) {
+        return Err((RET_BAD_PARAMS, "语音 Base64 超出大小上限"));
+    }
+    let bytes = STANDARD
+        .decode(encoded)
+        .map_err(|_| (RET_BAD_PARAMS, "语音 Base64 无效"))?;
+    if bytes.is_empty() {
+        return Err((RET_BAD_PARAMS, "语音内容为空"));
+    }
+    if caligo_model::voice::validate_short_tencent_silk(&bytes) {
+        return Ok(RecordInput::Silk(bytes));
+    }
+    if detect_audio_container(&bytes).is_some() {
+        if bytes.len() as u64 > MAX_RECORD_INPUT_BYTES {
+            return Err((RET_BAD_PARAMS, "语音文件超过大小上限"));
+        }
+        return Ok(RecordInput::Container(bytes));
+    }
+    Err((RET_BAD_PARAMS, "语音 file 须为有界的腾讯 SILK v3、WAV 或 OGG Base64"))
+}
+
+fn record_transcode_response(error: MediaError, echo: Value) -> ActionResponse {
+    match error {
+        MediaError::TimedOut | MediaError::Stopped => {
+            ActionResponse::failed(RET_NOT_CONFIRMED, "语音转码超时或已停止", echo)
+        }
+        MediaError::FileTooLarge { .. } => {
+            ActionResponse::failed(RET_UNSUPPORTED, "语音超过转码大小上限", echo)
+        }
+        MediaError::InvalidInput(_) => {
+            ActionResponse::failed(RET_BAD_PARAMS, "语音文件无效或不受支持", echo)
+        }
+        MediaError::ToolUnavailable(_) | MediaError::InvalidConfig(_) => {
+            ActionResponse::failed(RET_UNSUPPORTED, "未配置或不可用语音编码器", echo)
+        }
+        _ => ActionResponse::failed(RET_NOT_READY, "语音转码失败", echo),
+    }
+}
+
+fn encode_record(
+    bytes: &[u8],
+    queries: &dyn QueryBackend,
+    echo: &Value,
+) -> Result<Vec<u8>, ActionResponse> {
+    let Some((tool, stop)) = queries.voice_encoder() else {
+        return Err(ActionResponse::failed(RET_UNSUPPORTED, "未配置语音编码器", echo.clone()));
+    };
+    if bytes.len() as u64 > tool.config().max_input_bytes {
+        return Err(ActionResponse::failed(RET_BAD_PARAMS, "语音文件超过大小上限", echo.clone()));
+    }
+    let artifact = tool
+        .container_bytes_to_silk(bytes, &stop)
+        .map_err(|error| record_transcode_response(error, echo.clone()))?;
+    if artifact.bytes.len() > caligo_model::voice::MAX_SEND_BYTES {
+        return Err(ActionResponse::failed(
+            RET_UNSUPPORTED,
+            "语音编码输出超过发送大小上限",
+            echo.clone(),
+        ));
+    }
+    if !caligo_model::voice::validate_short_tencent_silk(&artifact.bytes) {
+        return Err(ActionResponse::failed(
+            RET_NOT_READY,
+            "语音编码输出不是有界的腾讯 SILK v3",
+            echo.clone(),
+        ));
+    }
+    Ok(artifact.bytes)
+}
+
 fn send_payload(
     target_kind: SendTargetKind,
     params: &Value,
@@ -1110,13 +1198,33 @@ fn send_payload(
             return dispatch_send(echo, sink.send_file(target, resource), allow_async);
         }
         if item.get("type").and_then(Value::as_str) == Some("record") {
-            let Some(silk) = item.get("data").and_then(|data| data.get("file"))
-                .and_then(Value::as_str).and_then(|file| file.strip_prefix("base64://"))
-                .filter(|encoded| encoded.len() <= 4 * caligo_model::voice::MAX_SEND_BYTES.div_ceil(3))
-                .and_then(|encoded| STANDARD.decode(encoded).ok())
-                .filter(|bytes| caligo_model::voice::validate_short_tencent_silk(bytes))
+            let Some(file) = item.get("data").and_then(|data| data.get("file"))
+                .and_then(Value::as_str)
             else {
-                return ActionResponse::failed(RET_BAD_PARAMS, "语音 file 须为有界的腾讯 SILK v3 Base64", echo);
+                return ActionResponse::failed(
+                    RET_BAD_PARAMS,
+                    "语音 file 须为有界的腾讯 SILK v3、WAV 或 OGG Base64",
+                    echo,
+                );
+            };
+            let input = match decode_record_base64(file) {
+                Ok(input) => input,
+                Err((retcode, wording)) => return ActionResponse::failed(retcode, wording, echo),
+            };
+            let valid_target = match &target {
+                SendTarget::Private { user_id } if *user_id > 0 => true,
+                SendTarget::Group { group_id } if *group_id > 0 => true,
+                _ => false,
+            };
+            if !valid_target {
+                return ActionResponse::failed(RET_BAD_PARAMS, "语音目标须为正整数", echo);
+            }
+            let silk = match input {
+                RecordInput::Silk(silk) => silk,
+                RecordInput::Container(bytes) => match encode_record(&bytes, queries, &echo) {
+                    Ok(silk) => silk,
+                    Err(response) => return response,
+                },
             };
             let outcome = match target {
                 SendTarget::Private { user_id } if user_id > 0 => sink.send_private_voice(user_id, silk),

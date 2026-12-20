@@ -87,6 +87,12 @@ impl QueryBackend for DaemonQueryBackend {
         media.config().silk_decoder.as_ref()?;
         Some((media, StopToken::from_flag(self.daemon.stop_flag())))
     }
+
+    fn voice_encoder(&self) -> Option<(&MediaTool, StopToken)> {
+        let media = self.daemon.voice_media.as_ref()?;
+        media.config().silk_encoder.as_ref()?;
+        Some((media, StopToken::from_flag(self.daemon.stop_flag())))
+    }
 }
 
 impl DaemonSendSink {
