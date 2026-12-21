@@ -313,8 +313,8 @@ impl ActionInputSchema {
             }
             Self::Image => {
                 schema["properties"] = serde_json::json!({
-                    "file":{"type":"string","maxLength":128,"description":"Caligo image file token or caligo-upload id"},
-                    "file_id":{"type":"string","maxLength":128,"description":"Alternate Caligo image file token or caligo-upload id"}
+                    "file":{"type":"string","maxLength":128,"description":"Caligo image file token or live local caligo-upload id; deleted or expired uploads fail explicitly"},
+                    "file_id":{"type":"string","maxLength":128,"description":"Alternate Caligo image file token or live local caligo-upload id"}
                 });
                 schema["oneOf"] = serde_json::json!([{"required":["file"]},{"required":["file_id"]}]);
             }
@@ -322,14 +322,14 @@ impl ActionInputSchema {
                 schema["properties"] = serde_json::json!({
                     "file":{"type":"string", "pattern":"^base64://",
                         "maxLength":9 + 4*caligo_model::image::MAX_SEND_BYTES.div_ceil(3),
-                        "description":"Bounded ordinary PNG/JPEG/GIF/WebP in Base64; unsupported formats are rejected explicitly"}
+                        "description":"Bounded ordinary PNG/JPEG/GIF/WebP in Base64; unsupported formats are rejected explicitly. The returned id is a local daemon resource with a 10 minute TTL, not a native QQ media id or lifetime."}
                 });
                 schema["required"] = serde_json::json!(["file"]);
             }
             Self::ImageUploadId => {
                 schema["properties"] = serde_json::json!({
                     "upload_id":{"type":"string","maxLength":128,"pattern":"^caligo-upload:",
-                        "description":"Caligo upload resource id"}
+                        "description":"Local Caligo upload resource id; deletion only releases local daemon bytes and does not claim native QQ media was deleted"}
                 });
                 schema["required"] = serde_json::json!(["upload_id"]);
             }
@@ -1292,6 +1292,10 @@ fn query_response_with_voice(
 ) -> ActionResponse {
     let invalid =
         || ActionResponse::failed(RET_BAD_REQUEST, "宿主查询响应不符合合同", echo.clone());
+    let image_query = matches!(
+        query,
+        HostQuery::ImageInfo { .. } | HostQuery::ImageDownload { .. }
+    );
     let outcome = backend.query_host(query.clone(), QUERY_TIMEOUT);
     let data = match outcome {
         QueryOutcome::Success(data) => match (query, data) {
@@ -1337,13 +1341,16 @@ fn query_response_with_voice(
         QueryOutcome::Unsupported => return ActionResponse::failed(RET_UNSUPPORTED, "宿主未支持此查询", echo),
         QueryOutcome::NotReady => return ActionResponse::failed(RET_NOT_READY, "宿主查询尚未就绪", echo),
         QueryOutcome::PermissionDenied => return ActionResponse::failed(RET_PERMISSION_DENIED, "宿主拒绝查询权限", echo),
-        QueryOutcome::Rejected { code, reason } => return ActionResponse::failed(
-            RET_BAD_REQUEST, &format!("宿主查询拒绝 (code={code}): {reason}"), echo),
+        QueryOutcome::Rejected { code, reason } => {
+            if image_query && code == 404 && reason == "image message unavailable" {
+                return ActionResponse::failed(RET_BAD_REQUEST, "图片资源不可用或已失效", echo);
+            }
+            return ActionResponse::failed(
+                RET_BAD_REQUEST, &format!("宿主查询拒绝 (code={code}): {reason}"), echo);
+        }
         QueryOutcome::Timeout => return ActionResponse::failed(RET_NOT_CONFIRMED, "宿主查询超时", echo),
         QueryOutcome::Disconnected => return ActionResponse::failed(RET_NOT_CONFIRMED, "宿主查询连接已断开", echo),
-        QueryOutcome::InvalidResponse
-            if matches!(query, HostQuery::ImageInfo { .. } | HostQuery::ImageDownload { .. }) =>
-        {
+        QueryOutcome::InvalidResponse if image_query => {
             return ActionResponse::failed(RET_BAD_REQUEST, "图片资源不可用或已失效", echo)
         }
         QueryOutcome::InvalidResponse => return invalid(),
@@ -1470,13 +1477,44 @@ fn image_bytes(
     Some(bytes)
 }
 
-fn get_image(params: &Value, store: &dyn StoreReader, queries: &dyn QueryBackend, echo: Value) -> ActionResponse {
+fn get_image(
+    params: &Value,
+    sink: &mut dyn SendSink,
+    store: &dyn StoreReader,
+    queries: &dyn QueryBackend,
+    echo: Value,
+) -> ActionResponse {
     let file = match (params.get("file"),params.get("file_id")) {
         (Some(v),None) | (None,Some(v)) => v.as_str(), _ => None,
     };
-    let Some(file) = file.filter(|v| !v.is_empty() && v.len() <= 64) else {
+    let Some(file) = file.filter(|v| !v.is_empty() && v.len() <= 128) else {
         return ActionResponse::failed(RET_BAD_PARAMS,"必须提供一个图片文件标识",echo);
     };
+    if caligo_model::capability::image_upload_id(file) {
+        // Local upload resources are read from the daemon store with their own
+        // TTL/delete lifecycle; this does not query or claim native QQ media.
+        let bytes = match sink.resolve_image_upload(file) {
+            Ok(bytes) => bytes,
+            Err(reason) => return ActionResponse::failed(RET_UNSUPPORTED, &reason, echo),
+        };
+        if bytes.len() > caligo_model::capability::MAX_IMAGE_DOWNLOAD_BYTES as usize {
+            return ActionResponse::failed(RET_UNSUPPORTED, "图片超过当前下载上限", echo);
+        }
+        let metadata = match caligo_model::image::inspect(&bytes) {
+            Ok(metadata) => metadata,
+            Err(caligo_model::image::ImageError::UnsupportedFormat) => {
+                return ActionResponse::failed(RET_UNSUPPORTED, "图片格式不受支持", echo)
+            }
+            Err(_) => {
+                return ActionResponse::failed(RET_BAD_PARAMS, "图片内容无效或超出大小上限", echo)
+            }
+        };
+        return ActionResponse::ok(serde_json::json!({
+            "file_size": bytes.len().to_string(),
+            "file_name": format!("image.{}", metadata.format.extension()),
+            "base64": STANDARD.encode(bytes),
+        }), echo);
+    }
     let Some(info) = store.image_info(file) else {
         return ActionResponse::failed(RET_BAD_REQUEST,"图片文件标识不存在",echo);
     };
@@ -1791,7 +1829,7 @@ pub fn handle_action_with_queries(
             query_response(if refresh { HostQuery::SelfProfile } else { HostQuery::LoginInfo }, queries, echo)
         }
         ActionHandlerKind::GetRecord => get_record(params, store, queries, echo),
-        ActionHandlerKind::GetImage => get_image(params, store, queries, echo),
+        ActionHandlerKind::GetImage => get_image(params, sink, store, queries, echo),
         ActionHandlerKind::UploadImage => upload_image(params, sink, echo),
         ActionHandlerKind::DeleteImageUpload => delete_image_upload(params, sink, echo),
         ActionHandlerKind::UploadVideo => upload_video(params, sink, echo),
@@ -3363,6 +3401,13 @@ mod tests {
                     RET_BAD_REQUEST,
                 ),
                 (QueryOutcome::InvalidResponse, RET_BAD_REQUEST),
+                (
+                    QueryOutcome::Rejected {
+                        code: 404,
+                        reason: "image message unavailable".into(),
+                    },
+                    RET_BAD_REQUEST,
+                ),
                 (QueryOutcome::Unsupported, RET_UNSUPPORTED),
                 (QueryOutcome::Timeout, RET_NOT_CONFIRMED),
             ] {
@@ -3382,6 +3427,24 @@ mod tests {
                 assert_eq!(response.retcode, expected_code, "{format:?}");
                 assert_eq!(response.data, Value::Null);
             }
+            let queries = FormatQueries {
+                info: info.clone(),
+                bytes: bytes.clone(),
+                outcome: Some(QueryOutcome::Rejected {
+                    code: 404,
+                    reason: "image message unavailable".into(),
+                }),
+            };
+            let response = handle_action_with_queries(
+                "get_image",
+                &serde_json::json!({"file":"caligo-image:10001:42"}),
+                Value::Null,
+                &mut ConfirmedSink::default(),
+                &store,
+                &queries,
+            );
+            assert_eq!(response.retcode, RET_BAD_REQUEST);
+            assert_eq!(response.wording.as_deref(), Some("图片资源不可用或已失效"));
         }
     }
 
@@ -3578,8 +3641,9 @@ mod tests {
                 }
             }
             fn delete_image_upload(&mut self, upload_id: &str) -> Result<(), String> {
-                if upload_id == "caligo-upload:10001:0123456789abcdef0123456789abcdef" {
-                    self.png = None;
+                if upload_id == "caligo-upload:10001:0123456789abcdef0123456789abcdef"
+                    && self.png.take().is_some()
+                {
                     Ok(())
                 } else {
                     Err("上传资源不存在或已失效".into())
@@ -3598,6 +3662,20 @@ mod tests {
         assert_eq!(upload.retcode, 0, "{upload:?}");
         let upload_id = upload.data["upload_id"].as_str().unwrap().to_string();
         assert_eq!(sink.png.as_ref().unwrap(), &png);
+        let read = handle_action(
+            "get_image",
+            &serde_json::json!({"file": upload_id}),
+            Value::Null,
+            &mut sink,
+            &FakeStore,
+        );
+        assert_eq!(read.retcode, 0, "{read:?}");
+        assert_eq!(read.data["file_size"], png.len().to_string());
+        assert_eq!(read.data["file_name"], "image.png");
+        assert_eq!(
+            STANDARD.decode(read.data["base64"].as_str().unwrap()).unwrap(),
+            png
+        );
         let sent = handle_action(
             "send_private_msg",
             &serde_json::json!({"user_id":8,"message":[{"type":"image","data":{"file":upload_id}}]}),
@@ -3612,16 +3690,35 @@ mod tests {
             0
         );
         assert!(sink.png.is_none());
-        assert_eq!(
-            handle_action(
-                "send_private_msg",
-                &serde_json::json!({"user_id":8,"message":[{"type":"image","data":{"file":upload_id}}]}),
-                Value::Null,
-                &mut sink,
-                &FakeStore,
-            ).retcode,
-            RET_UNSUPPORTED
+        let send_deleted = handle_action(
+            "send_private_msg",
+            &serde_json::json!({"user_id":8,"message":[{"type":"image","data":{"file":upload_id}}]}),
+            Value::Null,
+            &mut sink,
+            &FakeStore,
         );
+        assert_eq!(send_deleted.retcode, RET_UNSUPPORTED);
+        assert_eq!(send_deleted.data, Value::Null);
+        assert!(send_deleted.wording.as_deref().unwrap().contains("上传资源不存在或已失效"));
+        let read_deleted = handle_action(
+            "get_image",
+            &serde_json::json!({"file": upload_id}),
+            Value::Null,
+            &mut sink,
+            &FakeStore,
+        );
+        assert_eq!(read_deleted.retcode, RET_UNSUPPORTED);
+        assert_eq!(read_deleted.data, Value::Null);
+        assert!(read_deleted.wording.as_deref().unwrap().contains("上传资源不存在或已失效"));
+        let delete_deleted = handle_action(
+            "delete_image_upload",
+            &serde_json::json!({"upload_id": upload_id}),
+            Value::Null,
+            &mut sink,
+            &FakeStore,
+        );
+        assert_eq!(delete_deleted.retcode, RET_UNSUPPORTED);
+        assert_eq!(delete_deleted.data, Value::Null);
         assert_eq!(
             handle_action("upload_image", &serde_json::json!({"file":"base64://not-png"}), Value::Null, &mut sink, &FakeStore).retcode,
             RET_BAD_PARAMS
