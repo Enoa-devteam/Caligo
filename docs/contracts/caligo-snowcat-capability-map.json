@@ -1928,7 +1928,7 @@
     },
     "forward": {
       "status": "partial_offline",
-      "reason": "Private and group merged-forward segments send persisted or custom text/face/json nodes through wrapper multiForwardMsgWithComment, verify each expanded node via getMultiMsg before reporting a receipt, and expand stored cards through bounded get_forward_msg; mixed-clone sender identity and QQ field acceptance remain open.",
+      "reason": "Private and group merged-forward segments send persisted or custom text/face/json nodes through wrapper multiForwardMsgWithComment, verify each expanded node via getMultiMsg before reporting a receipt, and expand stored cards through bounded get_forward_msg; QQ field validation passed on 9.9.36-53644, while mixed-clone sender identity, native time ordering and long-term lifetime boundaries remain open.",
       "implementation": [
         {
           "path": "crates/caligo-core/src/onebot.rs",
@@ -2048,7 +2048,7 @@
             "symbol": "fn forward_message_query_normalizes_nodes_and_rejects_bad_shapes()"
           }
         ],
-        "limits": "Offline contract only; QQ field acceptance for get_forward_msg, custom non-text nodes, cross-conversation direct forward and per-node receipts remains open. Mixed/multi-source clone senders display as self; arbitrary custom user_id and packet-level multi-msg upload are not implemented; custom node media/markdown and outbound markdown remain explicit 1404."
+        "limits": "QQ field validation passed for get_forward_msg by message_id/local id/resId, nested expansion, custom text/face/json nodes, cross-conversation and same-conversation chronological forwards, mixed/multi-source cloning, core-restart re-query and explicit negative checks. Native multiForwardMsgWithComment orders nodes by message time (non-chronological input fails closed as 1501); mixed/multi-source clone senders display as self; arbitrary custom user_id and packet-level multi-msg upload are not implemented; custom node media/markdown and outbound markdown remain explicit 1404; long-term resId/card lifetime and revocation remain unverified."
       }
     }
   },
@@ -2540,7 +2540,7 @@
       "reference_id": "onebot.action.get_forward_msg",
       "category": "actions",
       "status": "partial_offline",
-      "reason": "Private and group merged-forward segments send persisted or custom text/face/json nodes through wrapper multiForwardMsgWithComment, verify each expanded node via getMultiMsg before reporting a receipt, and expand stored cards through bounded get_forward_msg; mixed-clone sender identity and QQ field acceptance remain open.",
+      "reason": "Private and group merged-forward segments send persisted or custom text/face/json nodes through wrapper multiForwardMsgWithComment, verify each expanded node via getMultiMsg before reporting a receipt, and expand stored cards through bounded get_forward_msg; QQ field validation passed on 9.9.36-53644, while mixed-clone sender identity, native time ordering and long-term lifetime boundaries remain open.",
       "assessment": "forward"
     },
     {
@@ -6775,7 +6775,7 @@
       "reference_id": "message_segment.forward",
       "category": "message_segments",
       "status": "partial_offline",
-      "reason": "Private and group merged-forward segments send persisted or custom text/face/json nodes through wrapper multiForwardMsgWithComment, verify each expanded node via getMultiMsg before reporting a receipt, and expand stored cards through bounded get_forward_msg; mixed-clone sender identity and QQ field acceptance remain open.",
+      "reason": "Private and group merged-forward segments send persisted or custom text/face/json nodes through wrapper multiForwardMsgWithComment, verify each expanded node via getMultiMsg before reporting a receipt, and expand stored cards through bounded get_forward_msg; QQ field validation passed on 9.9.36-53644, while mixed-clone sender identity, native time ordering and long-term lifetime boundaries remain open.",
       "assessment": "forward"
     },
     {
@@ -35391,7 +35391,7 @@
       "reference_id": "wrapper_interface.NodeIKernelMsgService.multiForwardMsgWithComment.97",
       "category": "wrapper_interfaces",
       "status": "partial_offline",
-      "reason": "Private and group merged-forward segments send persisted or custom text/face/json nodes through wrapper multiForwardMsgWithComment, verify each expanded node via getMultiMsg before reporting a receipt, and expand stored cards through bounded get_forward_msg; mixed-clone sender identity and QQ field acceptance remain open.",
+      "reason": "Private and group merged-forward segments send persisted or custom text/face/json nodes through wrapper multiForwardMsgWithComment, verify each expanded node via getMultiMsg before reporting a receipt, and expand stored cards through bounded get_forward_msg; QQ field validation passed on 9.9.36-53644, while mixed-clone sender identity, native time ordering and long-term lifetime boundaries remain open.",
       "assessment": "forward"
     },
     {
@@ -36490,7 +36490,7 @@
       "reference_id": "wrapper_interface.NodeIKernelMsgService.getMultiMsg.564",
       "category": "wrapper_interfaces",
       "status": "partial_offline",
-      "reason": "Private and group merged-forward segments send persisted or custom text/face/json nodes through wrapper multiForwardMsgWithComment, verify each expanded node via getMultiMsg before reporting a receipt, and expand stored cards through bounded get_forward_msg; mixed-clone sender identity and QQ field acceptance remain open.",
+      "reason": "Private and group merged-forward segments send persisted or custom text/face/json nodes through wrapper multiForwardMsgWithComment, verify each expanded node via getMultiMsg before reporting a receipt, and expand stored cards through bounded get_forward_msg; QQ field validation passed on 9.9.36-53644, while mixed-clone sender identity, native time ordering and long-term lifetime boundaries remain open.",
       "assessment": "forward"
     },
     {
