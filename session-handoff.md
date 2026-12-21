@@ -1,5 +1,7 @@
 # Session handoff
 
+2026-12-21 N6b 图片上传资源生命周期/native 删除边界（issue #28）：离线补齐 `get_image` 读取存活本地 `caligo-upload:` id、删除/过期/跨账号显式 `1404`、bridge `rejected 404 image message unavailable` 映射 `1440 图片资源不可用或已失效`，并在 schema 明确本地 TTL 与“不声称 native 已删除”；跨 QQ 重启正例与失效反例沿用既有现场记录，未新增 QQ 现场动作。下一步若需关闭 native 删除/真实寿命缺口，须先取得可验证 native 入口与受控现场授权；当前产品仅保证本地 TTL。证据见 `docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md`。
+
 2026-12-20 issue #29 已关闭；`feature_list.json` 的 `feat-008` 保持 `in-progress`（done_criteria 证据已闭合，但依赖 `feat-006` 仍 in-progress，`check-docs` 禁止标 done）；N6c 语音现场证据见 `local-evidence/feat008-n6c-voice-record-field-20261220c/` 与 `docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md`。
 
 2026-12-20 N6c OneBot 语音 `record` WAV/OGG 自动编码现场验收通过（issue #29 / release2 提交 `d21b48f`）：新 QQ 主根 PID 28764（Stella/1694717255）一次准入，群 `1060875482`（Entropy Studio）禁言门通过；私聊/群聊各 10/10（WAV 私聊 ID `1/3/12/13/19`、OGG `21/24/27/29/33`，群 WAV `34/36/37/38/40`、OGG `41/42/43/44/46`），发送均 `ok/0`，`get_msg` 与 `get_record` 返回的 `voice.silk` 字节与预期完全一致；16/16 反例（含缺工具/缺编码器 1404、73 秒样本编码超时 1501、损坏 WAV 1502、超大/坏输入/输出超限 1400/1404）无新 outbound 消息。受控 core 重启 3.5 秒恢复、journal 前缀保持、`get_msg 46` 跨重启可读；最终 stop exit 0、bridge 保留、QQ responsive。历史失败代次 PID 2464（`invalid_voice_storage_path` → 修复 `d21b48f` 缓存路径 realpath 规范化 + junction/对象回归）与 PID 12808（群 `629933025` `send_result_ambiguous=120`，改用 `1060875482`）留档；`feat-008` 因依赖链 feat-006→feat-005 仍 in-progress。

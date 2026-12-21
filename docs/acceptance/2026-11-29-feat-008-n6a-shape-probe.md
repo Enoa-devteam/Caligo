@@ -1558,3 +1558,66 @@ Stella/1694717255），一次准入 attach、`login_ok=true`，目标登记群
 - issue #29 已关闭；`feat-008` 的 done_criteria 证据已闭合，但依赖
   `feat-006` → `feat-005` 仍 in-progress，按 `check-docs` 规则保持 in-progress；
   未把转码成功或群切换当作未验证能力的替代证据。
+
+## 2026-12-21 N6b 图片上传资源生命周期与 native 删除语义（issue #28）
+
+### 产品合同（本地 TTL 与 native 生命周期分离）
+
+- **本地上传资源**：`upload_image` 只把有界普通 PNG/JPEG/GIF/WebP 保存在 daemon
+  内存，按账号隔离，上限 8 个 / 合计 1 MiB / 10 分钟 TTL；响应给出 `upload_id`、
+  `size`、`sha256`、`width`、`height`、`format`、`created_at_unix_ms`、
+  `expires_at_unix_ms`。该资源 id 是本地上传资源，不是 native QQ 媒体 id，
+  其 TTL 也不代表 QQ 侧资源寿命。
+- **引用发送**：`send_private_msg`/`send_group_msg`/`send_msg` 的 image `file`
+  接受存活的 `caligo-upload:` id；引用发送时解析本地字节并重新校验格式，发送结果
+  与上传结果独立返回。native 上传仍发生在发送回调内部。
+- **读取与显式失败**：`get_image` 对存活的 `caligo-upload:` id 返回
+  `base64`/`file_size`/`file_name`（不暴露本地路径）；对已删除、过期、未知或
+  跨账号的上传 id 返回显式 `1404 上传资源不存在或已失效`，`data=null`，不返回
+  空字节或假成功。`delete_image_upload` 与引用发送对同一批失效状态同样显式
+  `1404`；本地 TTL 到期后资源被清理，容量随之释放。
+- **阶段独立**：上传返回资源元数据；引用发送返回独立 `message_id` 并持久化
+  `caligo-image:` token；`delete_image_upload` 只释放本地 daemon 字节并返回
+  `{}`；之后读取已持久化消息及其 token 不受本地删除影响，仍由 `get_msg`/
+  `get_image` 独立查询 native 资源。
+- **native 媒体 ID 与不可用边界**：自发送/查询回执中的 native `fileUuid` 作为
+  `ImageInfo.file_uuid` 持久化，并在 `get_msg.image.data.file_id` 暴露；它不提供
+  独立回源或无期限保证。旧消息的 native 资源不可用时，bridge 返回
+  `rejected 404 image message unavailable`，core 映射为显式
+  `1440 图片资源不可用或已失效`（协议损坏仍保持原合同失败）；超过当前 128 KiB
+  下载上限的已持久消息在读回前即返回显式 `1404 图片超过当前下载上限`。
+- **删除边界**：没有取得 native QQ 主动删除媒体资源的可验证入口/回执，因此
+  `delete_image_upload` 只保证删除本地 Caligo 上传资源，不声称 native QQ 媒体
+  已删除；本地 TTL 到期也不声明 native 资源同步回收。产品只保证本地 TTL 与上述
+  显式失败语义。
+
+### 跨 QQ 重启/跨代次现场证据（沿用既有记录，本次未新增 QQ 现场动作）
+
+- 正例：`2026-12-05 N6b native 图片媒体 ID 持久化（通过）`与本文件
+  `2026-12-05 资源寿命跨代次现场`中，跨 QQ 重启后持久 `get_msg` 仍返回原图片
+  段、`caligo-image:` token 与 native `file_id`；`2026-12-05 N6b 图片不可用显式
+  wording（通过）`记录同一已失效样本的 `get_image` 返回
+  `1440 "图片资源不可用或已失效"`、`data=null`、无字节且不重试。
+- 失效反例：`2026-12-05 N6b native 图片资源有效期（跨代次，边界）`与
+  `2026-12-05 资源寿命跨代次现场`记录跨 QQ 重启后旧消息 native 读取失败：
+  128 KiB 内样本返回 `1440`（显式不可用），超过上限样本返回
+  `1404 图片超过当前下载上限`，均无字节、无假成功。
+- 上传→引用发送→删除/TTL→读取的本轮离线与既有现场边界：`2026-12-19 N6b 非 PNG
+  图片格式现场验收`已覆盖上传/引用发送/`get_msg`/`get_image`、逐条删除、TTL 到期
+  `1404`、容量 `1440` 与 core 重启；本节离线实现补齐本地上传 id 的直接读取与
+  删除后持久消息仍可独立读取的回归。
+
+### 离线实现与回归
+
+- `get_image` 接受存活 `caligo-upload:` id 并返回与消息图片一致的
+  `base64`/`file_size`/`file_name`；删除/过期/跨账号/未知显式 `1404`。
+- core 对 bridge 图片不可用 `rejected 404 image message unavailable` 与
+  `InvalidResponse` 统一映射为 `1440 图片资源不可用或已失效`，其它协议错误保持
+  原失败合同。
+- action schema 明确标注本地上传资源 10 分钟 TTL、删除仅本地、不声称 native 已删。
+- 回归：`cargo test -p caligo-core --lib --locked --offline --target-dir target-harness`
+  101 passed；`onebot_private_send_lab` 7 passed（含上传→读取→引用发送→删除→
+  显式失败、删除后持久消息 `get_image` 仍成功）；`onebot_query_lab` 10 passed；
+  `capability_query_lab` 17 passed；`wrapper_image_chain` 1 passed。
+- 本次为离线实现与既有现场证据复核，未新增 QQ 现场发送/重启动作；native 主动
+  删除与真实 native 有效期时长仍按未取证处理，不提升 feat-008 状态。

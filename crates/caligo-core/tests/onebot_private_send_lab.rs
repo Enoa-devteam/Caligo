@@ -550,6 +550,18 @@ fn image_upload_action_uses_the_daemon_store_without_a_bridge() {
     let upload_id = upload.data["upload_id"].as_str().unwrap().to_string();
     assert_eq!(upload.data["size"], png.len());
     assert_eq!(lab.daemon.resolve_image_upload(&upload_id).unwrap(), png);
+    let read = handler(
+        "get_image",
+        &json!({"file": upload_id}),
+        json!("read"),
+    );
+    assert_eq!(read.retcode, 0, "{read:?}");
+    assert_eq!(read.data["file_size"], png.len().to_string());
+    assert_eq!(read.data["file_name"], "image.png");
+    assert_eq!(
+        STANDARD.decode(read.data["base64"].as_str().unwrap()).unwrap(),
+        png
+    );
     let deleted = handler(
         "delete_image_upload",
         &json!({"upload_id":upload_id}),
@@ -557,6 +569,20 @@ fn image_upload_action_uses_the_daemon_store_without_a_bridge() {
     );
     assert_eq!(deleted.retcode, 0, "{deleted:?}");
     assert!(lab.daemon.resolve_image_upload(&upload_id).is_err());
+    let read_deleted = handler(
+        "get_image",
+        &json!({"file": upload_id}),
+        json!("read-deleted"),
+    );
+    assert_eq!(read_deleted.retcode, RET_UNSUPPORTED);
+    assert_eq!(read_deleted.data, Value::Null);
+    assert!(read_deleted.wording.as_deref().unwrap().contains("上传资源不存在或已失效"));
+    let delete_deleted = handler(
+        "delete_image_upload",
+        &json!({"upload_id":upload_id}),
+        json!("delete-deleted"),
+    );
+    assert_eq!(delete_deleted.retcode, RET_UNSUPPORTED);
     let missing = handler(
         "send_private_msg",
         &json!({"user_id":8,"message":[{"type":"image","data":{"file":upload_id}}]}),
@@ -704,6 +730,85 @@ fn uploaded_png_id_sends_once_and_persists_the_public_image_id() {
     assert_eq!(
         handler("delete_image_upload", &json!({"upload_id":upload_id}), Value::Null).retcode,
         0
+    );
+    // Deleting the local upload resource does not delete the persisted message
+    // or its native readback: get_image still reads through an advertised scope.
+    bridge
+        .send(&BridgeMsg::QueryCapabilities {
+            revision: caligo_model::ipc_v3::CAPABILITY_QUERY_REVISION,
+            scope: scope.clone(),
+            capabilities: vec![QueryCapability::ImageDownload],
+        })
+        .unwrap();
+    bridge
+        .send(&BridgeMsg::Health {
+            ingress_pending: 0,
+            native_ops_total: 0,
+        })
+        .unwrap();
+    assert!(matches!(
+        bridge.recv().unwrap(),
+        CoreToBridgeMsg::HealthAck {}
+    ));
+    let call = handler.clone();
+    let token_read = token.clone();
+    let reader = std::thread::spawn(move || {
+        call("get_image", &json!({"file": token_read}), json!("read-after-delete"))
+    });
+    let CoreToBridgeMsg::Query {
+        request_id,
+        scope: query_scope,
+        query,
+        ..
+    } = bridge.recv().unwrap()
+    else {
+        panic!("expected image download query after local delete")
+    };
+    assert_eq!(query_scope, scope);
+    let stored_info = ImageInfo {
+        chat_type: 1,
+        peer_uid: "u_friend".into(),
+        sender_uin: "10001".into(),
+        message_id: native_id.into(),
+        element_id: "90071992547409931236".into(),
+        md5: "e605ef58c3bb5f33463782ab90d58295".into(),
+        size: png.len() as u32,
+        width: 1,
+        height: 1,
+        pic_type: 1000,
+        format: caligo_model::image::ImageFormat::Png,
+        file_uuid: None,
+    };
+    assert_eq!(
+        query,
+        HostQuery::ImageDownload {
+            chat_type: 1,
+            peer_uid: "u_friend".into(),
+            sender_uin: "10001".into(),
+            message_id: native_id.into(),
+            element_id: "90071992547409931236".into(),
+            format: caligo_model::image::ImageFormat::Png,
+        }
+    );
+    bridge
+        .send(&BridgeMsg::QueryResult {
+            request_id,
+            scope,
+            outcome: QueryOutcome::Success(QueryData::ImageDownload(
+                caligo_model::capability::ImageDownload {
+                    info: stored_info,
+                    image_hex: png.iter().map(|byte| format!("{byte:02x}")).collect(),
+                },
+            )),
+        })
+        .unwrap();
+    let read = reader.join().unwrap();
+    assert_eq!(read.retcode, 0, "{read:?}");
+    assert_eq!(read.data["file_name"], "image.png");
+    assert_eq!(read.data["file_size"], png.len().to_string());
+    assert_eq!(
+        STANDARD.decode(read.data["base64"].as_str().unwrap()).unwrap(),
+        png
     );
 }
 
