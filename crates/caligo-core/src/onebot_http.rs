@@ -629,6 +629,12 @@ mod tests {
         fn online_status(&self) -> Option<bool> {
             Some(true)
         }
+        fn forward_reference_by_res_id(
+            &self,
+            _: &str,
+        ) -> Option<caligo_model::onebot_traits::ForwardReference> {
+            None
+        }
     }
 
     fn serve_raw(req: Vec<Vec<u8>>, max_body: usize, token: Option<&str>) -> String {

@@ -1304,6 +1304,13 @@ mod tests {
         assert_eq!(reference.peer_chat_type, 2);
         assert_eq!(reference.peer_uin, "30003");
         assert!(store.forward_reference(9999).is_none());
+        let by_res = store.forward_reference_by_res_id("res-1").unwrap();
+        assert_eq!(by_res.native_id, "9007199254740998");
+        assert_eq!(by_res.peer_chat_type, 2);
+        assert_eq!(by_res.peer_uin, "30003");
+        assert_eq!(by_res.peer_uid, "30003");
+        assert!(store.forward_reference_by_res_id("missing").is_none());
+        assert!(store.forward_reference_by_res_id("res 1").is_none());
     }
 
     #[test]

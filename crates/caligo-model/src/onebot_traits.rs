@@ -372,9 +372,7 @@ pub trait StoreReader {
     }
     /// Native identity of a persisted message whose inbound forward segment
     /// carries this exact `resId`. Absent for unknown or unsupported ids.
-    fn forward_reference_by_res_id(&self, _res_id: &str) -> Option<ForwardReference> {
-        None
-    }
+    fn forward_reference_by_res_id(&self, res_id: &str) -> Option<ForwardReference>;
 }
 
 pub fn voice_file_token(account_id: u64, message_id: i32) -> String {

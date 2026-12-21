@@ -1572,4 +1572,11 @@ impl StoreReader for AccountActor {
     ) -> Option<caligo_model::onebot_traits::ForwardReference> {
         self.message_store.as_ref()?.forward_reference(message_id)
     }
+
+    fn forward_reference_by_res_id(
+        &self,
+        res_id: &str,
+    ) -> Option<caligo_model::onebot_traits::ForwardReference> {
+        self.message_store.as_ref()?.forward_reference_by_res_id(res_id)
+    }
 }

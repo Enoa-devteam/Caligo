@@ -32,6 +32,12 @@ impl StoreReader for OldStore {
     fn group_peers(&self) -> Vec<String> {
         vec!["99".into()]
     }
+    fn forward_reference_by_res_id(
+        &self,
+        _: &str,
+    ) -> Option<caligo_model::onebot_traits::ForwardReference> {
+        None
+    }
 }
 struct FakeQueries {
     outcome: QueryOutcome,

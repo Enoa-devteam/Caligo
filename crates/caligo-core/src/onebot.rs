@@ -2906,6 +2906,12 @@ mod tests {
                 _ => None,
             }
         }
+        fn forward_reference_by_res_id(
+            &self,
+            _: &str,
+        ) -> Option<caligo_model::onebot_traits::ForwardReference> {
+            None
+        }
         fn reply_reference(&self, message_id: i32) -> Option<caligo_model::onebot_traits::ReplyReference> {
             (message_id == 42).then(|| caligo_model::onebot_traits::ReplyReference {
                 replay_msg_id: "9007199254740993".into(),
@@ -3700,6 +3706,7 @@ mod tests {
             fn get_msg(&self, _: i32) -> Option<StoredMessageView> { None }
             fn login_info(&self) -> Option<(u64, String)> { None }
             fn online_status(&self) -> Option<bool> { None }
+            fn forward_reference_by_res_id(&self, _: &str) -> Option<caligo_model::onebot_traits::ForwardReference> { None }
             fn reply_reference(&self, _: i32) -> Option<caligo_model::onebot_traits::ReplyReference> {
                 Some(caligo_model::onebot_traits::ReplyReference {
                     replay_msg_id: "9007199254740993".into(),
@@ -4078,6 +4085,9 @@ mod tests {
             fn online_status(&self) -> Option<bool> {
                 None
             }
+            fn forward_reference_by_res_id(&self, _: &str) -> Option<caligo_model::onebot_traits::ForwardReference> {
+                None
+            }
         }
         let mut sink = FakeSink::default();
         assert_eq!(
@@ -4117,6 +4127,9 @@ mod tests {
         }
         fn online_status(&self) -> Option<bool> {
             Some(true)
+        }
+        fn forward_reference_by_res_id(&self, _: &str) -> Option<caligo_model::onebot_traits::ForwardReference> {
+            None
         }
         fn group_peers(&self) -> Vec<String> {
             vec!["1098345913".into(), "1102382705".into()]
@@ -4190,6 +4203,9 @@ mod tests {
             }
             fn image_info(&self, file: &str) -> Option<ImageInfo> {
                 (file == "caligo-image:10001:42").then(|| self.0.clone())
+            }
+            fn forward_reference_by_res_id(&self, _: &str) -> Option<caligo_model::onebot_traits::ForwardReference> {
+                None
             }
         }
         struct FormatQueries {

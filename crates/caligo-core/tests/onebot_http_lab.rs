@@ -26,6 +26,13 @@ impl StoreReader for SharedStore {
     fn online_status(&self) -> Option<bool> {
         self.0.lock().unwrap().online_status()
     }
+
+    fn forward_reference_by_res_id(
+        &self,
+        res_id: &str,
+    ) -> Option<caligo_model::onebot_traits::ForwardReference> {
+        self.0.lock().unwrap().forward_reference_by_res_id(res_id)
+    }
 }
 
 struct FakeDaemon {
