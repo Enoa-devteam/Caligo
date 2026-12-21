@@ -1,5 +1,7 @@
 # Session handoff
 
+2026-12-21 v0.4.0 发布准备：版本与 lock 同步；发布结果见 [Release](https://github.com/Enoa-devteam/Caligo/releases/tag/v0.4.0) 和 [progress](progress.md)。现场及 feature 状态不因发布改变。
+
 2026-12-21 feat-008 N6c 合并转发第二次 QQ 重启只读续验通过（release12 / `b0a433b`，PID `33604`）：复制 PID 10516 message store（旧 8 卡 + card23）到新 pack；第二次 QQ 重启后 9/9 卡本地 ID 保留，get_msg 原 forward/resId，get_forward_msg 三路（message_id/本地 id/resId）节点结构与旧结构一致（含嵌套 card22）；零 Caligo 发送；1 条外部群入站消息（id24）导致消息文件 43→44，recheck-resume2.py 复核 pass；stop exit0/bridge 保留/QQ 响应；证据 ignored `local-evidence/feat008-n6c-forward-resume2-20261221/`。撤权/重登与长期时效仍未取证；packet 发送者、custom 媒体/markdown、markdown 出站边界保持。
 
 2026-12-21 feat-008 N6c 合并转发续验通过（release12 / `b0a433b`，PID `10516`）：复制 PID 7728 的 message store 到新 pack；QQ 重启后 8/8 旧卡本地 ID 保留，get_msg 原 forward/resId，get_forward_msg 按 message_id/本地 id/resId 三路节点结构与旧结构一致（含嵌套）；非时间序 [card13,seed1] 派发前 1400、store 41→41 零新增；时间序 [seed1,seed3] send ok/0 message_id 23 + 三路 2 节点一致；stop exit0/bridge 保留/QQ 响应。runner 聚合变量遮蔽已用 recheck-resume.py 复核 pass；证据 ignored `local-evidence/feat008-n6c-forward-resume-20261221/`。剩余边界：混合/多来源克隆发送者自身、packet 级任意 user_id/昵称、非时间序显式 1400、custom 媒体/markdown 与 markdown 出站 1404、QQ 撤权/重登及长期时效未取证；issue #26/#17 保持 open。

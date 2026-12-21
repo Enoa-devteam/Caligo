@@ -2,6 +2,8 @@
 
 ## Current State
 
+2026-12-21 准备 v0.4.0：workspace 版本与 lock 同步；现场能力与 feature 状态不变。发布验证及资产以 GitHub Release 和 CI 为准。
+
 2026-12-21 feat-008 N6c 合并转发第二次 QQ 重启只读续验通过（release12 / 提交 `b0a433b`，PID `33604` / `2026-12-21T12:51:13.5875887Z`）：复制 PID 10516 message store（旧 8 卡 + 时间序 card23）到新 pack；第二次 QQ 重启后 9/9 卡本地 ID 保留，`get_msg` 返回原 forward 段/`resId`，`get_forward_msg` 按 `message_id`/本地数字 `id`/`resId` 三路查询结果与上一代次保存的节点结构逐项一致（含嵌套 card22）；零 Caligo 发送；查询窗口内 1 条外部群入站消息（message_id 24，sender 3909493622）使消息文件 43→44，非 Caligo 发送，`recheck-resume2.py` 复核四项 criteria 全 true/`overall=pass`；正常停止 `control_exit=0`、bridge 保留、QQ 响应。证据 ignored `local-evidence/feat008-n6c-forward-resume2-20261221/`。撤权/重登与长期时效仍未取证；packet 级发送者改写、custom 媒体/markdown、markdown 出站边界保持。
 
 2026-12-21 feat-008 N6c 合并转发续验：QQ 重启后持久性与非时间序派发前拒绝通过（release12 / 提交 `b0a433b`）：新 QQ 主根 PID `10516`（`2026-12-21T12:32:40.4448497Z`，Stella/1694717255）一次准入 attach、`login_ok=true`，把上一代次（PID 7728）`journal.messages.jsonl` 复制到新 pack store；8/8 旧卡（群/私聊/自定义/跨会话/混合/多来源/嵌套）本地 ID 保留，`get_msg` 返回原 forward 段与 `resId`，`get_forward_msg` 按 `message_id`/本地数字 `id`/`resId` 三路与上一代次保存的节点结构逐项一致；非时间序已有引用 `[later card id=13, earlier seed id=1]` 派发前返回 `1400`、message store 41→41 零新增；时间序 `[seed1 id=1, seed3 id=3]` 返回 `ok/0`、`message_id=23`、`get_msg` forward 段与三路展开 2 节点一致；正常停止 `control_exit=0`、bridge 保留、QQ 响应。构建 EXE `7DF156CA…C995`、bridge `E1841B07…1976`；runner 聚合条件变量遮蔽误报已由 `recheck-resume.py` 对原始响应复核 `overall=pass`（证据 ignored `local-evidence/feat008-n6c-forward-resume-20261221/`）。剩余边界：混合/多来源克隆发送者仍自身、packet 级任意 `user_id`/昵称保持未实现、非时间序已有引用不支持任意序（显式 `1400`）、custom node 媒体/markdown 与 markdown 出站 `1404`、QQ 撤权/重登与长期时效未取证；issue #26/#17 保持 open。
