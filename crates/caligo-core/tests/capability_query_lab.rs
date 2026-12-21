@@ -459,6 +459,71 @@ fn disconnect_and_reconnect_clear_pending_and_capabilities() {
 }
 
 #[test]
+fn forward_expansion_requires_advertised_scope_and_drops_after_reconnect() {
+    let lab = Lab::new();
+    let (mut bridge, scope) = lab.bridge();
+    let query = HostQuery::ForwardMessages {
+        chat_type: 2,
+        peer_uid: "30003".into(),
+        root_message_id: "9001".into(),
+        parent_message_id: "9001".into(),
+    };
+    assert_eq!(
+        lab.daemon.query_host(query.clone(), Duration::from_secs(1)),
+        QueryOutcome::Unsupported
+    );
+    advertise(&mut bridge, &scope, vec![QueryCapability::ForwardMessages]);
+    let record: caligo_model::capability::ForwardMessageRecord =
+        serde_json::from_value(serde_json::json!({
+            "message": {
+                "msgId":"9001","msgSeq":"1","msgRandom":"2","msgTime":"10",
+                "clientSeq":null,"guildId":"","chatType":2,"msgType":2,"subMsgType":0,
+                "peerUid":"30003","peerUin":"30003","senderUid":"u_member",
+                "senderUin":"20002","sendStatus":null,
+                "elements":[{"elementType":1,"textElement":{
+                    "content":"hello","atType":0,"atUid":"","atNtUid":"","atTinyId":""
+                }}]
+            },
+            "sender_nickname":"Member"
+        }))
+        .unwrap();
+    let expected = QueryOutcome::Success(QueryData::ForwardMessages(vec![record]));
+    let daemon = lab.daemon.clone();
+    let submitted = query.clone();
+    let waiter = std::thread::spawn(move || daemon.query_host(submitted, Duration::from_secs(3)));
+    let CoreToBridgeMsg::Query { request_id, scope: wire_scope, query: wire_query, .. } =
+        bridge.recv().unwrap()
+    else {
+        panic!("missing forward expansion request");
+    };
+    assert_eq!(wire_query, query);
+    assert_eq!(wire_scope, scope);
+    reply(&bridge, request_id, scope.clone(), expected.clone());
+    assert_eq!(waiter.join().unwrap(), expected);
+
+    drop(bridge);
+    let (mut bridge, new_scope) = lab.bridge();
+    assert_ne!(scope.connection_epoch, new_scope.connection_epoch);
+    assert_eq!(
+        lab.daemon.query_host(query.clone(), Duration::from_secs(1)),
+        QueryOutcome::Unsupported
+    );
+    advertise(&mut bridge, &new_scope, vec![QueryCapability::ForwardMessages]);
+    let daemon = lab.daemon.clone();
+    let submitted = query.clone();
+    let waiter = std::thread::spawn(move || daemon.query_host(submitted, Duration::from_secs(3)));
+    let CoreToBridgeMsg::Query { request_id, scope: wire_scope, query: wire_query, .. } =
+        bridge.recv().unwrap()
+    else {
+        panic!("missing post-reconnect forward expansion request");
+    };
+    assert_eq!(wire_query, query);
+    assert_eq!(wire_scope, new_scope);
+    reply(&bridge, request_id, new_scope, expected.clone());
+    assert_eq!(waiter.join().unwrap(), expected);
+}
+
+#[test]
 fn control_stop_immediately_disconnects_query_waiters() {
     let lab = Lab::new();
     let (mut bridge, scope) = lab.bridge();

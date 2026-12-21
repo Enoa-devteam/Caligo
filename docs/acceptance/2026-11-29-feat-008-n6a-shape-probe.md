@@ -1704,3 +1704,76 @@ Stella/1694717255），一次准入 attach、`login_ok=true`，目标登记群
   注入产品。
 - 隔离扫码把原 53644 主根 PID `28764`（`1694717255`）挤下线且未自动恢复；PID `3212`
   （`3089665724`）仍运行。
+
+## 2026-12-21 N6c 合并转发剩余缺口（issue #26 / #17，离线实现）
+
+本段补齐 issue #26 注释中仍开放的代码面（视频 #24、文件 #25、图片 #27/#28、语音 #29
+已在此前提交闭合），不把离线合同当作真实 QQ 现场验收。
+
+### 产品合同
+
+- **自定义 node 非 text 内容**：`node.data.content` 继续接受字符串与段数组；段数组支持
+  有序 `text` / `face` / `json`（Ark `bytesData` 必须是 ≤48 KiB 的 JSON 对象，且单独存在），
+  可混合 `text` + `face`；`image`/`video`/`file`/`record`/`markdown`/`at`/`reply`/
+  `forward`/`node` 在自定义 node 中继续显式 `1404`，未知段同样拒绝，不丢段、不降级为文本。
+  自定义 node 的 `user_id`/`uin` 仅允许缺省或等于当前账号，其它发送者身份显式 `1404`
+  （任意 `user_id` 改写需要 packet 级 multi-msg 上传路径，当前 wrapper 路径不具备）；
+  可选 `nickname`/`name`（≤256 B、无控制字符）经 `multiForwardMsgWithComment` 的
+  `senderShowName` 传入。`time`/`source`/`news`/`summary`/`prompt` 等未取证字段显式
+  `1404`，未知字段 `1400`。
+- **合并转发发送者身份**：纯已有消息且全部来自同一来源会话时，桥接以该来源会话为
+  `srcContact`、目标会话为 `dstContact` 调用 `multiForwardMsgWithComment`，不再仅为跨会话
+  转发而克隆到自身；同会话与跨会话直转均保留原生发送者与顺序。混合已有+自定义或多来源
+  已有消息仍需先自发克隆，克隆节点发送者显示为自身（PR #31 已记录的原生边界）；要保留
+  任意自定义 `user_id`/昵称需要 packet 级 multi-msg 上传/改写路径，仍不作为已支持能力。
+  issue #26 的“顺序保持”与“引用保持”在两条路径均有离线断言。
+- **逐节点精确回执**：转发卡片 update（目标会话、自发、elementType 16 或
+  `com.tencent.multimsg` Ark、sendStatus 2/3）不再直接作为最终内容回执；桥接调用
+  `getMultiMsg(peer, cardMsgId, cardMsgId)` 要求返回节点数、顺序、`msgId`、发送者
+  `senderUin` 与每个元素的规范化形状（text/at/face/reply/ark/markdown/forward/媒体）与
+  发送前预期逐项一致，才返回 `done`/`message_id`。缺失 `getMultiMsg`、查询失败、节点错位
+  或元素不匹配均返回 `unknown`（OneBot `1501`），不自动重发；core 仍须等待持久化
+  `get_msg` 投影后才返回 ID。
+- **入站合并转发内容展开**：新增 OneBot 只读动作 `get_forward_msg`（入参
+  `message_id` 或 `id`；`id` 支持本地消息 ID 或已持久化 forward 段的精确 `resId`）。
+  通过新增 pilot-only `HostQuery::ForwardMessages` 在桥接侧调用
+  `getMultiMsg(peer, rootMsgId, parentMsgId)`，把返回的 `msgList` 归一化为有界
+  `ForwardMessageRecord`；响应 `{"messages":[{"type":"node","data":{"user_id",
+  "nickname","content":[...]}}]}`。嵌套转发按 `rootMsgId` + 当前节点 `msgId` 递归展开
+  （最多 3 层、总节点 ≤500、查询 ≤16 次、总预算 15 s），并在 `forward` 段中返回
+  `id` 与 `content` 节点数组。缺失/过期/未知 `resId` 返回 `1440`；节点含媒体或不支持
+  段由桥接返回 `422`，动作层显式 `1404`；宿主未声明该查询能力返回 `1404`；超时/断连
+  返回 `1501`；任何失败都不返回部分结果或假成功。
+- **权限与资源寿命边界**：`ForwardMessages` 属于固定 9.9.36-53644 pilot 后缀，
+  `supported_capabilities()`（非 pilot）不包含；core capability broker 仅在当前活跃会话
+  已声明该能力时派发查询，重连/断开清空 scope 与能力（`capability_query_lab` 新增回归）。
+  转发查询不缓存、不重试；桥接把空 `msgList` 映射为 `rejected 404`（动作层 `1440`）。
+  真实 QQ 的 `resId`/卡片有效期、撤权/重登后的可读性与长期资源寿命仍未取证，不声称已闭合。
+- **markdown 出站**：维持 `supports_markdown=false` 与动作层显式 `1404`（保留入站映射），
+  不因本轮转发工作改变此前普通账号 `1501`/客户端不显示的现场结论。
+
+### 离线验证（默认构建，target-harness）
+
+- `caligo-model --lib` 32 passed（新增 `HostQuery::ForwardMessages` 身份/响应契约与
+  `ForwardMessageRecord` 严格校验）；
+- `caligo-core --lib` 103 passed（`node_segments_resolve_persisted_messages_in_order`
+  覆盖自定义 text/face/json 与显式拒绝；新增 `get_forward_msg` 成功/嵌套/错误映射回归）；
+- `caligo-core --test capability_query_lab` 通过（新增 ForwardMessages 能力宣告、重连清除与
+  新 scope 查询回归）；
+- `caligo-bridge --test wrapper_rich_send` 4 passed（纯已有同/跨会话直转、自定义
+  text/face/json 自发转发、逐节点 `getMultiMsg` 校验、错位/缺接口 `unknown`）；
+- `caligo-bridge --test wrapper_forward_query` 4 passed（Node vm 归一化 text/face/forward、
+  空列表 404、未支持元素 422、坏形状 invalid_response、缺方法 unsupported）；
+- `caligo-core --test onebot_query_lab`（10 passed，动作注册表 24 项）、
+  `onebot_mcp_lab`（6 passed）与 `capability_query_lab`（18 passed）通过；
+- `./init.sh -Mode all`（default + research workspace 全部测试与 docs 门）PASS；
+  `node scripts/check-snowcat-coverage.mjs` 刷新后校验 PASS，7 个 Node capability
+  测试套件 67 pass / 2 skip（skip 为缺少固定参考源的可选检查）。
+
+### 边界
+
+- 本轮未接入新鲜 QQ、未发送消息、未新增现场证据；上述新路径为离线代码/合同验收。
+  issue #26 的现场验收仍需新 QQ 代次验证 `get_forward_msg`、自定义非 text node、跨会话
+  直转与逐节点回执；issue #17 仍保持 open，直至剩余子项按各自合同闭合。
+- 未实现 packet 级 multi-msg 上传/改写，因此自定义 `user_id`/昵称保持与混合克隆发送者
+  仍按上述显式边界处理；未实现 custom node 媒体上传（继续 `1404`）。

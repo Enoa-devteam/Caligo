@@ -29,6 +29,7 @@ pub enum QueryCapability {
     ExactVoiceDownload,
     ImageInfo,
     ImageDownload,
+    ForwardMessages,
 }
 
 impl QueryCapability {
@@ -49,6 +50,7 @@ impl QueryCapability {
         Self::ExactVoiceDownload,
         Self::ImageInfo,
         Self::ImageDownload,
+        Self::ForwardMessages,
     ];
 }
 
@@ -135,6 +137,15 @@ pub enum HostQuery {
         element_id: String,
         format: crate::image::ImageFormat,
     },
+    /// Expand one merged-forward card by exact conversation and native ids.
+    /// `root_message_id` is the outer card; `parent_message_id` is the card
+    /// being expanded (equal for a top-level card; a nested node id otherwise).
+    ForwardMessages {
+        chat_type: u32,
+        peer_uid: String,
+        root_message_id: String,
+        parent_message_id: String,
+    },
 }
 
 fn native_message_id(value: &str) -> bool {
@@ -190,6 +201,7 @@ impl HostQuery {
             Self::ExactVoiceDownload { .. } => QueryCapability::ExactVoiceDownload,
             Self::ImageInfo { .. } => QueryCapability::ImageInfo,
             Self::ImageDownload { .. } => QueryCapability::ImageDownload,
+            Self::ForwardMessages { .. } => QueryCapability::ForwardMessages,
         }
     }
 
@@ -270,9 +282,35 @@ impl HostQuery {
             {
                 Err("invalid exact media identity")
             }
+            Self::ForwardMessages {
+                chat_type,
+                peer_uid,
+                root_message_id,
+                parent_message_id,
+            } if !matches!(*chat_type, 1 | 2)
+                || !match *chat_type {
+                    1 => native_uid(peer_uid),
+                    2 => positive_decimal(peer_uid),
+                    _ => false,
+                }
+                || !native_message_id(root_message_id)
+                || !native_message_id(parent_message_id) =>
+            {
+                Err("invalid forward message query")
+            }
             _ => Ok(()),
         }
     }
+}
+
+/// One bounded message node returned by native multi-forward expansion. The
+/// wrapper record is validated like an inbound record; paths and credentials
+/// never cross IPC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForwardMessageRecord {
+    pub message: crate::wrapper_message::WrapperMessage,
+    pub sender_nickname: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -838,6 +876,7 @@ pub enum QueryData {
     VoiceDownload(VoiceDownload),
     ImageInfo(ImageInfo),
     ImageDownload(ImageDownload),
+    ForwardMessages(Vec<ForwardMessageRecord>),
 }
 
 impl QueryData {
@@ -954,6 +993,20 @@ impl QueryData {
                             && seen.insert(&record.msg_id)
                     })
             }
+            (HostQuery::ForwardMessages { .. }, Self::ForwardMessages(records)) => {
+                !records.is_empty()
+                    && records.len() <= crate::onebot_traits::MAX_FORWARD_EXPAND_NODES
+                    && records.iter().all(|record| {
+                        record.sender_nickname.len() <= 4096
+                            && record.message.elements.len() <= 128
+                            && record.message.elements.iter().all(|element| {
+                                element.voice.is_none()
+                                    && element.image.is_none()
+                                    && element.video.is_none()
+                                    && element.file.is_none()
+                            })
+                    })
+            }
             _ => false,
         };
         if !valid {
@@ -976,6 +1029,25 @@ impl QueryData {
                 envelope
                     .validate()
                     .map_err(|_| "invalid exact-message record")?;
+            }
+        }
+        if let Self::ForwardMessages(records) = self {
+            for record in records {
+                let envelope = crate::wrapper_message::WrapperMessageEnvelope {
+                    binding: crate::wrapper_message::WrapperBinding {
+                        account: scope.account.clone(),
+                        session_generation: scope.session_generation,
+                        host_nonce: scope.host_nonce,
+                        wrapper_session: "query-result".into(),
+                    },
+                    wrapper_session: "query-result".into(),
+                    source: crate::wrapper_message::WrapperSource::Update,
+                    observed_at_unix_ms: 1,
+                    record: record.message.clone(),
+                };
+                envelope
+                    .validate()
+                    .map_err(|_| "invalid forward-message record")?;
             }
         }
         if serde_json::to_vec(self)
@@ -1149,6 +1221,93 @@ mod tests {
         wrong_bytes.image_hex = "474946383761010001008000000000000000002c000000000100010000080400010404003b".into();
         assert!(QueryData::ImageDownload(wrong_bytes)
             .validate_for(&download_query, &scope)
+            .is_err());
+    }
+
+    #[test]
+    fn forward_message_query_and_records_are_strictly_bounded() {
+        let scope = QueryScope {
+            account: "10001".into(),
+            host_nonce: 1,
+            session_generation: 1,
+            connection_epoch: 2,
+        };
+        let query = HostQuery::ForwardMessages {
+            chat_type: 2,
+            peer_uid: "30003".into(),
+            root_message_id: "9001".into(),
+            parent_message_id: "9002".into(),
+        };
+        assert!(query.validate().is_ok());
+        assert_eq!(query.capability(), QueryCapability::ForwardMessages);
+        for invalid in [
+            HostQuery::ForwardMessages {
+                chat_type: 1,
+                peer_uid: "30003".into(),
+                root_message_id: "9001".into(),
+                parent_message_id: "9002".into(),
+            },
+            HostQuery::ForwardMessages {
+                chat_type: 2,
+                peer_uid: "u_group".into(),
+                root_message_id: "9001".into(),
+                parent_message_id: "9002".into(),
+            },
+            HostQuery::ForwardMessages {
+                chat_type: 2,
+                peer_uid: "30003".into(),
+                root_message_id: "0".into(),
+                parent_message_id: "9002".into(),
+            },
+            HostQuery::ForwardMessages {
+                chat_type: 2,
+                peer_uid: "30003".into(),
+                root_message_id: "9001".into(),
+                parent_message_id: "not-a-number".into(),
+            },
+        ] {
+            assert!(invalid.validate().is_err(), "{invalid:?}");
+        }
+        let record: ForwardMessageRecord = serde_json::from_value(serde_json::json!({
+            "message": {
+                "msgId":"9001","msgSeq":"1","msgRandom":"2","msgTime":"10",
+                "clientSeq":null,"guildId":"","chatType":2,"msgType":2,"subMsgType":0,
+                "peerUid":"30003","peerUin":"30003","senderUid":"u_member",
+                "senderUin":"20002","sendStatus":null,
+                "elements":[{"elementType":1,"textElement":{
+                    "content":"hello","atType":0,"atUid":"","atNtUid":"","atTinyId":""
+                }}]
+            },
+            "sender_nickname":"Member"
+        }))
+        .unwrap();
+        let data = QueryData::ForwardMessages(vec![record.clone()]);
+        assert!(data.validate_for(&query, &scope).is_ok());
+        assert!(QueryData::ForwardMessages(vec![]).validate_for(&query, &scope).is_err());
+        let mut bad_nickname = record.clone();
+        bad_nickname.sender_nickname = "x".repeat(4097);
+        assert!(QueryData::ForwardMessages(vec![bad_nickname])
+            .validate_for(&query, &scope)
+            .is_err());
+        let mut bad_sender = record.clone();
+        bad_sender.message.sender_uin = "0".into();
+        assert!(QueryData::ForwardMessages(vec![bad_sender])
+            .validate_for(&query, &scope)
+            .is_err());
+        let mut media = record;
+        media.message.elements = vec![crate::wrapper_message::WrapperElement {
+            element_type: 4,
+            text_element: None,
+            voice: Some(crate::wrapper_message::WrapperVoice {
+                element_id: "1".into(),
+                size: 1,
+                md5: "0".repeat(32),
+            }),
+            image: None, video: None, file: None, reply: None, face: None,
+            ark: None, markdown: None, multi_forward: None,
+        }];
+        assert!(QueryData::ForwardMessages(vec![media])
+            .validate_for(&query, &scope)
             .is_err());
     }
 }

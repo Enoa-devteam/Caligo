@@ -845,6 +845,34 @@ impl StoreReader for MessageStore {
         })
     }
 
+    fn forward_reference_by_res_id(
+        &self,
+        res_id: &str,
+    ) -> Option<caligo_model::onebot_traits::ForwardReference> {
+        if res_id.is_empty()
+            || res_id.len() > 512
+            || res_id.chars().any(char::is_whitespace)
+        {
+            return None;
+        }
+        self.by_id
+            .values()
+            .rev()
+            .find(|message| {
+                message.message.as_array().is_some_and(|items| {
+                    items.iter().any(|item| {
+                        item.get("type").and_then(Value::as_str) == Some("forward")
+                            && item
+                                .get("data")
+                                .and_then(|data| data.get("id"))
+                                .and_then(Value::as_str)
+                                == Some(res_id)
+                    })
+                })
+            })
+            .and_then(|message| self.forward_reference(message.message_id))
+    }
+
     fn get_msg(&self, message_id: i32) -> Option<StoredMessageView> {
         let m = self.by_id.get(&message_id)?;
         Some(StoredMessageView {

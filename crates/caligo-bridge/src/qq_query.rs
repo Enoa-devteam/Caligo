@@ -28,11 +28,12 @@ pub const SUPPORTED_CAPABILITIES: &[QueryCapability] = &[
     QueryCapability::GroupMemberUid,
     QueryCapability::LoginInfo,
     QueryCapability::SelfProfile,
+    QueryCapability::ForwardMessages,
 ];
 
 pub fn supported_capabilities() -> &'static [QueryCapability] {
     // Newly admitted operations form a suffix bound to the exact pilot profile.
-    &SUPPORTED_CAPABILITIES[..SUPPORTED_CAPABILITIES.len() - 9]
+    &SUPPORTED_CAPABILITIES[..SUPPORTED_CAPABILITIES.len() - 10]
 }
 
 pub fn is_supported(query: &HostQuery) -> bool {
@@ -101,6 +102,7 @@ fn kind(query: &HostQuery) -> &'static str {
         HostQuery::ExactVoiceDownload { .. } => "exact_voice_download",
         HostQuery::ImageInfo { .. } => "image_info",
         HostQuery::ImageDownload { .. } => "image_download",
+        HostQuery::ForwardMessages { .. } => "forward_messages",
     }
 }
 
@@ -154,6 +156,10 @@ fn query_args(query: &HostQuery) -> String {
             json_string(peer_uid), json_string(sender_uin), json_string(message_id), json_string(element_id),
             if matches!(query, HostQuery::ImageDownload { .. }) { MAX_IMAGE_DOWNLOAD_BYTES } else { MAX_IMAGE_BYTES },
             json_string(format.as_str())
+        ),
+        HostQuery::ForwardMessages { chat_type, peer_uid, root_message_id, parent_message_id } => format!(
+            "{{chatType:{chat_type},peerUid:{},rootMsgId:{},parentMsgId:{}}}",
+            json_string(peer_uid), json_string(root_message_id), json_string(parent_message_id)
         ),
         HostQuery::LoginInfo | HostQuery::SelfProfile | HostQuery::FriendList | HostQuery::GroupList => "{}".into(),
     }
@@ -546,6 +552,170 @@ const COMMON_JS: &str = r#"
       }, function() { noteDownload('promise_rejected'); fail(p, 'voice download submission outcome unknown'); });
     } catch (e) { noteDownload('dispatch_threw'); fail(p, 'voice download submission outcome unknown'); }
   }
+  function forwardUnsupported(message) {
+    var error = new Error(message); error.forwardUnsupported = true; return error;
+  }
+  function forwardDec(value) { return typeof value === 'string' && /^[0-9]{1,128}$/.test(value); }
+  function forwardPosDec(value) { return forwardDec(value) && /[1-9]/.test(value); }
+  function forwardUid(value) {
+    return typeof value === 'string' && /^u_[A-Za-z0-9_-]{1,128}$/.test(value);
+  }
+  function forwardTextElement(t) {
+    if (!t || typeof t !== 'object' || Array.isArray(t) || typeof t.content !== 'string')
+      throw new Error('forward text shape');
+    var at = t.atType === undefined ? 0 : t.atType;
+    if (!Number.isInteger(at) || at < 0 || at > 2) throw new Error('forward mention shape');
+    var uid = '', nt = '', tiny = '';
+    if (at === 1) {
+      uid = 'all'; nt = 'all';
+    } else if (at === 2) {
+      uid = typeof t.atUid === 'string' ? t.atUid : '';
+      nt = typeof t.atNtUid === 'string' ? t.atNtUid : '';
+      tiny = typeof t.atTinyId === 'string' ? t.atTinyId : '';
+      if (!forwardPosDec(uid) || !forwardUid(nt) ||
+          !(tiny === '' || tiny === '0' || forwardPosDec(tiny)))
+        throw new Error('forward mention identity');
+    }
+    return {content:t.content, atType:at, atUid:uid, atNtUid:nt, atTinyId:tiny};
+  }
+  function forwardElement(element, state) {
+    if (!element || typeof element !== 'object' || Array.isArray(element))
+      throw new Error('forward element shape');
+    var t = element.textElement;
+    var count = function (text) {
+      state.bytes += Buffer.byteLength(text, 'utf8');
+      if (state.bytes > 49152) throw new Error('forward text too large');
+    };
+    if (element.elementType === 1) {
+      if (!t) throw new Error('forward text missing');
+      var text = forwardTextElement(t);
+      count(text.content);
+      return {elementType:1, textElement:text};
+    }
+    if (element.elementType === 6) {
+      var face = element.faceElement;
+      var faceType = face && face.faceType === undefined ? 1 : face && face.faceType;
+      if (t || element.replyElement || !face || !Number.isInteger(face.faceIndex) ||
+          face.faceIndex < 0 || face.faceIndex > 2147483647 ||
+          !Number.isInteger(faceType) || faceType < 0 || faceType > 6)
+        throw new Error('forward face shape');
+      return {elementType:6, face:{faceIndex:face.faceIndex, faceType:faceType}};
+    }
+    if (element.elementType === 7) {
+      var reply = element.replyElement;
+      if (!reply || typeof reply.replayMsgId !== 'string' ||
+          !/^[1-9][0-9]{0,127}$/.test(reply.replayMsgId) ||
+          typeof reply.replayMsgSeq !== 'string' ||
+          !/^[1-9][0-9]{0,127}$/.test(reply.replayMsgSeq) ||
+          (reply.sourceMsgText !== undefined && typeof reply.sourceMsgText !== 'string') ||
+          (typeof reply.sourceMsgText === 'string' &&
+            Buffer.byteLength(reply.sourceMsgText, 'utf8') > 4096))
+        throw new Error('forward reply shape');
+      var out = {elementType:7, reply:{replayMsgId:reply.replayMsgId,
+        replayMsgSeq:reply.replayMsgSeq,
+        sourceMsgText:typeof reply.sourceMsgText === 'string' ? reply.sourceMsgText : ''}};
+      if (t !== undefined && t !== null) {
+        if (typeof t !== 'object' || Array.isArray(t) || typeof t.content !== 'string' ||
+            (t.atType !== undefined && t.atType !== 0) ||
+            !(t.atUid === undefined || t.atUid === '' || t.atUid === '0') ||
+            !(t.atNtUid === undefined || t.atNtUid === '' || t.atNtUid === null) ||
+            !(t.atTinyId === undefined || t.atTinyId === '' || t.atTinyId === '0'))
+          throw new Error('forward reply text shape');
+        count(t.content);
+        out.textElement = {content:t.content, atType:0, atUid:'', atNtUid:'', atTinyId:''};
+      }
+      return out;
+    }
+    if (element.elementType === 10) {
+      var ark = element.arkElement;
+      if (t || !ark || typeof ark.bytesData !== 'string' || ark.bytesData.length === 0)
+        throw new Error('forward ark shape');
+      if (Buffer.byteLength(ark.bytesData, 'utf8') > 49152)
+        throw new Error('forward text too large');
+      var parsed;
+      try { parsed = JSON.parse(ark.bytesData); } catch (_) { throw new Error('forward ark shape'); }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+        throw new Error('forward ark shape');
+      count(ark.bytesData);
+      return {elementType:10, ark:{bytesData:ark.bytesData}};
+    }
+    if (element.elementType === 14) {
+      var markdown = element.markdownElement;
+      if (t || !markdown || typeof markdown.content !== 'string' || markdown.content.length === 0)
+        throw new Error('forward markdown shape');
+      count(markdown.content);
+      return {elementType:14, markdown:{content:markdown.content}};
+    }
+    if (element.elementType === 16) {
+      var forward = element.multiForwardMsgElement;
+      if (t || element.replyElement || !forward || typeof forward.resId !== 'string' ||
+          forward.resId.length === 0 || forward.resId.length > 512 ||
+          /\s/.test(forward.resId) ||
+          (forward.fileName !== undefined && typeof forward.fileName !== 'string') ||
+          (forward.xmlContent !== undefined && typeof forward.xmlContent !== 'string') ||
+          (typeof forward.fileName === 'string' &&
+            Buffer.byteLength(forward.fileName, 'utf8') > 4096) ||
+          (typeof forward.xmlContent === 'string' &&
+            Buffer.byteLength(forward.xmlContent, 'utf8') > 4096))
+        throw new Error('forward card shape');
+      return {elementType:16, multiForward:{resId:forward.resId,
+        fileName:typeof forward.fileName === 'string' ? forward.fileName : '',
+        xmlContent:typeof forward.xmlContent === 'string' ? forward.xmlContent : ''}};
+    }
+    throw forwardUnsupported('forward unsupported element');
+  }
+  function forwardRecord(m) {
+    if (!m || typeof m !== 'object' || Array.isArray(m))
+      throw new Error('forward record shape');
+    var strings = ['msgId','msgSeq','msgRandom','msgTime','guildId','peerUid','peerUin',
+      'senderUid','senderUin'];
+    for (var i = 0; i < strings.length; i++) {
+      if (typeof m[strings[i]] !== 'string') throw new Error('forward record field');
+    }
+    if (!/^[1-9][0-9]{0,127}$/.test(m.msgId) || !forwardDec(m.msgSeq) ||
+        !forwardDec(m.msgRandom) || !/^[0-9]{1,20}$/.test(m.msgTime))
+      throw new Error('forward message identity');
+    if (!forwardUid(m.senderUid) || !/^[1-9][0-9]{0,19}$/.test(m.senderUin))
+      throw new Error('forward sender identity');
+    if (!Number.isInteger(m.chatType) || (m.chatType !== 1 && m.chatType !== 2) ||
+        !Number.isInteger(m.msgType) || m.msgType < 0 ||
+        !Number.isInteger(m.subMsgType) || m.subMsgType < 0 ||
+        m.guildId.length > 128)
+      throw new Error('forward message shape');
+    var peerOk = m.chatType === 1
+      ? forwardUid(m.peerUid) && forwardPosDec(m.peerUin)
+      : forwardPosDec(m.peerUid) && m.peerUid === m.peerUin && forwardPosDec(m.peerUin);
+    if (!peerOk) throw new Error('forward peer shape');
+    if (m.clientSeq !== undefined && m.clientSeq !== null &&
+        (typeof m.clientSeq !== 'string' || !forwardDec(m.clientSeq)))
+      throw new Error('forward client sequence');
+    if (m.sendStatus !== undefined && m.sendStatus !== null &&
+        (!Number.isInteger(m.sendStatus) || m.sendStatus < 0 || m.sendStatus > 3))
+      throw new Error('forward status shape');
+    var nickname = '';
+    if (m.sendNickName !== undefined && m.sendNickName !== null) {
+      if (typeof m.sendNickName !== 'string') throw new Error('forward nickname shape');
+      nickname = m.sendNickName;
+    }
+    if (m.sendMemberName !== undefined && m.sendMemberName !== null) {
+      if (typeof m.sendMemberName !== 'string') throw new Error('forward nickname shape');
+      if (!nickname) nickname = m.sendMemberName;
+    }
+    if (Buffer.byteLength(nickname, 'utf8') > 4096 || /[\u0000-\u001f\u007f]/.test(nickname))
+      throw new Error('forward nickname shape');
+    if (!Array.isArray(m.elements) || m.elements.length < 1 || m.elements.length > 128)
+      throw new Error('forward elements shape');
+    var state = {bytes:0}, elements = [];
+    for (var j = 0; j < m.elements.length; j++) {
+      elements.push(forwardElement(m.elements[j], state));
+    }
+    return {message:{msgId:m.msgId, msgSeq:m.msgSeq, msgRandom:m.msgRandom, msgTime:m.msgTime,
+      clientSeq:m.clientSeq === undefined ? null : m.clientSeq, guildId:m.guildId,
+      chatType:m.chatType, msgType:m.msgType, subMsgType:m.subMsgType,
+      peerUid:m.peerUid, peerUin:m.peerUin, senderUid:m.senderUid, senderUin:m.senderUin,
+      sendStatus:m.sendStatus === undefined ? null : m.sendStatus, elements:elements},
+      sender_nickname:nickname};
+  }
 "#;
 
 /// Build a fixed start script. Registration precedes every wrapper API call.
@@ -633,6 +803,44 @@ pub fn build_profile_query_start_js(
           return {msgId:m.msgId,msgSeq:m.msgSeq,msgRandom:m.msgRandom,msgTime:m.msgTime,clientSeq:m.clientSeq === undefined ? null : m.clientSeq,guildId:m.guildId,chatType:m.chatType,msgType:m.msgType,subMsgType:m.subMsgType,peerUid:m.peerUid,peerUin:m.peerUin,senderUid:m.senderUid,senderUin:m.senderUin,sendStatus:m.sendStatus === undefined ? null : m.sendStatus,elements:plain(m.elements,0,[])};
         });
         finish(p, {kind:'messages',data:records});
+      });
+      return reply('pending');
+    }
+    if (queryKind === 'forward_messages') {
+      var forwardService = R.session.getMsgService && R.session.getMsgService();
+      if (!forwardService || typeof forwardService.getMultiMsg !== 'function') {
+        return terminal(p, 'unsupported');
+      }
+      var forwardPeer = {chatType:args.chatType,peerUid:args.peerUid};
+      settle(forwardService.getMultiMsg.call(forwardService, forwardPeer, args.rootMsgId, args.parentMsgId),
+        p, function(value) {
+        if (R.stopped || R.queryPending.get(requestId) !== p || p.status !== 'pending' ||
+            Date.now() >= p.deadline) return;
+        if (value && (value.result === 0 || value.result === undefined) &&
+            Array.isArray(value.msgList) && value.msgList.length === 0) {
+          p.status = 'rejected'; p.code = 404; p.reason = 'forward message unavailable';
+          closeDetail(p);
+          return;
+        }
+        if (!value || value.result !== 0 || !Array.isArray(value.msgList))
+          throw new Error('forward result shape');
+        if (value.msgList.length < 1 || value.msgList.length > 500)
+          throw new Error('forward result size');
+        var forwardRecords = [];
+        for (var i = 0; i < value.msgList.length; i++) {
+          try {
+            forwardRecords.push(forwardRecord(value.msgList[i]));
+          } catch (e) {
+            if (e && e.forwardUnsupported) {
+              p.status = 'rejected'; p.code = 422;
+              p.reason = 'forward contains unsupported element';
+              closeDetail(p);
+              return;
+            }
+            throw e;
+          }
+        }
+        finish(p, {kind:'forward_messages', data:forwardRecords});
       });
       return reply('pending');
     }

@@ -23,9 +23,49 @@ function (args) {
   // unrelated self-sent card cannot be mistaken for the requested receipt.
   if (forwardSegment && Object.values(R.sends).some(send => send && send.forward))
     return failure('forward_in_flight');
-  let cookie, peerUid, elements = [], textBytes = 0, directForward = false;
+  let cookie, peerUid, elements = [], textBytes = 0;
+  let forwardNodes = null, directSource = null;
   const positive = value => typeof value === 'string' && /^[1-9][0-9]{0,127}$/.test(value);
   const nativeUid = value => typeof value === 'string' && /^u_[A-Za-z0-9_-]{1,128}$/.test(value);
+  function cloneList(value) {
+    try { return JSON.parse(JSON.stringify(value)); } catch (_) { return null; }
+  }
+  function buildCustomElements(segments, budget) {
+    if (!Array.isArray(segments) || segments.length < 1 || segments.length > 32)
+      return null;
+    const built = [];
+    let jsonCount = 0;
+    for (const segment of segments) {
+      if (!segment || typeof segment !== 'object' || Array.isArray(segment)) return null;
+      if (segment.type === 'text') {
+        if (typeof segment.text !== 'string') return null;
+        budget.bytes += Buffer.byteLength(segment.text, 'utf8');
+        if (budget.bytes > 49152) return null;
+        built.push({elementType:1, elementId:'', textElement:{
+          content:segment.text, atType:0, atUid:'', atNtUid:'', atTinyId:''
+        }});
+      } else if (segment.type === 'face') {
+        if (!Number.isInteger(segment.id) || segment.id < 0 || segment.id > 2147483647)
+          return null;
+        built.push({elementType:6, elementId:'', faceElement:{
+          faceIndex:segment.id, faceType:1
+        }});
+      } else if (segment.type === 'json') {
+        if (typeof segment.data !== 'string' || segment.data.length === 0) return null;
+        let parsed;
+        try { parsed = JSON.parse(segment.data); } catch (_) { return null; }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+        budget.bytes += Buffer.byteLength(segment.data, 'utf8');
+        if (budget.bytes > 49152) return null;
+        built.push({elementType:10, elementId:'', arkElement:{bytesData:segment.data}});
+        jsonCount++;
+      } else {
+        return null;
+      }
+    }
+    if (built.length === 0 || (jsonCount > 0 && segments.length !== 1)) return null;
+    return built;
+  }
   try {
     peerUid = args.peerUin;
     if (chatType === 1) {
@@ -38,26 +78,37 @@ function (args) {
       const nodes = forwardSegment.nodes;
       if (!Array.isArray(nodes) || nodes.length < 1 || nodes.length > 100)
         return failure('invalid_forward');
-      let total = 0;
-      directForward = true;
+      let source = null, sourceConsistent = true, allExisting = true;
+      const budget = {bytes:0};
+      forwardNodes = [];
       for (const node of nodes) {
-        if (!node || typeof node !== 'object') return failure('invalid_forward');
+        if (!node || typeof node !== 'object' || Array.isArray(node))
+          return failure('invalid_forward');
         if (node.kind === 'existing') {
           if (!positive(node.native_id) || (node.chat_type !== 1 && node.chat_type !== 2) ||
               typeof node.peer_uid !== 'string' || node.peer_uid.length === 0 ||
               node.peer_uid.length > 128)
             return failure('invalid_forward');
-          if (node.chat_type !== chatType || node.peer_uid !== peerUid) directForward = false;
+          if (source === null) source = {chatType:node.chat_type, peerUid:node.peer_uid};
+          else if (source.chatType !== node.chat_type || source.peerUid !== node.peer_uid)
+            sourceConsistent = false;
+          forwardNodes.push({kind:'existing', native_id:node.native_id,
+            chat_type:node.chat_type, peer_uid:node.peer_uid});
         } else if (node.kind === 'custom') {
-          if (typeof node.text !== 'string' || node.text.length === 0)
+          allExisting = false;
+          if (node.nickname !== undefined && (typeof node.nickname !== 'string' ||
+              node.nickname.length === 0 || Buffer.byteLength(node.nickname, 'utf8') > 256))
             return failure('invalid_forward');
-          total += Buffer.byteLength(node.text, 'utf8');
-          directForward = false;
+          const built = buildCustomElements(node.segments, budget);
+          if (!built) return failure('invalid_forward');
+          forwardNodes.push({kind:'custom', elements:built,
+            nickname:typeof node.nickname === 'string' ? node.nickname : ''});
         } else {
           return failure('invalid_forward');
         }
       }
-      if (total > 49152) return failure('forward_text_too_large');
+      if (budget.bytes > 49152) return failure('forward_text_too_large');
+      directSource = allExisting && sourceConsistent ? source : null;
     } else {
     for (let i = 0; i < args.segments.length; i++) {
       const segment = args.segments[i];
@@ -191,8 +242,7 @@ function (args) {
   });
   const pending = {cookie, chat:chatType, peer:peerUid, peerUin:args.peerUin,
     rich:forwardSegment ? null : expected, forward:!!forwardSegment,
-    forwardKind:forwardSegment ? forwardSegment.nodes[0].kind : null,
-    forwardNodes:forwardSegment ? forwardSegment.nodes : null,
+    forwardExpected:null,
     selfUin:args.account, wireSeq:args.wireSeq,
     traceSeq:typeof R.allocateTextTrace === 'function' ? R.allocateTextTrace() : 0,
     deadline, addId:null, updateId:null, done:false};
@@ -221,7 +271,8 @@ function (args) {
         unknown('forward_unavailable');
         return reply({fired:true, mid:key});
       }
-      function sendForward(nodeIds, srcPeer, senderNames) {
+      function sendForward(nodeIds, srcPeer, senderNames, forwardExpected) {
+        pending.forwardExpected = forwardExpected;
         try {
           const msgInfos = nodeIds.map((id, index) => ({msgId:id,
             senderShowName:senderNames ? (senderNames[index] || 'QQ用户') : ''}));
@@ -238,8 +289,48 @@ function (args) {
           }, () => unknown('forward_submit_unknown'));
         } catch (_) { unknown('forward_submit_unknown'); }
       }
-      if (directForward) {
-        sendForward(forwardSegment.nodes.map(node => node.native_id), {chatType, peerUid});
+      function fetchExpectedExisting(node, sourcePeer) {
+        return new Promise(resolve => {
+          try {
+            if (typeof R.ms.getMsgsByMsgId !== 'function') { resolve(null); return; }
+            Promise.resolve(R.ms.getMsgsByMsgId(sourcePeer, [node.native_id])).then(value => {
+              try {
+                if (!value || value.result !== 0 || !Array.isArray(value.msgList) ||
+                    value.msgList.length !== 1) { resolve(null); return; }
+                const record = value.msgList[0];
+                if (!record || record.msgId !== node.native_id ||
+                    typeof record.senderUin !== 'string' ||
+                    !/^[1-9][0-9]{0,19}$/.test(record.senderUin) ||
+                    !Array.isArray(record.elements) || record.elements.length < 1 ||
+                    record.elements.length > 128) { resolve(null); return; }
+                const owned = cloneList(record.elements);
+                if (!owned) { resolve(null); return; }
+                resolve({kind:'existing', id:record.msgId,
+                  senderUin:record.senderUin, elements:owned});
+              } catch (_) { resolve(null); }
+            }, () => resolve(null));
+          } catch (_) { resolve(null); }
+        });
+      }
+      if (directSource) {
+        const expectedNodes = new Array(forwardNodes.length);
+        const fetchNext = index => {
+          if (R.stopped || R.sends[key] !== pending) return;
+          if (Date.now() >= deadline) { unknown('forward_preparation_expired'); return; }
+          if (index >= forwardNodes.length) {
+            sendForward(forwardNodes.map(node => node.native_id), directSource, null, expectedNodes);
+            return;
+          }
+          fetchExpectedExisting(forwardNodes[index], {
+            chatType:directSource.chatType, peerUid:directSource.peerUid
+          }).then(item => {
+            if (R.stopped || R.sends[key] !== pending) return;
+            if (!item) { unknown('forward_source_unavailable'); return; }
+            expectedNodes[index] = item;
+            fetchNext(index + 1);
+          });
+        };
+        fetchNext(0);
       } else {
         R.selfSendWaiters = Array.isArray(R.selfSendWaiters) ? R.selfSendWaiters : [];
         function finishSelfSend(waiter, msgId) {
@@ -271,11 +362,6 @@ function (args) {
               }, () => finishSelfSend(waiter, null));
             } catch (_) { finishSelfSend(waiter, null); }
           });
-        }
-        function sendSelfText(text, selfUid) {
-          return sendSelfElements([{elementType:1, elementId:'', textElement:{
-            content:text, atType:0, atUid:'', atTinyId:'', atNtUid:''
-          }}], selfUid);
         }
         function fetchCloneElements(node) {
           try {
@@ -321,30 +407,45 @@ function (args) {
             return;
           }
           const selfPeer = {chatType:1, peerUid:selfUid};
-          const sendNext = (index, ids) => {
+          const sendNext = (index, ids, expectedNodes, names) => {
             if (R.stopped || R.sends[key] !== pending) return;
             if (Date.now() >= deadline) { unknown('forward_preparation_expired'); return; }
-            if (index >= forwardSegment.nodes.length) {
-              sendForward(ids, selfPeer, forwardSegment.nodes.map(() => 'QQ用户'));
+            if (index >= forwardNodes.length) {
+              sendForward(ids, selfPeer, names, expectedNodes);
               return;
             }
-            const node = forwardSegment.nodes[index];
+            const node = forwardNodes[index];
+            const displayName = node.kind === 'custom' ? (node.nickname || 'QQ用户') : 'QQ用户';
             if (node.kind === 'custom') {
-              sendSelfText(node.text, selfUid).then(
-                id => sendNext(index + 1, ids.concat([id])),
+              const expectedElements = cloneList(node.elements);
+              const sendCopy = cloneList(node.elements);
+              if (!expectedElements || !sendCopy) { unknown('forward_preparation_failed'); return; }
+              sendSelfElements(sendCopy, selfUid).then(
+                id => {
+                  expectedNodes.push({kind:'custom', id, senderUin:args.account,
+                    elements:expectedElements});
+                  sendNext(index + 1, ids.concat([id]), expectedNodes, names.concat([displayName]));
+                },
                 () => unknown('forward_self_send_failed')
               );
               return;
             }
-            fetchCloneElements(node).then(elements => {
-              if (!elements) { unknown('forward_source_unavailable'); return; }
-              sendSelfElements(elements, selfUid).then(
-                id => sendNext(index + 1, ids.concat([id])),
+            fetchCloneElements(node).then(cloned => {
+              if (!cloned) { unknown('forward_source_unavailable'); return; }
+              const expectedElements = cloneList(cloned);
+              const sendCopy = cloneList(cloned);
+              if (!expectedElements || !sendCopy) { unknown('forward_preparation_failed'); return; }
+              sendSelfElements(sendCopy, selfUid).then(
+                id => {
+                  expectedNodes.push({kind:'existing', id, senderUin:args.account,
+                    elements:expectedElements});
+                  sendNext(index + 1, ids.concat([id]), expectedNodes, names.concat([displayName]));
+                },
                 () => unknown('forward_clone_send_failed')
               );
             }, () => unknown('forward_source_unavailable'));
           };
-          sendNext(0, []);
+          sendNext(0, [], [], []);
         }, () => unknown('forward_self_uid_unavailable'));
       }
     } else {
