@@ -45,17 +45,25 @@ function msg(overrides = {}) {
 }
 const nodes = [
   msg(),
-  msg({msgId:'9002', senderUid:'u_second', senderUin:'20003', sendNickName:'',
-    sendMemberName:'Card', elements:[
+  msg({msgId:'9002', senderUid:'u_second', senderUin:'0', peerUin:'0',
+    sendNickName:'', sendMemberName:'Card', elements:[
       {elementType:6,faceElement:{faceIndex:14}},
       {elementType:16,multiForwardMsgElement:{resId:'res-2',fileName:'f',xmlContent:'<x/>'}}
     ]})
 ];
-let mode = 'ok';
+let mode = 'ok', uinLookups = 0;
+const profile = {
+  getUinByUid(serviceKey, uids) {
+    assert.equal(serviceKey, 'FriendsServiceImpl');
+    assert.deepEqual(Array.from(uids), ['u_second']);
+    uinLookups++;
+    return new Map([['u_second', '20003']]);
+  }
+};
 const service = {
   getMultiMsg(peer, root, parent) {
     assert.equal(this, service);
-    assert.deepEqual(peer, {chatType:2, peerUid:'30003'});
+    assert.deepEqual(peer, {chatType:2, peerUid:'30003', guildId:''});
     assert.equal(root, '9001');
     assert.equal(parent, '9001');
     if (mode === 'ok') return Promise.resolve({result:0, msgList:nodes});
@@ -70,10 +78,14 @@ const service = {
 };
 async function run(nextMode, missing) {
   mode = nextMode;
-  globalThis.__caligo_d8 = {sid:'nt_1', session:{getMsgService:()=>missing ? {} : service}};
+  globalThis.__caligo_d8 = {sid:'nt_1', session:{
+    getMsgService:()=>missing ? {} : service,
+    getProfileService:()=>profile,
+  }};
   const initial = JSON.parse(eval(start));
   if (initial.status === 'unsupported') return initial;
   assert.equal(initial.status, 'pending');
+  await new Promise(resolve => setImmediate(resolve));
   await new Promise(resolve => setImmediate(resolve));
   return JSON.parse(eval(poll));
 }
@@ -86,6 +98,7 @@ async function run(nextMode, missing) {
     shape: await run('shape', false),
     missing: await run('ok', true),
   };
+  assert.equal(uinLookups, 1);
   process.stdout.write(JSON.stringify(results));
 })().catch(error => { console.error(error); process.exitCode = 1; });
 "#;
@@ -130,6 +143,8 @@ async function run(nextMode, missing) {
     assert_eq!(text.at_type, 0);
     assert!(text.at_uid.is_empty());
     assert_eq!(records[1].sender_nickname, "Card");
+    assert_eq!(records[1].message.sender_uin, "20003");
+    assert_eq!(records[1].message.peer_uin, "30003");
     assert_eq!(records[1].message.elements[0].face.as_ref().unwrap().face_index, 14);
     assert_eq!(
         records[1].message.elements[1].multi_forward.as_ref().unwrap().res_id,

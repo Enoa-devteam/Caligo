@@ -445,8 +445,10 @@ const service={
   getMultiMsg(peer,root,parent){
     expandCalls++;
     assert.equal(peer.chatType,2);assert.equal(peer.peerUid,dstExpected);
+    assert.equal(peer.guildId,'');
     assert.equal(root,cardId);assert.equal(parent,cardId);
     const nodes=[JSON.parse(JSON.stringify(sources['9001'])),JSON.parse(JSON.stringify(sources['9002']))];
+    nodes.forEach((node,index)=>{node.msgId='inner-'+(index+1);});
     return Promise.resolve({result:0,msgList:badNodes ? [nodes[1],nodes[0]] : nodes});
   }
 };
@@ -483,7 +485,7 @@ const ticks=async n=>{for(let i=0;i<n;i++)await tick();};
   assert.equal(JSON.parse(run(badSend)).fired,true);
   await ticks(12);
   result=JSON.parse(run(poll)).sendResults['fwd-3'];
-  assert.equal(result.status,'unknown');assert.equal(result.reason,'forward_node_mismatch');
+  assert.equal(result.status,'unknown');assert.equal(result.reason,'forward_sender_mismatch_0');
 
   cookie='fwd-cookie5';badNodes=false;service.getMultiMsg=null;
   assert.equal(JSON.parse(run(missingSend)).fired,true);
@@ -636,9 +638,11 @@ const service={
   },
   getMultiMsg(peer,root,parent){
     assert.equal(peer.chatType,2);assert.equal(peer.peerUid,'30003');
+    assert.equal(peer.guildId,'');
     assert.equal(root,cardId);assert.equal(parent,cardId);
     const ids=forwardCalls===1?['self-1','self-2','self-3']:['self-4','self-5'];
-    return Promise.resolve({result:0,msgList:ids.map(id=>({msgId:id,senderUin:'10001',elements:sent[id]}))});
+    return Promise.resolve({result:0,msgList:ids.map((id,index)=>({msgId:'inner-'+(index+1),
+      senderUin:'0',senderUid:'u_self',elements:sent[id]}))});
   }
 };
 const session={getSessionId:()=>1,getMsgService:()=>service,getMSFService:()=>({getServerTime:()=> 'time'}),

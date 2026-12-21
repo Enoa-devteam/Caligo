@@ -811,7 +811,7 @@ pub fn build_profile_query_start_js(
       if (!forwardService || typeof forwardService.getMultiMsg !== 'function') {
         return terminal(p, 'unsupported');
       }
-      var forwardPeer = {chatType:args.chatType,peerUid:args.peerUid};
+      var forwardPeer = {chatType:args.chatType,peerUid:args.peerUid,guildId:''};
       settle(forwardService.getMultiMsg.call(forwardService, forwardPeer, args.rootMsgId, args.parentMsgId),
         p, function(value) {
         if (R.stopped || R.queryPending.get(requestId) !== p || p.status !== 'pending' ||
@@ -826,21 +826,88 @@ pub fn build_profile_query_start_js(
           throw new Error('forward result shape');
         if (value.msgList.length < 1 || value.msgList.length > 500)
           throw new Error('forward result size');
-        var forwardRecords = [];
-        for (var i = 0; i < value.msgList.length; i++) {
-          try {
-            forwardRecords.push(forwardRecord(value.msgList[i]));
-          } catch (e) {
-            if (e && e.forwardUnsupported) {
-              p.status = 'rejected'; p.code = 422;
-              p.reason = 'forward contains unsupported element';
-              closeDetail(p);
-              return;
+        function forwardFinish(list) {
+          var forwardRecords = [];
+          for (var i = 0; i < list.length; i++) {
+            try {
+              forwardRecords.push(forwardRecord(list[i]));
+            } catch (e) {
+              if (e && e.forwardUnsupported) {
+                p.status = 'rejected'; p.code = 422;
+                p.reason = 'forward contains unsupported element';
+                closeDetail(p);
+                return;
+              }
+              throw e;
             }
-            throw e;
           }
+          finish(p, {kind:'forward_messages', data:forwardRecords});
         }
-        finish(p, {kind:'forward_messages', data:forwardRecords});
+        var forwardMissing = [], forwardSeen = {};
+        function forwardNeedUid(uid) {
+          if (!forwardUid(uid) || Object.prototype.hasOwnProperty.call(forwardSeen, uid)) return;
+          forwardSeen[uid] = true; forwardMissing.push(uid);
+        }
+        for (var k = 0; k < value.msgList.length; k++) {
+          var raw = value.msgList[k];
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+          if ((typeof raw.senderUin !== 'string' || raw.senderUin === '' || raw.senderUin === '0') &&
+              typeof raw.senderUid === 'string') forwardNeedUid(raw.senderUid);
+          if (raw.chatType === 1 &&
+              (typeof raw.peerUin !== 'string' || raw.peerUin === '' || raw.peerUin === '0') &&
+              typeof raw.peerUid === 'string') forwardNeedUid(raw.peerUid);
+        }
+        function forwardComplete(rawMessage, uinFor) {
+          if (!rawMessage || typeof rawMessage !== 'object' || Array.isArray(rawMessage))
+            return rawMessage;
+          var out = rawMessage, copied = false;
+          function copy() { if (!copied) { out = Object.assign({}, rawMessage); copied = true; } }
+          if ((typeof rawMessage.senderUin !== 'string' ||
+              rawMessage.senderUin === '' || rawMessage.senderUin === '0') &&
+              typeof rawMessage.senderUid === 'string') {
+            var su = uinFor(rawMessage.senderUid);
+            if (/^[1-9][0-9]{0,19}$/.test(su)) { copy(); out.senderUin = su; }
+          }
+          if (rawMessage.chatType === 1) {
+            if ((typeof rawMessage.peerUin !== 'string' ||
+                rawMessage.peerUin === '' || rawMessage.peerUin === '0') &&
+                typeof rawMessage.peerUid === 'string') {
+              var pu = uinFor(rawMessage.peerUid);
+              if (/^[1-9][0-9]{0,19}$/.test(pu)) { copy(); out.peerUin = pu; }
+            }
+          } else if (rawMessage.chatType === 2 && forwardPosDec(rawMessage.peerUid) &&
+              (typeof rawMessage.peerUin !== 'string' ||
+                rawMessage.peerUin === '' || rawMessage.peerUin === '0')) {
+            copy(); out.peerUin = rawMessage.peerUid;
+          }
+          return out;
+        }
+        if (!forwardMissing.length) {
+          forwardFinish(value.msgList.map(function(rawMessage) {
+            return forwardComplete(rawMessage, function() { return ''; });
+          }));
+          return;
+        }
+        var forwardProfile = R.session.getProfileService && R.session.getProfileService();
+        if (!forwardProfile || typeof forwardProfile.getUinByUid !== 'function') {
+          throw new Error('forward uin resolution unavailable');
+        }
+        settle(forwardProfile.getUinByUid.call(forwardProfile, 'FriendsServiceImpl', forwardMissing),
+          p, function(map) {
+          if (R.stopped || R.queryPending.get(requestId) !== p || p.status !== 'pending' ||
+              Date.now() >= p.deadline) return;
+          if (!(map instanceof Map)) throw new Error('forward uin map shape');
+          var resolved = value.msgList.map(function(rawMessage) {
+            return forwardComplete(rawMessage, function(uid) {
+              var found = Map.prototype.get.call(map, uid);
+              if (typeof found === 'string') return found;
+              if (typeof found === 'number' && Number.isSafeInteger(found) && found > 0)
+                return String(found);
+              return '';
+            });
+          });
+          forwardFinish(resolved);
+        });
       });
       return reply('pending');
     }

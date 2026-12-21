@@ -1110,8 +1110,17 @@ pub const D8_START_JS: &str = r"
         return out;
       }
       if (type === 10) {
-        return element.arkElement && typeof element.arkElement.bytesData === 'string'
-          ? {t:10, data:element.arkElement.bytesData} : null;
+        if (!element.arkElement || typeof element.arkElement.bytesData !== 'string') return null;
+        try {
+          var ark = JSON.parse(element.arkElement.bytesData);
+          if (ark && typeof ark === 'object' && !Array.isArray(ark) &&
+              ark.app === 'com.tencent.multimsg' && ark.meta && ark.meta.detail &&
+              typeof ark.meta.detail.resid === 'string' && ark.meta.detail.resid.length > 0)
+            return {t:16};
+          return {t:10, data:JSON.stringify(ark)};
+        } catch (_) {
+          return {t:10, data:element.arkElement.bytesData};
+        }
       }
       if (type === 14) {
         return element.markdownElement && typeof element.markdownElement.content === 'string'
@@ -1119,8 +1128,9 @@ pub const D8_START_JS: &str = r"
       }
       if (type === 16) {
         return element.multiForwardMsgElement &&
-          typeof element.multiForwardMsgElement.resId === 'string'
-          ? {t:16, resId:element.multiForwardMsgElement.resId} : null;
+          typeof element.multiForwardMsgElement.resId === 'string' &&
+          element.multiForwardMsgElement.resId.length > 0
+          ? {t:16} : null;
       }
       if (type === 2) {
         var pic = element.picElement;
@@ -1150,15 +1160,21 @@ pub const D8_START_JS: &str = r"
       }
       return null;
     };
-    var forwardElementsMatch = function (expected, got) {
-      if (!Array.isArray(expected) || !Array.isArray(got) ||
-          expected.length !== got.length) return false;
-      for (var i = 0; i < expected.length; i++) {
-        var left = normalizeForwardElement(expected[i]);
-        var right = normalizeForwardElement(got[i]);
-        if (!left || !right || JSON.stringify(left) !== JSON.stringify(right)) return false;
+    var forwardElementsReason = function (expected, got, index) {
+      if (!Array.isArray(expected) || !Array.isArray(got))
+        return 'forward_element_count_' + index;
+      if (expected.length !== got.length)
+        return 'forward_element_count_' + index + '_' + got.length + '_' + expected.length;
+      for (var j = 0; j < expected.length; j++) {
+        var left = normalizeForwardElement(expected[j]);
+        var right = normalizeForwardElement(got[j]);
+        if (!left) return 'forward_expected_shape_' + index + '_' + j;
+        if (!right) return 'forward_actual_shape_' + index + '_' + j;
+        if (JSON.stringify(left) !== JSON.stringify(right))
+          return 'forward_element_mismatch_' + index + '_' + j + '_' + left.t + '_' + right.t + '_' +
+            (left.t === right.t ? 'value' : 'type');
       }
-      return true;
+      return null;
     };
     var verifyForwardSend = function (R, key, pending, record) {
       if (!Array.isArray(pending.forwardExpected) || pending.forwardExpected.length === 0 ||
@@ -1176,27 +1192,42 @@ pub const D8_START_JS: &str = r"
         return;
       }
       try {
-        Promise.resolve(R.ms.getMultiMsg.call(R.ms,
-          {chatType:pending.chat, peerUid:pending.peer}, record.msgId, record.msgId)).then(
+        // Defer the native query one microtask, matching the proven rich/file
+        // readback path, and never compare server-assigned inner msgIds with
+        // the source ids used to build the bundle.
+        Promise.resolve().then(function () {
+          if (R.stopped || R.sends[key] !== pending) return null;
+          return R.ms.getMultiMsg.call(R.ms,
+            {chatType:pending.chat, peerUid:pending.peer, guildId:''},
+            record.msgId, record.msgId);
+        }).then(
           function (value) {
             if (R.stopped || R.sends[key] !== pending) return;
             var list = value && value.result === 0 && Array.isArray(value.msgList)
               ? value.msgList : null;
-            var matched = !!list && list.length === pending.forwardExpected.length;
-            if (matched) {
+            var reason = null;
+            if (!list) reason = 'forward_result_shape';
+            else if (list.length !== pending.forwardExpected.length)
+              reason = 'forward_count_mismatch';
+            if (!reason) {
               for (var i = 0; i < list.length; i++) {
                 var expected = pending.forwardExpected[i], node = list[i];
-                if (!node || node.msgId !== expected.id ||
-                    node.senderUin !== expected.senderUin ||
-                    !forwardElementsMatch(expected.elements, node.elements)) {
-                  matched = false;
-                  break;
+                if (!node || typeof node !== 'object') { reason = 'forward_node_missing_' + i; break; }
+                if (typeof node.msgId !== 'string' || !node.msgId || node.msgId === '0') {
+                  reason = 'forward_node_identity_' + i; break;
                 }
+                var senderOk = node.senderUin === expected.senderUin ||
+                  ((node.senderUin === '0' || node.senderUin === '' || node.senderUin === undefined) &&
+                    typeof expected.senderUid === 'string' && expected.senderUid.length > 0 &&
+                    node.senderUid === expected.senderUid);
+                if (!senderOk) { reason = 'forward_sender_mismatch_' + i; break; }
+                var elementReason = forwardElementsReason(expected.elements, node.elements, i);
+                if (elementReason) { reason = elementReason; break; }
               }
             }
-            pending.readback = matched
+            pending.readback = reason === null
               ? {status:'readback', msgId:record.msgId}
-              : {status:'unknown', reason:'forward_node_mismatch'};
+              : {status:'unknown', reason:reason};
             settleSendResult(R, key, pending);
           },
           function () {

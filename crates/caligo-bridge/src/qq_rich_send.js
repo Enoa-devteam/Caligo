@@ -303,10 +303,12 @@ function (args) {
                     !/^[1-9][0-9]{0,19}$/.test(record.senderUin) ||
                     !Array.isArray(record.elements) || record.elements.length < 1 ||
                     record.elements.length > 128) { resolve(null); return; }
-                const owned = cloneList(record.elements);
-                if (!owned) { resolve(null); return; }
-                resolve({kind:'existing', id:record.msgId,
-                  senderUin:record.senderUin, elements:owned});
+                  const owned = cloneList(record.elements);
+                  if (!owned) { resolve(null); return; }
+                  resolve({kind:'existing', id:record.msgId,
+                    senderUin:record.senderUin,
+                    senderUid:typeof record.senderUid === 'string' ? record.senderUid : '',
+                    elements:owned});
               } catch (_) { resolve(null); }
             }, () => resolve(null));
           } catch (_) { resolve(null); }
@@ -423,7 +425,7 @@ function (args) {
               sendSelfElements(sendCopy, selfUid).then(
                 id => {
                   expectedNodes.push({kind:'custom', id, senderUin:args.account,
-                    elements:expectedElements});
+                    senderUid:selfUid, elements:expectedElements});
                   sendNext(index + 1, ids.concat([id]), expectedNodes, names.concat([displayName]));
                 },
                 () => unknown('forward_self_send_failed')
@@ -438,7 +440,7 @@ function (args) {
               sendSelfElements(sendCopy, selfUid).then(
                 id => {
                   expectedNodes.push({kind:'existing', id, senderUin:args.account,
-                    elements:expectedElements});
+                    senderUid:selfUid, elements:expectedElements});
                   sendNext(index + 1, ids.concat([id]), expectedNodes, names.concat([displayName]));
                 },
                 () => unknown('forward_clone_send_failed')
