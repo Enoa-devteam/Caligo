@@ -1726,9 +1726,9 @@ Stella/1694717255），一次准入 attach、`login_ok=true`，目标登记群
   等未取证字段显式 `1404`，未知字段 `1400`。
 - **合并转发发送者身份**：纯已有消息且全部来自同一来源会话时，桥接以该来源会话为
   `srcContact`、目标会话为 `dstContact` 调用 `multiForwardMsgWithComment`，不再仅为跨会话
-  转发而克隆到自身；同会话与跨会话直转均保留原生发送者；原生按消息时间排序，
-  现场输入 `[later forward card, earlier text]` 被重排为 `[earlier text, card]`，
-  逐节点回执显式失败 `1501` 不假成功，按时间序输入通过。混合已有+自定义或多来源
+  转发而克隆到自身；同会话与跨会话直转均保留原生发送者；已有消息引用须按原生时间非降序，
+  非时间序输入在派发前显式 `1400`（`b0a433b` 后现场验证），避免原生按时间重排后发送成功但
+  回执 `1501`，按时间序输入通过。混合已有+自定义或多来源
   已有消息仍需先自发克隆，克隆节点发送者显示为自身（PR #31 已记录的原生边界）；要保留
   任意自定义 `user_id`/昵称需要 packet 级 multi-msg 上传/改写路径，仍不作为已支持能力。
   issue #26 的“顺序保持”与“引用保持”在两条路径均有离线断言；现场覆盖同会话、
@@ -1759,8 +1759,9 @@ Stella/1694717255），一次准入 attach、`login_ok=true`，目标登记群
   `supported_capabilities()`（非 pilot）不包含；core capability broker 仅在当前活跃会话
   已声明该能力时派发查询，重连/断开清空 scope 与能力（`capability_query_lab` 新增回归）。
   转发查询不缓存、不重试；桥接把空 `msgList` 映射为 `rejected 404`（动作层 `1440`）。
-  core 重启后能力重新宣告、既有卡片三路查询通过；真实 QQ 的 `resId`/卡片有效期、
-  QQ 重启/撤权/重登后的可读性与长期资源寿命仍未取证，不声称已闭合。
+  core 重启后能力重新宣告、既有卡片三路查询通过；QQ 重启后旧 8 张卡（群/私聊/嵌套）
+  的 `get_msg` 与三路 `get_forward_msg` 结果不变（见后文 PID 10516 现场）。QQ 撤权/重登后
+  的可读性、卡片有效期与长期时长仍未取证，不声称已闭合。
 - **markdown 出站**：维持 `supports_markdown=false` 与动作层显式 `1404`（保留入站映射），
   不因本轮转发工作改变此前普通账号 `1501`/客户端不显示的现场结论。
 
@@ -1778,9 +1779,9 @@ Stella/1694717255），一次准入 attach、`login_ok=true`，目标登记群
   空列表 404、未支持元素 422、坏形状 invalid_response、缺方法 unsupported）；
 - `caligo-core --test onebot_query_lab`（10 passed，动作注册表 24 项）、
   `onebot_mcp_lab`（6 passed）与 `capability_query_lab`（18 passed）通过；
-- 最终修复（`43b058b` / `4022dca`）后：默认全仓 `cargo test --workspace` PASS；
-  research 全仓在 `RUST_TEST_THREADS=1` 下 PASS；默认并行运行 `./init.sh -Mode all`
-  在既有 `native_adapter_contract` 出现测试间竞争/poison（单独运行 7/7 PASS，与转发改动无关）；
+- 最终修复（`43b058b` / `4022dca` / `b0a433b`）后：默认全仓 `cargo test --workspace` PASS；
+  research 全仓在 `RUST_TEST_THREADS=1` 下 PASS；并行运行 `./init.sh -Mode all` 在既有
+  `native_adapter_contract` 出现测试间竞争/poison（单独运行 7/7 PASS，与转发改动无关）；
   `node scripts/check-snowcat-coverage.mjs` 刷新后校验 PASS，7 个 Node capability
   测试套件 67 pass / 2 skip（skip 为缺少固定参考源的可选检查）。
 
@@ -1788,11 +1789,12 @@ Stella/1694717255），一次准入 attach、`login_ok=true`，目标登记群
 
 - 2026-12-21 三代次现场最终在 PID `7728`（release11 / `4022dca`）通过；
   `get_forward_msg`、嵌套展开、自定义 text/face/json node、跨会话直转、混合/多来源克隆、
-  逐节点 `getMultiMsg` 回执与 core 重启复验均有现场证据；**issue #26 / #17 保持 open**：
-  混合/多来源克隆发送者仍显示自身，任意自定义 `user_id`/昵称保持需 packet 级 multi-msg
-  上传/改写；原生 `multiForwardMsgWithComment` 按时间排序，非时间序输入显式 fail-closed
-  （1501）；自定义 node 媒体/markdown 与 markdown 出站维持 `1404`；QQ 重启/撤权/重登后的
-  `resId`/卡片可读性与长期资源寿命仍未取证。
+  逐节点 `getMultiMsg` 回执与 core 重启复验均有现场证据；随后 PID `10516`（release12 /
+  `b0a433b`）验证 QQ 重启后 8 张旧卡仍可按三路查询、非时间序已有引用在派发前返回 `1400`。
+  **issue #26 / #17 保持 open**：混合/多来源克隆发送者仍显示自身，任意自定义 `user_id`/昵称
+  保持需 packet 级 multi-msg 上传/改写；非时间序已有引用不支持直转（显式 `1400`）；自定义
+  node 媒体/markdown 与 markdown 出站维持 `1404`；QQ 撤权/重登后的可读性、卡片有效期与长期
+  时长仍未取证。
 - **未实现 packet 级 multi-msg 上传/改写**；未实现 custom node 媒体上传（继续 `1404`）。
 
 ### 2026-12-21 N6c 合并转发现场验证（三代次，最终通过）
@@ -1852,6 +1854,28 @@ Stella/1694717255），一次准入 attach、`login_ok=true`，目标登记群
   `receipt_unknown_audits` 为空；共 11 次 OneBot 发送请求（3 seeds + 8 转发；内部自发克隆节点计入授权消息上限），低于授权上限 20。
 - 证据目录（ignored）：`local-evidence/feat008-n6c-forward-field3-20261221/`
   （`field-forward-summary.private.json`、`field/journal.jsonl`、`entry.private.jsonl` 等）。
-  未验证边界：非时间序节点排序、混合/多来源克隆发送者身份、packet 级自定义 `user_id`/昵称、
+  当时未验证边界：非时间序节点排序、混合/多来源克隆发送者身份、packet 级自定义 `user_id`/昵称、
   自定义 node 媒体/markdown、markdown 出站、QQ 重启/撤权后的 `resId`/卡片长期可读性；
-  issue #26 / #17 保持 open，不将上述边界视为已闭合。
+  issue #26 / #17 保持 open；QQ 重启持久性与时间序校验见下节。
+
+#### 第四代次（续验）：QQ 重启持久性 + 非时间序派发前拒绝（PID `10516` / release12 / `b0a433b`）
+
+- 新 QQ 主根 PID `10516`（创建 `2026-12-21T12:32:40.4448497Z`，Stella/1694717255），
+  release12 EXE `7DF156CA…C995`、bridge `E1841B07…1976`；将上一代次（PID 7728）的
+  `journal.messages.jsonl` 原样复制到新 pack 的 message store 后启动 core，一次准入 attach，
+  `login_ok=true`（`get_login_info(no_cache=true)` 通过），群 `1060875482` 成员门通过。
+- **QQ 重启后旧卡持久性 8/8**：上一代次的 8 张卡（群/私聊、自定义、跨会话、混合、多来源、
+  嵌套）本地 ID 保留；`get_msg` 均返回原 forward 段与原 `resId`；`get_forward_msg` 按
+  `message_id`、本地数字 `id`、`resId` 三路结果与上一代次保存的节点结构逐项一致（含嵌套）。
+- **非时间序派发前拒绝**：对群内已有引用 `[later_card id=13, earlier_seed id=1]` 调用
+  `send_group_msg` 返回 `1400`「合并转发中已有消息节点必须按原生时间非降序；非时间序节点
+  不支持直转」，message store 行数前后均为 41，零 native 派发。
+- **时间序直转回归**：`[seed_g1 id=1, seed_g2 id=3]` 返回 `ok/0`、`message_id=23`；
+  `get_msg` 为 forward 段，`get_forward_msg` 三路返回一致的 2 个文本节点。
+- 正常停止 `control_exit=0`、bridge 保留、QQ 响应。证据目录（ignored）：
+  `local-evidence/feat008-n6c-forward-resume-20261221/`
+  （`field-forward-resume-summary.private.json`；runner 聚合条件存在变量遮蔽误报
+  `chronological_forward_ok=false`，原始三条响应经 `recheck-resume.py` 复核并写入
+  `field-forward-resume-recheck.json`：四项 criteria 全 true、`overall=pass`；未改动原始响应）。
+- 结论：QQ 重启后的本地/远程可读性边界已获现场证据；服务器撤权/重登与长期时效、packet 级
+  发送者改写、custom node 媒体/markdown、markdown 出站仍未闭合；issue #26 / #17 保持 open。
