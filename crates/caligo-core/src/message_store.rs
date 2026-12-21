@@ -842,6 +842,7 @@ impl StoreReader for MessageStore {
             },
             peer_uin: message.identity.peer_id.clone(),
             peer_uid: message.native_peer_uid.clone()?,
+            native_time: i64::from(message.time),
         })
     }
 
@@ -1309,6 +1310,7 @@ mod tests {
         assert_eq!(by_res.peer_chat_type, 2);
         assert_eq!(by_res.peer_uin, "30003");
         assert_eq!(by_res.peer_uid, "30003");
+        assert_eq!(by_res.native_time, 1_794_567_891);
         assert!(store.forward_reference_by_res_id("missing").is_none());
         assert!(store.forward_reference_by_res_id("res 1").is_none());
     }

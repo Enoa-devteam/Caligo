@@ -180,6 +180,9 @@ pub struct ForwardReference {
     pub peer_chat_type: u32,
     pub peer_uin: String,
     pub peer_uid: String,
+    /// Native platform time in Unix seconds, used to keep direct forwards in
+    /// the same ascending order that native multiForwardMsgWithComment emits.
+    pub native_time: i64,
 }
 
 /// Native identity of one persisted message that can be quoted. The pinned

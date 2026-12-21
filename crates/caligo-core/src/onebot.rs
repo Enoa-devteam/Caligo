@@ -644,6 +644,7 @@ fn parse_send(
         }
         let mut nodes = Vec::with_capacity(items.len());
         let mut total_text = 0usize;
+        let mut last_existing_time: Option<i64> = None;
         for item in items {
             let data = item
                 .get("data")
@@ -678,6 +679,14 @@ fn parse_send(
                     RET_BAD_PARAMS,
                     "转发目标不存在或缺少原生身份，禁止编造引用".to_string(),
                 ))?;
+                if last_existing_time.is_some_and(|previous| reference.native_time < previous) {
+                    return Err((
+                        RET_BAD_PARAMS,
+                        "合并转发中已有消息节点必须按原生时间非降序；非时间序节点不支持直转"
+                            .to_string(),
+                    ));
+                }
+                last_existing_time = Some(reference.native_time);
                 if !positive_decimal(&reference.native_id)
                     || nodes.iter().any(|node| matches!(
                         node,
@@ -2491,6 +2500,7 @@ mod tests {
                 peer_chat_type: 2,
                 peer_uin: "30003".into(),
                 peer_uid: "30003".into(),
+                native_time: 10,
             })
         }
         fn forward_reference_by_res_id(&self, res_id: &str) -> Option<caligo_model::onebot_traits::ForwardReference> {
@@ -2887,21 +2897,25 @@ mod tests {
             &self,
             message_id: i32,
         ) -> Option<caligo_model::onebot_traits::ForwardReference> {
-            let group = |native_id: &str| caligo_model::onebot_traits::ForwardReference {
-                native_id: native_id.into(),
-                peer_chat_type: 2,
-                peer_uin: "30003".into(),
-                peer_uid: "30003".into(),
+            let group = |native_id: &str, time: i64| {
+                caligo_model::onebot_traits::ForwardReference {
+                    native_id: native_id.into(),
+                    peer_chat_type: 2,
+                    peer_uin: "30003".into(),
+                    peer_uid: "30003".into(),
+                    native_time: time,
+                }
             };
             match message_id {
-                11 => Some(group("9001")),
-                12 => Some(group("9002")),
-                13 => Some(group("9003")),
+                11 => Some(group("9001", 100)),
+                12 => Some(group("9002", 200)),
+                13 => Some(group("9003", 300)),
                 21 => Some(caligo_model::onebot_traits::ForwardReference {
                     native_id: "9101".into(),
                     peer_chat_type: 1,
                     peer_uin: "20002".into(),
                     peer_uid: "u_peer".into(),
+                    native_time: 100,
                 }),
                 _ => None,
             }
@@ -3182,6 +3196,7 @@ mod tests {
                 peer_chat_type: 2,
                 peer_uin: "30003".into(),
                 peer_uid: "30003".into(),
+                native_time: 10,
             })
         }
         fn forward_reference_by_res_id(&self, res_id: &str) -> Option<caligo_model::onebot_traits::ForwardReference> {
@@ -3645,6 +3660,13 @@ mod tests {
             (
                 serde_json::json!({"group_id":30003,"message":[
                     {"type":"node","data":{"id":11}},
+                    {"type":"node","data":{"id":11}}
+                ]}),
+                RET_BAD_PARAMS,
+            ),
+            (
+                serde_json::json!({"group_id":30003,"message":[
+                    {"type":"node","data":{"id":13}},
                     {"type":"node","data":{"id":11}}
                 ]}),
                 RET_BAD_PARAMS,
