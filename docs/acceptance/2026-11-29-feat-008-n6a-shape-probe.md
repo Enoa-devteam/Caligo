@@ -1879,3 +1879,9 @@ Stella/1694717255），一次准入 attach、`login_ok=true`，目标登记群
   `field-forward-resume-recheck.json`：四项 criteria 全 true、`overall=pass`；未改动原始响应）。
 - 结论：QQ 重启后的本地/远程可读性边界已获现场证据；服务器撤权/重登与长期时效、packet 级
   发送者改写、custom node 媒体/markdown、markdown 出站仍未闭合；issue #26 / #17 保持 open。
+- 第二次 QQ 重启只读续验（PID `33604`，`2026-12-21T12:51:13.5875887Z`，同 release12）：复制
+  PID 10516 message store（8 张旧卡 + card23）后，9/9 卡本地 ID 保留，`get_msg` 原 forward
+  段与 `resId`，`get_forward_msg` 三路结果与旧节点结构逐项一致（含嵌套 card22）；零 Caligo
+  发送；查询窗口内 1 条外部群入站消息（message_id 24，sender 3909493622）使消息文件 43→44，
+  `recheck-resume2.py` 复核四项 criteria 全 true/`overall=pass`；正常停止 exit0、bridge 保留、
+  QQ 响应。证据 ignored：`local-evidence/feat008-n6c-forward-resume2-20261221/`。
