@@ -32,6 +32,12 @@ impl StoreReader for OldStore {
     fn group_peers(&self) -> Vec<String> {
         vec!["99".into()]
     }
+    fn forward_reference_by_res_id(
+        &self,
+        _: &str,
+    ) -> Option<caligo_model::onebot_traits::ForwardReference> {
+        None
+    }
 }
 struct FakeQueries {
     outcome: QueryOutcome,
@@ -329,7 +335,7 @@ fn group_params_validate_before_backend_and_no_cache_is_always_a_host_read() {
 
 #[test]
 fn metadata_and_legacy_wrapper_keep_backend_availability_explicit() {
-    assert_eq!(ACTION_REGISTRY.len(), 23);
+    assert_eq!(ACTION_REGISTRY.len(), 24);
     for name in ["get_friend_list", "get_group_list", "get_group_info"] {
         assert_eq!(
             resolve_action(name).unwrap().permission,

@@ -1925,6 +1925,131 @@
         ],
         "limits": "Only complete snapshots up to 2048 items and 512 KiB are returned. Member-info uses the snapshot, not a separate rich profile fetch; other extended profile fields and QQ field acceptance remain open."
       }
+    },
+    "forward": {
+      "status": "partial_offline",
+      "reason": "Private and group merged-forward segments send persisted or custom text/face/json nodes through wrapper multiForwardMsgWithComment, verify each expanded node via getMultiMsg before reporting a receipt, expand stored cards through bounded get_forward_msg, reject non-chronological existing references before dispatch, and survive repeated QQ restarts for stored cards; mixed-clone sender identity, packet-level sender rewriting and long-term/revocation lifetime remain open.",
+      "implementation": [
+        {
+          "path": "crates/caligo-core/src/onebot.rs",
+          "symbol": "fn get_forward_msg("
+        },
+        {
+          "path": "crates/caligo-core/src/onebot.rs",
+          "symbol": "fn expand_forward_messages("
+        },
+        {
+          "path": "crates/caligo-core/src/onebot.rs",
+          "symbol": "fn resolve_forward_target("
+        },
+        {
+          "path": "crates/caligo-core/src/message_store.rs",
+          "symbol": "fn forward_reference_by_res_id("
+        },
+        {
+          "path": "crates/caligo-model/src/onebot_traits.rs",
+          "symbol": "pub fn validate_forward_nodes("
+        },
+        {
+          "path": "crates/caligo-bridge/src/qq_query.rs",
+          "symbol": "function forwardRecord("
+        },
+        {
+          "path": "crates/caligo-bridge/src/qq_rich_send.js",
+          "symbol": "function buildCustomElements("
+        },
+        {
+          "path": "crates/caligo-bridge/src/qq_v8.rs",
+          "symbol": "var verifyForwardSend = function"
+        }
+      ],
+      "normal_entry": [
+        {
+          "path": "crates/caligo-core/src/commands/daemon.rs",
+          "symbol": "pub fn entry("
+        },
+        {
+          "path": "crates/caligo-core/src/onebot_server.rs",
+          "symbol": "pub fn action_handler("
+        },
+        {
+          "path": "crates/caligo-core/src/onebot.rs",
+          "symbol": "pub fn handle_action("
+        }
+      ],
+      "permission": {
+        "requirement": "Transport authentication; read/write classification is discovery metadata only.",
+        "enforcement": [
+          {
+            "path": "crates/caligo-core/src/onebot.rs",
+            "symbol": "pub enum ActionPermission"
+          },
+          {
+            "path": "crates/caligo-core/src/onebot_http.rs",
+            "symbol": "fn token_ok("
+          }
+        ],
+        "limits": "No per-action role/administrator policy is inferred. HTTP/WS token enforcement differs by configured transport."
+      },
+      "backend_dependencies": [
+        {
+          "name": "Scoped capability broker, exact pilot profile and wrapper multi-forward APIs",
+          "state": "offline_only",
+          "evidence": [
+            {
+              "path": "crates/caligo-bridge/src/qq_query.rs",
+              "symbol": "if (queryKind === 'forward_messages')"
+            },
+            {
+              "path": "crates/caligo-bridge/src/qq_v8.rs",
+              "symbol": "var verifyForwardSend = function"
+            }
+          ]
+        }
+      ],
+      "supported_versions": {
+        "declared": [
+          "9.9.36-53644 pilot"
+        ],
+        "accepted": [],
+        "reason": "Exact loaded-module files are hash checked. Caligo has only offline evidence."
+      },
+      "acceptance": {
+        "declared": true,
+        "implemented": true,
+        "wired": true,
+        "offline": "recorded_lab_only",
+        "native": "not_verified",
+        "field": "not_verified",
+        "production": "not_accepted",
+        "evidence": [
+          {
+            "path": "crates/caligo-core/src/onebot.rs",
+            "symbol": "fn get_forward_msg_expands_ordered_nodes_and_nested_cards()"
+          },
+          {
+            "path": "crates/caligo-core/src/onebot.rs",
+            "symbol": "fn get_forward_msg_rejects_invalid_targets_and_maps_host_failures()"
+          },
+          {
+            "path": "crates/caligo-core/tests/capability_query_lab.rs",
+            "symbol": "fn forward_expansion_requires_advertised_scope_and_drops_after_reconnect()"
+          },
+          {
+            "path": "crates/caligo-bridge/tests/wrapper_rich_send.rs",
+            "symbol": "fn rich_send_builds_forward_and_verifies_each_expanded_node()"
+          },
+          {
+            "path": "crates/caligo-bridge/tests/wrapper_rich_send.rs",
+            "symbol": "fn rich_send_self_sends_custom_nodes_with_non_text_segments_then_forwards()"
+          },
+          {
+            "path": "crates/caligo-bridge/tests/wrapper_forward_query.rs",
+            "symbol": "fn forward_message_query_normalizes_nodes_and_rejects_bad_shapes()"
+          }
+        ],
+        "limits": "QQ field validation passed for get_forward_msg by message_id/local id/resId, nested expansion, custom text/face/json nodes, cross-conversation and same-conversation chronological forwards, mixed/multi-source cloning, core-restart re-query, QQ-restart persistence of 8 stored cards, explicit 1400 pre-dispatch rejection of non-chronological existing references and explicit negative checks. Native multiForwardMsgWithComment orders existing nodes by message time, so arbitrary non-chronological existing order is unsupported; mixed/multi-source clone senders display as self; arbitrary custom user_id and packet-level multi-msg upload are not implemented; custom node media/markdown and outbound markdown remain explicit 1404; revocation/relogin and long-term resId/card lifetime remain unverified."
+      }
     }
   },
   "review_basis": [
@@ -2414,9 +2539,9 @@
     {
       "reference_id": "onebot.action.get_forward_msg",
       "category": "actions",
-      "status": "missing",
-      "reason": "Absent from executable ACTION_REGISTRY; the shared action handler returns unsupported for this name.",
-      "assessment": "action_missing"
+      "status": "partial_offline",
+      "reason": "Private and group merged-forward segments send persisted or custom text/face/json nodes through wrapper multiForwardMsgWithComment, verify each expanded node via getMultiMsg before reporting a receipt, expand stored cards through bounded get_forward_msg, reject non-chronological existing references before dispatch, and survive repeated QQ restarts for stored cards; mixed-clone sender identity, packet-level sender rewriting and long-term/revocation lifetime remain open.",
+      "assessment": "forward"
     },
     {
       "reference_id": "onebot.action.get_friend_dress",
@@ -6649,9 +6774,9 @@
     {
       "reference_id": "message_segment.forward",
       "category": "message_segments",
-      "status": "missing",
-      "reason": "No audited Caligo equivalent implementation/normal entry is mapped; reference declaration or name similarity is insufficient.",
-      "assessment": "missing"
+      "status": "partial_offline",
+      "reason": "Private and group merged-forward segments send persisted or custom text/face/json nodes through wrapper multiForwardMsgWithComment, verify each expanded node via getMultiMsg before reporting a receipt, expand stored cards through bounded get_forward_msg, reject non-chronological existing references before dispatch, and survive repeated QQ restarts for stored cards; mixed-clone sender identity, packet-level sender rewriting and long-term/revocation lifetime remain open.",
+      "assessment": "forward"
     },
     {
       "reference_id": "message_segment.xml",
@@ -35265,9 +35390,9 @@
     {
       "reference_id": "wrapper_interface.NodeIKernelMsgService.multiForwardMsgWithComment.97",
       "category": "wrapper_interfaces",
-      "status": "missing",
-      "reason": "No audited Caligo equivalent implementation/normal entry is mapped; reference declaration or name similarity is insufficient.",
-      "assessment": "missing"
+      "status": "partial_offline",
+      "reason": "Private and group merged-forward segments send persisted or custom text/face/json nodes through wrapper multiForwardMsgWithComment, verify each expanded node via getMultiMsg before reporting a receipt, expand stored cards through bounded get_forward_msg, reject non-chronological existing references before dispatch, and survive repeated QQ restarts for stored cards; mixed-clone sender identity, packet-level sender rewriting and long-term/revocation lifetime remain open.",
+      "assessment": "forward"
     },
     {
       "reference_id": "wrapper_interface.NodeIKernelMsgService.deleteRecallMsg.99",
@@ -36364,9 +36489,9 @@
     {
       "reference_id": "wrapper_interface.NodeIKernelMsgService.getMultiMsg.564",
       "category": "wrapper_interfaces",
-      "status": "missing",
-      "reason": "No audited Caligo equivalent implementation/normal entry is mapped; reference declaration or name similarity is insufficient.",
-      "assessment": "missing"
+      "status": "partial_offline",
+      "reason": "Private and group merged-forward segments send persisted or custom text/face/json nodes through wrapper multiForwardMsgWithComment, verify each expanded node via getMultiMsg before reporting a receipt, expand stored cards through bounded get_forward_msg, reject non-chronological existing references before dispatch, and survive repeated QQ restarts for stored cards; mixed-clone sender identity, packet-level sender rewriting and long-term/revocation lifetime remain open.",
+      "assessment": "forward"
     },
     {
       "reference_id": "wrapper_interface.NodeIKernelMsgService.setDraft.568",
@@ -41933,7 +42058,7 @@
     }
   ],
   "registry": {
-    "semantic_sha256": "369ffac1009d14753dfdb19cf7497afe5b35d35d92759c2817be4fbe612a3fff",
+    "semantic_sha256": "e1ee625e10b981fed863b8f7382bfe9e1eb5efad2ce2f545e597c83cb5343540",
     "digest_format": "UTF-8 JSON tokens with external whitespace removed; integer literals preserved",
     "command": "cargo run --quiet -p caligo-core --example dump_onebot_registry --locked --offline --target-dir target-harness",
     "source": {
@@ -42070,6 +42195,22 @@
         }
       },
       {
+        "name": "get_forward_msg",
+        "canonical": "get_forward_msg",
+        "permission": "read",
+        "handler": {
+          "kind": "get_forward_msg"
+        },
+        "input_schema_source": {
+          "exporter": "dump_onebot_registry",
+          "key": "get_forward_msg"
+        },
+        "output_contract_source": {
+          "path": "crates/caligo-core/src/onebot.rs",
+          "symbol": "pub fn handle_action("
+        }
+      },
+      {
         "name": "get_login_info",
         "canonical": "get_login_info",
         "permission": "read",
@@ -42111,6 +42252,102 @@
         "input_schema_source": {
           "exporter": "dump_onebot_registry",
           "key": "get_image"
+        },
+        "output_contract_source": {
+          "path": "crates/caligo-core/src/onebot.rs",
+          "symbol": "pub fn handle_action("
+        }
+      },
+      {
+        "name": "upload_image",
+        "canonical": "upload_image",
+        "permission": "write",
+        "handler": {
+          "kind": "upload_image"
+        },
+        "input_schema_source": {
+          "exporter": "dump_onebot_registry",
+          "key": "upload_image"
+        },
+        "output_contract_source": {
+          "path": "crates/caligo-core/src/onebot.rs",
+          "symbol": "pub fn handle_action("
+        }
+      },
+      {
+        "name": "delete_image_upload",
+        "canonical": "delete_image_upload",
+        "permission": "write",
+        "handler": {
+          "kind": "delete_image_upload"
+        },
+        "input_schema_source": {
+          "exporter": "dump_onebot_registry",
+          "key": "delete_image_upload"
+        },
+        "output_contract_source": {
+          "path": "crates/caligo-core/src/onebot.rs",
+          "symbol": "pub fn handle_action("
+        }
+      },
+      {
+        "name": "upload_video",
+        "canonical": "upload_video",
+        "permission": "write",
+        "handler": {
+          "kind": "upload_video"
+        },
+        "input_schema_source": {
+          "exporter": "dump_onebot_registry",
+          "key": "upload_video"
+        },
+        "output_contract_source": {
+          "path": "crates/caligo-core/src/onebot.rs",
+          "symbol": "pub fn handle_action("
+        }
+      },
+      {
+        "name": "delete_video_upload",
+        "canonical": "delete_video_upload",
+        "permission": "write",
+        "handler": {
+          "kind": "delete_video_upload"
+        },
+        "input_schema_source": {
+          "exporter": "dump_onebot_registry",
+          "key": "delete_video_upload"
+        },
+        "output_contract_source": {
+          "path": "crates/caligo-core/src/onebot.rs",
+          "symbol": "pub fn handle_action("
+        }
+      },
+      {
+        "name": "upload_file",
+        "canonical": "upload_file",
+        "permission": "write",
+        "handler": {
+          "kind": "upload_file"
+        },
+        "input_schema_source": {
+          "exporter": "dump_onebot_registry",
+          "key": "upload_file"
+        },
+        "output_contract_source": {
+          "path": "crates/caligo-core/src/onebot.rs",
+          "symbol": "pub fn handle_action("
+        }
+      },
+      {
+        "name": "delete_file_upload",
+        "canonical": "delete_file_upload",
+        "permission": "write",
+        "handler": {
+          "kind": "delete_file_upload"
+        },
+        "input_schema_source": {
+          "exporter": "dump_onebot_registry",
+          "key": "delete_file_upload"
         },
         "output_contract_source": {
           "path": "crates/caligo-core/src/onebot.rs",
@@ -42232,17 +42469,17 @@
     ]
   },
   "counts": {
-    "registry_declared_keys": 17,
-    "registry_base_keys": 14,
+    "registry_declared_keys": 24,
+    "registry_base_keys": 21,
     "registry_alias_keys": 3,
     "mapped_reference_items": 5711,
     "by_category": {
       "actions": {
         "denominator": 206,
         "statuses": {
-          "missing": 192,
+          "missing": 191,
           "unknown": 0,
-          "partial_offline": 8,
+          "partial_offline": 9,
           "registered_backend_blocked": 0,
           "wired_offline": 3,
           "implemented_pending_validation": 3,
@@ -42310,9 +42547,9 @@
       "message_segments": {
         "denominator": 23,
         "statuses": {
-          "missing": 20,
+          "missing": 19,
           "unknown": 0,
-          "partial_offline": 3,
+          "partial_offline": 4,
           "registered_backend_blocked": 0,
           "wired_offline": 0,
           "implemented_pending_validation": 0,
@@ -42408,9 +42645,9 @@
       "wrapper_interfaces": {
         "denominator": 1354,
         "statuses": {
-          "missing": 1342,
+          "missing": 1340,
           "unknown": 0,
-          "partial_offline": 2,
+          "partial_offline": 4,
           "registered_backend_blocked": 0,
           "wired_offline": 0,
           "implemented_pending_validation": 8,

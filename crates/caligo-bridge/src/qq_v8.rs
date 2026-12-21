@@ -1082,6 +1082,165 @@ pub const D8_START_JS: &str = r"
       }
       return 'rich_match';
     };
+    var normalizeForwardElement = function (element) {
+      if (!element || typeof element !== 'object') return null;
+      var type = element.elementType;
+      if (type === 1) {
+        var t = element.textElement;
+        if (!t || typeof t.content !== 'string') return null;
+        var at = t.atType === undefined ? 0 : t.atType;
+        if (at === 0) return {t:1, at:0, content:t.content};
+        if (at === 1) return {t:1, at:1};
+        if (at === 2) return {t:1, at:2, uid:String(t.atUid), nt:String(t.atNtUid)};
+        return null;
+      }
+      if (type === 6) {
+        var face = element.faceElement;
+        if (!face || !Number.isInteger(face.faceIndex)) return null;
+        return {t:6, index:face.faceIndex, ft:face.faceType === undefined ? 1 : face.faceType};
+      }
+      if (type === 7) {
+        var reply = element.replyElement;
+        if (!reply || typeof reply.replayMsgId !== 'string' ||
+            typeof reply.replayMsgSeq !== 'string') return null;
+        var out = {t:7, id:reply.replayMsgId, seq:reply.replayMsgSeq};
+        if (element.textElement && typeof element.textElement.content === 'string' &&
+            element.textElement.content.length > 0)
+          out.text = element.textElement.content;
+        return out;
+      }
+      if (type === 10) {
+        if (!element.arkElement || typeof element.arkElement.bytesData !== 'string') return null;
+        try {
+          var ark = JSON.parse(element.arkElement.bytesData);
+          if (ark && typeof ark === 'object' && !Array.isArray(ark) &&
+              ark.app === 'com.tencent.multimsg' && ark.meta && ark.meta.detail &&
+              typeof ark.meta.detail.resid === 'string' && ark.meta.detail.resid.length > 0)
+            return {t:16};
+          return {t:10, data:JSON.stringify(ark)};
+        } catch (_) {
+          return {t:10, data:element.arkElement.bytesData};
+        }
+      }
+      if (type === 14) {
+        return element.markdownElement && typeof element.markdownElement.content === 'string'
+          ? {t:14, content:element.markdownElement.content} : null;
+      }
+      if (type === 16) {
+        return element.multiForwardMsgElement &&
+          typeof element.multiForwardMsgElement.resId === 'string' &&
+          element.multiForwardMsgElement.resId.length > 0
+          ? {t:16} : null;
+      }
+      if (type === 2) {
+        var pic = element.picElement;
+        return pic && typeof pic.md5HexStr === 'string' && pic.fileSize !== undefined &&
+          Number.isInteger(pic.picWidth) && Number.isInteger(pic.picHeight)
+          ? {t:2, md5:pic.md5HexStr.toLowerCase(), size:String(pic.fileSize),
+             w:pic.picWidth, h:pic.picHeight} : null;
+      }
+      if (type === 4) {
+        var ptt = element.pttElement;
+        return ptt && typeof ptt.md5HexStr === 'string' && ptt.fileSize !== undefined
+          ? {t:4, md5:ptt.md5HexStr.toLowerCase(), size:String(ptt.fileSize)} : null;
+      }
+      if (type === 5) {
+        var video = element.videoElement;
+        return video && typeof video.videoMd5 === 'string' && video.fileSize !== undefined
+          ? {t:5, md5:video.videoMd5.toLowerCase(), size:String(video.fileSize),
+             w:video.fileWidth === undefined ? null : video.fileWidth,
+             h:video.fileHeight === undefined ? null : video.fileHeight} : null;
+      }
+      if (type === 3) {
+        var file = element.fileElement;
+        return file && typeof file.fileName === 'string' && typeof file.fileMd5 === 'string' &&
+          file.fileSize !== undefined
+          ? {t:3, name:file.fileName, md5:file.fileMd5.toLowerCase(),
+             size:String(file.fileSize)} : null;
+      }
+      return null;
+    };
+    var forwardElementsReason = function (expected, got, index) {
+      if (!Array.isArray(expected) || !Array.isArray(got))
+        return 'forward_element_count_' + index;
+      if (expected.length !== got.length)
+        return 'forward_element_count_' + index + '_' + got.length + '_' + expected.length;
+      for (var j = 0; j < expected.length; j++) {
+        var left = normalizeForwardElement(expected[j]);
+        var right = normalizeForwardElement(got[j]);
+        if (!left) return 'forward_expected_shape_' + index + '_' + j;
+        if (!right) return 'forward_actual_shape_' + index + '_' + j;
+        if (JSON.stringify(left) !== JSON.stringify(right))
+          return 'forward_element_mismatch_' + index + '_' + j + '_' + left.t + '_' + right.t + '_' +
+            (left.t === right.t ? 'value' : 'type');
+      }
+      return null;
+    };
+    var verifyForwardSend = function (R, key, pending, record) {
+      if (!Array.isArray(pending.forwardExpected) || pending.forwardExpected.length === 0 ||
+          !pending.forwardExpected.every(function (item) {
+            return item && typeof item.id === 'string' && typeof item.senderUin === 'string' &&
+              Array.isArray(item.elements);
+          })) {
+        pending.readback = {status:'unknown', reason:'forward_expectation_missing'};
+        settleSendResult(R, key, pending);
+        return;
+      }
+      if (!R.ms || typeof R.ms.getMultiMsg !== 'function') {
+        pending.readback = {status:'unknown', reason:'forward_expand_unavailable'};
+        settleSendResult(R, key, pending);
+        return;
+      }
+      try {
+        // Defer the native query one microtask, matching the proven rich/file
+        // readback path, and never compare server-assigned inner msgIds with
+        // the source ids used to build the bundle.
+        Promise.resolve().then(function () {
+          if (R.stopped || R.sends[key] !== pending) return null;
+          return R.ms.getMultiMsg.call(R.ms,
+            {chatType:pending.chat, peerUid:pending.peer, guildId:''},
+            record.msgId, record.msgId);
+        }).then(
+          function (value) {
+            if (R.stopped || R.sends[key] !== pending) return;
+            var list = value && value.result === 0 && Array.isArray(value.msgList)
+              ? value.msgList : null;
+            var reason = null;
+            if (!list) reason = 'forward_result_shape';
+            else if (list.length !== pending.forwardExpected.length)
+              reason = 'forward_count_mismatch';
+            if (!reason) {
+              for (var i = 0; i < list.length; i++) {
+                var expected = pending.forwardExpected[i], node = list[i];
+                if (!node || typeof node !== 'object') { reason = 'forward_node_missing_' + i; break; }
+                if (typeof node.msgId !== 'string' || !node.msgId || node.msgId === '0') {
+                  reason = 'forward_node_identity_' + i; break;
+                }
+                var senderOk = node.senderUin === expected.senderUin ||
+                  ((node.senderUin === '0' || node.senderUin === '' || node.senderUin === undefined) &&
+                    typeof expected.senderUid === 'string' && expected.senderUid.length > 0 &&
+                    node.senderUid === expected.senderUid);
+                if (!senderOk) { reason = 'forward_sender_mismatch_' + i; break; }
+                var elementReason = forwardElementsReason(expected.elements, node.elements, i);
+                if (elementReason) { reason = elementReason; break; }
+              }
+            }
+            pending.readback = reason === null
+              ? {status:'readback', msgId:record.msgId}
+              : {status:'unknown', reason:reason};
+            settleSendResult(R, key, pending);
+          },
+          function () {
+            if (R.stopped || R.sends[key] !== pending) return;
+            pending.readback = {status:'unknown', reason:'forward_expand_failed'};
+            settleSendResult(R, key, pending);
+          }
+        );
+      } catch (_) {
+        pending.readback = {status:'unknown', reason:'forward_expand_failed'};
+        settleSendResult(R, key, pending);
+      }
+    };
     var matchesSendElement = function (record, send) {
       if (!record || !Array.isArray(record.elements)) return false;
       if (send.forward) {
@@ -1169,16 +1328,15 @@ pub const D8_START_JS: &str = r"
         }
         if (src === 'update' && send.forward && !send.readbackStarted &&
             (m.sendStatus === 2 || m.sendStatus === 3)) {
-          // A merged-forward card is server-generated. The native add/update
-          // callback for the target conversation + self + forward card is the
-          // strongest receipt available; exact content readback is replaced by
-          // the core's persisted get_msg check.
+          // A merged-forward card is server-generated. The add/update callback
+          // identifies the persisted card; getMultiMsg must then return every
+          // expected node in order with matching sender and elements before a
+          // stable message identity is reported.
           if (!send.addId) send.addId = m.msgId;
           if (send.addId === m.msgId) {
             send.updateId = m.msgId;
             send.readbackStarted = true;
-            send.readback = {status:'readback', msgId:send.addId};
-            settleSendResult(R, key, send);
+            verifyForwardSend(R, key, send, m);
           }
         }
         if (src === 'update' && !send.forward &&

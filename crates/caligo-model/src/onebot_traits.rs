@@ -43,14 +43,29 @@ pub enum SendSegment {
     /// One markdown card body. Sent alone, never mixed with other segments.
     Markdown { content: String },
     /// Forward nodes in input order. Existing nodes reference persisted
-    /// messages from the same conversation; custom nodes are first sent to the
-    /// self conversation and then forwarded. A single send cannot mix the two
-    /// kinds until cross-conversation cloning is implemented.
+    /// messages; custom nodes are self-sent before forwarding and preserve
+    /// their ordered text/face/json segments. The bridge uses the wrapper
+    /// forward path and verifies every expanded node before returning a
+    /// receipt.
     Forward { nodes: Vec<ForwardNode> },
 }
 
+/// One bounded segment allowed inside a custom forward node. Media, cards
+/// other than one standalone Ark json document, markdown and reply/mention
+/// targets are rejected explicitly by the action layer instead of being
+/// dropped or degraded to text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ForwardCustomSegment {
+    Text { text: String },
+    Face { id: u32 },
+    Json { data: String },
+}
+
 /// One merged-forward node. `Existing` keeps the native message reference and
-/// sender identity; `Custom` carries bounded text that is self-sent first.
+/// sender identity; `Custom` carries bounded segments that are self-sent
+/// first. A custom nickname is forwarded as the native display name; arbitrary
+/// sender UINs require a packet-level path and are rejected explicitly.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ForwardNode {
@@ -59,15 +74,30 @@ pub enum ForwardNode {
         chat_type: u32,
         peer_uid: String,
     },
-    Custom { text: String },
+    Custom {
+        segments: Vec<ForwardCustomSegment>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nickname: Option<String>,
+    },
 }
 
 pub const MAX_FACE_INDEX: u32 = i32::MAX as u32;
 pub const MAX_FORWARD_MESSAGES: usize = 100;
+pub const MAX_FORWARD_NODE_SEGMENTS: usize = 32;
+pub const MAX_FORWARD_NICKNAME_BYTES: usize = 256;
+/// Total expanded nodes admitted by one bounded forward expansion.
+pub const MAX_FORWARD_EXPAND_NODES: usize = 500;
+
+fn valid_forward_nickname(nickname: &str) -> bool {
+    !nickname.is_empty()
+        && nickname.len() <= MAX_FORWARD_NICKNAME_BYTES
+        && !nickname.chars().any(char::is_control)
+}
 
 /// Validate an ordered forward node list. Existing nodes must carry a positive
-/// native id and a bounded source peer; custom nodes must be non-empty bounded
-/// text. Mixed lists are allowed when the bridge must clone to self first.
+/// native id and a bounded source peer; custom nodes must carry ordered
+/// non-empty text/face/json segments (json alone), bounded text/json bytes and
+/// an optional bounded nickname.
 pub fn validate_forward_nodes(nodes: &[ForwardNode]) -> bool {
     if nodes.is_empty() || nodes.len() > MAX_FORWARD_MESSAGES {
         return false;
@@ -91,11 +121,52 @@ pub fn validate_forward_nodes(nodes: &[ForwardNode]) -> bool {
                     return false;
                 }
             }
-            ForwardNode::Custom { text } => {
-                if text.is_empty() || text.len() > MAX_RICH_TEXT_BYTES {
+            ForwardNode::Custom { segments, nickname } => {
+                if segments.is_empty() || segments.len() > MAX_FORWARD_NODE_SEGMENTS {
                     return false;
                 }
-                total_text = total_text.saturating_add(text.len());
+                if let Some(nickname) = nickname {
+                    if !valid_forward_nickname(nickname) {
+                        return false;
+                    }
+                }
+                let mut meaningful = false;
+                for segment in segments {
+                    match segment {
+                        ForwardCustomSegment::Text { text } => {
+                            if text.len() > MAX_RICH_TEXT_BYTES {
+                                return false;
+                            }
+                            if !text.is_empty() {
+                                meaningful = true;
+                            }
+                            total_text = total_text.saturating_add(text.len());
+                        }
+                        ForwardCustomSegment::Face { id } => {
+                            if *id > MAX_FACE_INDEX {
+                                return false;
+                            }
+                            meaningful = true;
+                        }
+                        ForwardCustomSegment::Json { data } => {
+                            if segments.len() != 1
+                                || data.is_empty()
+                                || data.len() > MAX_RICH_TEXT_BYTES
+                                || !matches!(
+                                    serde_json::from_str::<serde_json::Value>(data),
+                                    Ok(serde_json::Value::Object(_))
+                                )
+                            {
+                                return false;
+                            }
+                            meaningful = true;
+                            total_text = total_text.saturating_add(data.len());
+                        }
+                    }
+                }
+                if !meaningful {
+                    return false;
+                }
             }
         }
     }
@@ -109,6 +180,9 @@ pub struct ForwardReference {
     pub peer_chat_type: u32,
     pub peer_uin: String,
     pub peer_uid: String,
+    /// Native platform time in Unix seconds, used to keep direct forwards in
+    /// the same ascending order that native multiForwardMsgWithComment emits.
+    pub native_time: i64,
 }
 
 /// Native identity of one persisted message that can be quoted. The pinned
@@ -299,6 +373,9 @@ pub trait StoreReader {
     fn forward_reference(&self, _message_id: i32) -> Option<ForwardReference> {
         None
     }
+    /// Native identity of a persisted message whose inbound forward segment
+    /// carries this exact `resId`. Absent for unknown or unsupported ids.
+    fn forward_reference_by_res_id(&self, res_id: &str) -> Option<ForwardReference>;
 }
 
 pub fn voice_file_token(account_id: u64, message_id: i32) -> String {

@@ -6,15 +6,16 @@ use crate::media_tool::{
     MAX_RECORD_INPUT_BYTES, MAX_RECORD_OUTPUT_BYTES,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
-use caligo_model::capability::{positive_decimal, GroupInfo, HostQuery, QueryData, QueryOutcome, VoiceDownload, VoiceInfo, MAX_VOICE_DOWNLOAD_BYTES};
+use caligo_model::capability::{positive_decimal, ForwardMessageRecord, GroupInfo, HostQuery, QueryData, QueryOutcome, VoiceDownload, VoiceInfo, MAX_VOICE_DOWNLOAD_BYTES};
 use caligo_model::onebot_traits::{
-    SendDisposition, SendPayload, SendSegment, SendSink, SendTarget, MAX_RICH_TEXT_BYTES,
-    MAX_SEND_SEGMENTS,
+    ForwardCustomSegment, SendDisposition, SendPayload, SendSegment,
+    SendSink, SendTarget, MAX_FORWARD_EXPAND_NODES, MAX_FORWARD_NICKNAME_BYTES,
+    MAX_FORWARD_NODE_SEGMENTS, MAX_RICH_TEXT_BYTES, MAX_SEND_SEGMENTS,
 };
 pub use caligo_model::onebot_traits::{StoreReader, StoredMessageView};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct ActionResponse {
@@ -115,6 +116,7 @@ pub enum ActionHandlerKind {
         allow_async: bool,
     },
     GetMessage,
+    GetForwardMsg,
     GetRecord,
     GetImage,
     UploadImage,
@@ -142,6 +144,7 @@ pub enum ActionInputSchema {
     PrivateMessage,
     Message,
     MessageId,
+    ForwardMessage,
     Record,
     Image,
     ImageUpload,
@@ -240,7 +243,7 @@ impl ActionInputSchema {
                         }
                     }}
                 },
-                "description":"Merged forward of persisted messages or custom text nodes; order preserved"
+                "description":"Merged forward of persisted messages or custom text/face/Ark-json nodes; order preserved"
             }));
             for (kind, field) in [("json", "data"), ("markdown", "content")] {
                 message["anyOf"].as_array_mut().unwrap().push(serde_json::json!({
@@ -301,6 +304,19 @@ impl ActionInputSchema {
                     "type":"integer", "minimum":i32::MIN, "maximum":i32::MAX
                 });
                 schema["required"] = serde_json::json!(["message_id"]);
+            }
+            Self::ForwardMessage => {
+                schema["properties"] = serde_json::json!({
+                    "message_id":{"anyOf":[
+                        {"type":"integer", "minimum":1, "maximum":i32::MAX},
+                        {"type":"string", "pattern":"^[1-9][0-9]{0,9}$"}
+                    ]},
+                    "id":{"type":"string", "minLength":1, "maxLength":512},
+                });
+                schema["anyOf"] = serde_json::json!([
+                    {"required":["message_id"]},
+                    {"required":["id"]}
+                ]);
             }
             Self::Record => {
                 schema["properties"] = serde_json::json!({
@@ -457,6 +473,13 @@ pub static ACTION_REGISTRY: &[ActionDefinition] = &[
         permission: ActionPermission::Read,
         handler: ActionHandlerKind::GetMessage,
         input_schema: ActionInputSchema::MessageId,
+    },
+    ActionDefinition {
+        name: "get_forward_msg",
+        canonical: "get_forward_msg",
+        permission: ActionPermission::Read,
+        handler: ActionHandlerKind::GetForwardMsg,
+        input_schema: ActionInputSchema::ForwardMessage,
     },
     ActionDefinition {
         name: "get_login_info",
@@ -621,12 +644,16 @@ fn parse_send(
         }
         let mut nodes = Vec::with_capacity(items.len());
         let mut total_text = 0usize;
+        let mut last_existing_time: Option<i64> = None;
         for item in items {
             let data = item
                 .get("data")
                 .ok_or((RET_BAD_PARAMS, "node 段缺少 data".to_string()))?;
-            let has_id = data.get("id").is_some();
-            let has_content = data.get("content").is_some();
+            let data_obj = data
+                .as_object()
+                .ok_or((RET_BAD_PARAMS, "node.data 必须是对象".to_string()))?;
+            let has_id = data_obj.contains_key("id");
+            let has_content = data_obj.contains_key("content");
             if has_id == has_content {
                 return Err((
                     RET_BAD_PARAMS,
@@ -634,6 +661,12 @@ fn parse_send(
                 ));
             }
             if has_id {
+                if data_obj.keys().any(|key| key != "id") {
+                    return Err((
+                        RET_BAD_PARAMS,
+                        "node.data.id 不接受其它字段".to_string(),
+                    ));
+                }
                 let local_id = match data.get("id") {
                     Some(Value::Number(value)) => value.as_i64(),
                     Some(Value::String(value)) => value.parse::<i64>().ok(),
@@ -646,6 +679,14 @@ fn parse_send(
                     RET_BAD_PARAMS,
                     "转发目标不存在或缺少原生身份，禁止编造引用".to_string(),
                 ))?;
+                if last_existing_time.is_some_and(|previous| reference.native_time < previous) {
+                    return Err((
+                        RET_BAD_PARAMS,
+                        "合并转发中已有消息节点必须按原生时间非降序；非时间序节点不支持直转"
+                            .to_string(),
+                    ));
+                }
+                last_existing_time = Some(reference.native_time);
                 if !positive_decimal(&reference.native_id)
                     || nodes.iter().any(|node| matches!(
                         node,
@@ -661,41 +702,206 @@ fn parse_send(
                     peer_uid: reference.peer_uid,
                 });
             } else {
+                let mut nickname: Option<String> = None;
+                for (key, value) in data_obj {
+                    match key.as_str() {
+                        "content" => {}
+                        "nickname" | "name" => {
+                            let text = value.as_str().ok_or((
+                                RET_BAD_PARAMS,
+                                format!("node.data.{key} 必须是字符串"),
+                            ))?;
+                            if text.is_empty()
+                                || text.len() > MAX_FORWARD_NICKNAME_BYTES
+                                || text.chars().any(char::is_control)
+                            {
+                                return Err((
+                                    RET_BAD_PARAMS,
+                                    format!("node.data.{key} 无效或超过上限"),
+                                ));
+                            }
+                            if let Some(existing) = nickname.as_ref() {
+                                if existing != text {
+                                    return Err((
+                                        RET_BAD_PARAMS,
+                                        "node.data 的 nickname 与 name 不一致".to_string(),
+                                    ));
+                                }
+                            } else {
+                                nickname = Some(text.to_string());
+                            }
+                        }
+                        "user_id" | "uin" => {
+                            let sender = match value {
+                                Value::Number(number) => number.as_u64(),
+                                Value::String(text) => text.parse::<u64>().ok(),
+                                _ => None,
+                            }
+                            .filter(|value| *value > 0)
+                            .ok_or((
+                                RET_BAD_PARAMS,
+                                format!("node.data.{key} 必须是正整数 QQ 号"),
+                            ))?;
+                            let self_id = store.login_info().map(|(id, _)| id).ok_or((
+                                RET_NOT_READY,
+                                "当前账号未确认，无法校验自定义 node 发送者".to_string(),
+                            ))?;
+                            if sender != self_id {
+                                return Err((
+                                    RET_UNSUPPORTED,
+                                    "自定义 node 暂不支持改写发送者 user_id；直转已有消息保留原生发送者，自定义节点仅以自身发送".to_string(),
+                                ));
+                            }
+                        }
+                        "time" | "source" | "news" | "summary" | "prompt" => {
+                            return Err((
+                                RET_UNSUPPORTED,
+                                format!("自定义 node 暂不支持 {key} 字段"),
+                            ));
+                        }
+                        other => {
+                            return Err((
+                                RET_BAD_PARAMS,
+                                format!("node.data 含未知字段 {other}"),
+                            ));
+                        }
+                    }
+                }
                 let content = data.get("content").expect("checked above");
-                let mut text = String::new();
+                let mut segments = Vec::new();
+                let mut node_bytes = 0usize;
                 match content {
-                    Value::String(value) => text.push_str(value),
-                    Value::Array(segments) => {
-                        for segment in segments {
+                    Value::String(value) => {
+                        if value.is_empty() || value.len() > MAX_RICH_TEXT_BYTES {
+                            return Err((
+                                RET_BAD_PARAMS,
+                                "自定义 node 文本为空或超过上限".to_string(),
+                            ));
+                        }
+                        node_bytes = value.len();
+                        segments.push(ForwardCustomSegment::Text { text: value.clone() });
+                    }
+                    Value::Array(items) => {
+                        if items.is_empty() || items.len() > MAX_FORWARD_NODE_SEGMENTS {
+                            return Err((
+                                RET_BAD_PARAMS,
+                                "自定义 node content 段数为空或超过上限".to_string(),
+                            ));
+                        }
+                        for segment in items {
                             let kind = segment
                                 .get("type")
                                 .and_then(Value::as_str)
                                 .ok_or((RET_BAD_PARAMS, "node content 段缺少 type".to_string()))?;
-                            if kind != "text" {
-                                return Err((
-                                    RET_UNSUPPORTED,
-                                    "自定义 node 仅支持 text 段".to_string(),
-                                ));
-                            }
-                            let value = segment
+                            let seg_data = segment
                                 .get("data")
-                                .and_then(|data| data.get("text"))
-                                .and_then(Value::as_str)
-                                .ok_or((RET_BAD_PARAMS, "node text 段缺少 text".to_string()))?;
-                            text.push_str(value);
+                                .ok_or((RET_BAD_PARAMS, "node content 段缺少 data 对象".to_string()))?;
+                            match kind {
+                                "text" => {
+                                    let value = seg_data
+                                        .get("text")
+                                        .and_then(Value::as_str)
+                                        .ok_or((RET_BAD_PARAMS, "node text 段缺少 text".to_string()))?;
+                                    if value.is_empty() || value.len() > MAX_RICH_TEXT_BYTES {
+                                        return Err((
+                                            RET_BAD_PARAMS,
+                                            "自定义 node 文本段为空或超过上限".to_string(),
+                                        ));
+                                    }
+                                    node_bytes = node_bytes.saturating_add(value.len());
+                                    segments.push(ForwardCustomSegment::Text {
+                                        text: value.to_string(),
+                                    });
+                                }
+                                "face" => {
+                                    let id = match seg_data.get("id") {
+                                        Some(Value::Number(value)) => value.as_u64(),
+                                        Some(Value::String(value)) => value.parse::<u64>().ok(),
+                                        _ => None,
+                                    }
+                                    .and_then(|value| u32::try_from(value).ok())
+                                    .filter(|value| {
+                                        *value <= caligo_model::onebot_traits::MAX_FACE_INDEX
+                                    })
+                                    .ok_or((
+                                        RET_BAD_PARAMS,
+                                        "node face 段 id 必须是 0..=2147483647 的整数或十进制字符串"
+                                            .to_string(),
+                                    ))?;
+                                    segments.push(ForwardCustomSegment::Face { id });
+                                }
+                                "json" => {
+                                    let raw = seg_data
+                                        .get("data")
+                                        .and_then(Value::as_str)
+                                        .ok_or((
+                                            RET_BAD_PARAMS,
+                                            "node json 段 data.data 必须是 JSON 字符串".to_string(),
+                                        ))?;
+                                    if raw.is_empty()
+                                        || raw.len() > MAX_RICH_TEXT_BYTES
+                                        || !matches!(
+                                            serde_json::from_str::<Value>(raw),
+                                            Ok(Value::Object(_))
+                                        )
+                                    {
+                                        return Err((
+                                            RET_BAD_PARAMS,
+                                            "node json 段必须是 ≤48 KiB 的 JSON 对象".to_string(),
+                                        ));
+                                    }
+                                    if items.len() != 1 {
+                                        return Err((
+                                            RET_BAD_PARAMS,
+                                            "自定义 node 中 json 段必须单独存在".to_string(),
+                                        ));
+                                    }
+                                    node_bytes = node_bytes.saturating_add(raw.len());
+                                    segments.push(ForwardCustomSegment::Json {
+                                        data: raw.to_string(),
+                                    });
+                                }
+                                "markdown" | "image" | "record" | "video" | "file"
+                                | "at" | "reply" | "forward" | "node" => {
+                                    return Err((
+                                        RET_UNSUPPORTED,
+                                        format!("自定义 node 暂不支持 {kind} 段"),
+                                    ));
+                                }
+                                other => {
+                                    return Err((
+                                        RET_UNSUPPORTED,
+                                        format!("未支持消息段 {other}(显式拒绝不静默)"),
+                                    ));
+                                }
+                            }
                         }
                     }
-                    _ => return Err((RET_BAD_PARAMS, "node.data.content 须为字符串或段数组".to_string())),
+                    _ => {
+                        return Err((
+                            RET_BAD_PARAMS,
+                            "node.data.content 须为字符串或段数组".to_string(),
+                        ))
+                    }
                 }
-                if text.is_empty() || text.len() > MAX_RICH_TEXT_BYTES {
-                    return Err((RET_BAD_PARAMS, "自定义 node 文本为空或超过上限".to_string()));
+                if segments.is_empty() || node_bytes > MAX_RICH_TEXT_BYTES {
+                    return Err((
+                        RET_BAD_PARAMS,
+                        "自定义 node 内容为空或超过上限".to_string(),
+                    ));
                 }
-                total_text = total_text.saturating_add(text.len());
+                total_text = total_text.saturating_add(node_bytes);
                 if total_text > MAX_RICH_TEXT_BYTES {
                     return Err((RET_BAD_PARAMS, "合并转发文本超过上限".to_string()));
                 }
-                nodes.push(caligo_model::onebot_traits::ForwardNode::Custom { text });
+                nodes.push(caligo_model::onebot_traits::ForwardNode::Custom {
+                    segments,
+                    nickname,
+                });
             }
+        }
+        if !caligo_model::onebot_traits::validate_forward_nodes(&nodes) {
+            return Err((RET_BAD_PARAMS, "合并转发节点无效".to_string()));
         }
         return Ok(ParsedSend::Rich(vec![SendSegment::Forward { nodes }]));
     }
@@ -1417,6 +1623,292 @@ fn record_response(bytes: Vec<u8>, format: RecordFormat<'_>, echo: Value) -> Act
     }), echo)
 }
 
+fn has_forward_segment(message: &Value) -> bool {
+    message.as_array().is_some_and(|items| {
+        items.iter().any(|item| {
+            item.get("type").and_then(Value::as_str) == Some("forward")
+                && item
+                    .get("data")
+                    .and_then(|data| data.get("id"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| !id.is_empty())
+        })
+    })
+}
+
+fn resolve_forward_target(
+    params: &Value,
+    store: &dyn StoreReader,
+) -> Result<caligo_model::onebot_traits::ForwardReference, (i32, String)> {
+    let message_id = params.get("message_id");
+    let id = params.get("id");
+    if message_id.is_some() == id.is_some() {
+        return Err((
+            RET_BAD_PARAMS,
+            "message_id 与 id 必须且只能提供一个".to_string(),
+        ));
+    }
+    let local_target = |local_id: i32| -> Result<
+        caligo_model::onebot_traits::ForwardReference,
+        (i32, String),
+    > {
+        let view = store
+            .get_msg(local_id)
+            .ok_or((RET_BAD_REQUEST, "message 不存在".to_string()))?;
+        if !has_forward_segment(&view.message) {
+            return Err((RET_BAD_REQUEST, "消息不是合并转发".to_string()));
+        }
+        store.forward_reference(local_id).ok_or((
+            RET_UNSUPPORTED,
+            "该消息缺少原生合并转发身份".to_string(),
+        ))
+    };
+    if let Some(value) = message_id {
+        let local_id = match value {
+            Value::Number(number) => number
+                .as_i64()
+                .and_then(|value| i32::try_from(value).ok())
+                .filter(|value| *value > 0),
+            Value::String(text) => text.parse::<i32>().ok().filter(|value| *value > 0),
+            _ => None,
+        }
+        .ok_or((RET_BAD_PARAMS, "message_id 必须是正整数消息 ID".to_string()))?;
+        return local_target(local_id);
+    }
+    let Some(id_str) = id.and_then(Value::as_str) else {
+        return Err((RET_BAD_PARAMS, "id 必须是字符串".to_string()));
+    };
+    if id_str.is_empty() || id_str.len() > 512 || id_str.chars().any(char::is_whitespace) {
+        return Err((RET_BAD_PARAMS, "id 形状无效".to_string()));
+    }
+    if let Ok(local_id) = id_str.parse::<i32>() {
+        if local_id > 0 {
+            if store.get_msg(local_id).is_some() {
+                return local_target(local_id);
+            }
+        }
+    }
+    store
+        .forward_reference_by_res_id(id_str)
+        .ok_or((RET_BAD_REQUEST, "合并转发消息不存在".to_string()))
+}
+
+fn forward_query_failure(outcome: QueryOutcome) -> (i32, String) {
+    match outcome {
+        QueryOutcome::Unsupported => (
+            RET_UNSUPPORTED,
+            "宿主未支持合并转发内容展开".to_string(),
+        ),
+        QueryOutcome::NotReady => (
+            RET_NOT_READY,
+            "宿主合并转发查询尚未就绪".to_string(),
+        ),
+        QueryOutcome::PermissionDenied => (
+            RET_PERMISSION_DENIED,
+            "宿主拒绝合并转发查询权限".to_string(),
+        ),
+        QueryOutcome::Rejected { code, reason } => match code {
+            404 => (
+                RET_BAD_REQUEST,
+                "合并转发消息不存在或已失效".to_string(),
+            ),
+            422 => (
+                RET_UNSUPPORTED,
+                "合并转发包含未支持的消息段".to_string(),
+            ),
+            _ => (
+                RET_BAD_REQUEST,
+                format!("宿主拒绝合并转发查询 (code={code}): {reason}"),
+            ),
+        },
+        QueryOutcome::Timeout => (
+            RET_NOT_CONFIRMED,
+            "合并转发内容展开超时".to_string(),
+        ),
+        QueryOutcome::Disconnected => (
+            RET_NOT_CONFIRMED,
+            "宿主查询连接已断开".to_string(),
+        ),
+        QueryOutcome::InvalidResponse => (
+            RET_BAD_REQUEST,
+            "合并转发查询响应不符合合同".to_string(),
+        ),
+        QueryOutcome::Success(_) => (
+            RET_BAD_REQUEST,
+            "合并转发查询响应类型不匹配".to_string(),
+        ),
+    }
+}
+
+const MAX_FORWARD_EXPAND_DEPTH: usize = 3;
+const MAX_FORWARD_QUERIES: usize = 16;
+
+struct ForwardExpansion<'a> {
+    queries: &'a dyn QueryBackend,
+    root_chat_type: u32,
+    root_peer_uid: String,
+    root_message_id: String,
+    deadline: Instant,
+    remaining_nodes: usize,
+    queries_used: usize,
+}
+
+fn forward_mention_remainder(content: &str) -> &str {
+    let Some(rest) = content.strip_prefix('@') else {
+        return content;
+    };
+    match rest.char_indices().find(|(_, value)| value.is_whitespace()) {
+        Some((index, _)) => &rest[index..],
+        None => "",
+    }
+}
+
+fn expand_forward_messages(
+    expansion: &mut ForwardExpansion<'_>,
+    parent_message_id: &str,
+    depth: usize,
+) -> Result<Vec<Value>, (i32, String)> {
+    if expansion.queries_used >= MAX_FORWARD_QUERIES {
+        return Err((
+            RET_UNSUPPORTED,
+            "合并转发嵌套查询数量超过上限".to_string(),
+        ));
+    }
+    expansion.queries_used += 1;
+    let remaining = expansion.deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err((RET_NOT_CONFIRMED, "合并转发内容展开超时".to_string()));
+    }
+    let query = HostQuery::ForwardMessages {
+        chat_type: expansion.root_chat_type,
+        peer_uid: expansion.root_peer_uid.clone(),
+        root_message_id: expansion.root_message_id.clone(),
+        parent_message_id: parent_message_id.to_string(),
+    };
+    let records = match expansion.queries.query_host(query, QUERY_TIMEOUT.min(remaining)) {
+        QueryOutcome::Success(QueryData::ForwardMessages(records)) => records,
+        other => return Err(forward_query_failure(other)),
+    };
+    let mut nodes = Vec::with_capacity(records.len());
+    for record in records {
+        if expansion.remaining_nodes == 0 {
+            return Err((
+                RET_UNSUPPORTED,
+                "合并转发展开节点数超过上限".to_string(),
+            ));
+        }
+        expansion.remaining_nodes -= 1;
+        let ForwardMessageRecord {
+            message,
+            sender_nickname,
+        } = record;
+        let msg_id = message.msg_id.clone();
+        let sender_uin = message
+            .sender_uin
+            .parse::<u64>()
+            .ok()
+            .filter(|id| *id > 0)
+            .ok_or((RET_BAD_REQUEST, "合并转发节点发送者身份无效".to_string()))?;
+        let envelope = caligo_model::wrapper_message::WrapperMessageEnvelope {
+            binding: caligo_model::wrapper_message::WrapperBinding {
+                account: String::new(),
+                session_generation: 0,
+                host_nonce: 0,
+                wrapper_session: String::new(),
+            },
+            wrapper_session: String::new(),
+            source: caligo_model::wrapper_message::WrapperSource::Update,
+            observed_at_unix_ms: 1,
+            record: message,
+        };
+        let segments = envelope.segments().map_err(|_| {
+            (
+                RET_UNSUPPORTED,
+                "合并转发节点包含未支持的消息段".to_string(),
+            )
+        })?;
+        let mut content = Vec::new();
+        for segment in segments {
+            match segment {
+                caligo_model::wrapper_message::WrapperSegment::Text {
+                    content: text,
+                    mention,
+                } => {
+                    if let Some(mention) = mention {
+                        content.push(serde_json::json!({"type":"at","data":{"qq":mention.at_uid}}));
+                        let remainder = forward_mention_remainder(&text);
+                        if !remainder.is_empty() {
+                            content.push(serde_json::json!({"type":"text","data":{"text":remainder}}));
+                        }
+                    } else if !text.is_empty() {
+                        content.push(serde_json::json!({"type":"text","data":{"text":text}}));
+                    }
+                }
+                caligo_model::wrapper_message::WrapperSegment::Reply { replay_msg_id, .. } => {
+                    content.push(serde_json::json!({"type":"reply","data":{"id":replay_msg_id}}));
+                }
+                caligo_model::wrapper_message::WrapperSegment::Face { face_index, .. } => {
+                    content.push(serde_json::json!({"type":"face","data":{"id":face_index.to_string()}}));
+                }
+                caligo_model::wrapper_message::WrapperSegment::Ark { data } => {
+                    content.push(serde_json::json!({"type":"json","data":{"data":data}}));
+                }
+                caligo_model::wrapper_message::WrapperSegment::Markdown { content: body } => {
+                    content.push(serde_json::json!({"type":"markdown","data":{"content":body}}));
+                }
+                caligo_model::wrapper_message::WrapperSegment::Forward { res_id } => {
+                    if depth + 1 >= MAX_FORWARD_EXPAND_DEPTH {
+                        return Err((
+                            RET_UNSUPPORTED,
+                            "合并转发嵌套层数超过上限".to_string(),
+                        ));
+                    }
+                    let nested =
+                        expand_forward_messages(expansion, &msg_id, depth + 1)?;
+                    content.push(serde_json::json!({
+                        "type":"forward",
+                        "data":{"id":res_id,"content":nested}
+                    }));
+                }
+            }
+        }
+        if content.is_empty() {
+            return Err((RET_BAD_REQUEST, "合并转发节点内容为空".to_string()));
+        }
+        nodes.push(serde_json::json!({
+            "type":"node",
+            "data":{"user_id":sender_uin,"nickname":sender_nickname,"content":content}
+        }));
+    }
+    Ok(nodes)
+}
+
+fn get_forward_msg(
+    params: &Value,
+    store: &dyn StoreReader,
+    queries: &dyn QueryBackend,
+    echo: Value,
+) -> ActionResponse {
+    let reference = match resolve_forward_target(params, store) {
+        Ok(reference) => reference,
+        Err((code, wording)) => return ActionResponse::failed(code, &wording, echo),
+    };
+    let mut expansion = ForwardExpansion {
+        queries,
+        root_chat_type: reference.peer_chat_type,
+        root_peer_uid: reference.peer_uid,
+        root_message_id: reference.native_id,
+        deadline: Instant::now() + Duration::from_secs(15),
+        remaining_nodes: MAX_FORWARD_EXPAND_NODES,
+        queries_used: 0,
+    };
+    let parent = expansion.root_message_id.clone();
+    match expand_forward_messages(&mut expansion, &parent, 0) {
+        Ok(nodes) => ActionResponse::ok(serde_json::json!({"messages": nodes}), echo),
+        Err((code, wording)) => ActionResponse::failed(code, &wording, echo),
+    }
+}
+
 fn get_record(params: &Value, store: &dyn StoreReader, queries: &dyn QueryBackend, echo: Value) -> ActionResponse {
     let file = match (params.get("file"), params.get("file_id")) {
         (Some(value), None) | (None, Some(value)) => value.as_str(),
@@ -1821,6 +2313,7 @@ pub fn handle_action_with_queries(
                 None => ActionResponse::failed(RET_BAD_REQUEST, "message 不存在", echo),
             }
         }
+        ActionHandlerKind::GetForwardMsg => get_forward_msg(params, store, queries, echo),
         ActionHandlerKind::GetLoginInfo => {
             if params.get("no_cache").is_some_and(|value| !value.is_boolean()) {
                 return ActionResponse::failed(RET_BAD_PARAMS, "no_cache 必须是布尔值", echo);
@@ -1992,7 +2485,26 @@ mod tests {
                 sender: serde_json::json!({"user_id": 123, "nickname": "other", "sex": "unknown", "age": 0}),
                 message: serde_json::json!([{"type":"text","data":{"text":"hello"}}]),
                 time: 1791621805,
+            }).or_else(|| (id == 43).then(|| StoredMessageView {
+                message_id: 43,
+                message_type: "group".into(),
+                real_id: 43,
+                sender: serde_json::json!({"user_id": 10001}),
+                message: serde_json::json!([{"type":"forward","data":{"id":"res-1"}}]),
+                time: 1791621806,
+            }))
+        }
+        fn forward_reference(&self, message_id: i32) -> Option<caligo_model::onebot_traits::ForwardReference> {
+            (message_id == 43).then(|| caligo_model::onebot_traits::ForwardReference {
+                native_id: "9009".into(),
+                peer_chat_type: 2,
+                peer_uin: "30003".into(),
+                peer_uid: "30003".into(),
+                native_time: 10,
             })
+        }
+        fn forward_reference_by_res_id(&self, res_id: &str) -> Option<caligo_model::onebot_traits::ForwardReference> {
+            (res_id == "res-1").then(|| self.forward_reference(43)).flatten()
         }
         fn login_info(&self) -> Option<(u64, String)> {
             Some((1694717255, "caligo".into()))
@@ -2017,6 +2529,7 @@ mod tests {
                 "send_private_msg_async",
                 "send_msg_async",
                 "get_msg",
+                "get_forward_msg",
                 "get_record",
                 "get_image",
                 "upload_image",
@@ -2212,6 +2725,28 @@ mod tests {
                     info:FakeStore.image_info("caligo-image:10001:42").unwrap(),
                     image_hex:"89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63105432fe0f000214016604e0de7f0000000049454e44ae426082".into(),
                 }),
+                HostQuery::ForwardMessages { root_message_id, parent_message_id, .. } => {
+                    assert_eq!(root_message_id, "9009");
+                    assert_eq!(parent_message_id, "9009");
+                    QueryData::ForwardMessages(vec![ForwardMessageRecord {
+                        message: caligo_model::wrapper_message::WrapperMessage {
+                            msg_id: "9009".into(), msg_seq: "1".into(), msg_random: "2".into(),
+                            msg_time: "1791621806".into(), client_seq: None, guild_id: "".into(),
+                            chat_type: 2, msg_type: 2, sub_msg_type: 0, peer_uid: "30003".into(),
+                            peer_uin: "30003".into(), sender_uid: "u_member".into(),
+                            sender_uin: "20002".into(), send_status: None,
+                            elements: vec![caligo_model::wrapper_message::WrapperElement {
+                                element_type: 1, text_element: Some(caligo_model::wrapper_message::WrapperText {
+                                    content: "hello".into(), at_type: 0, at_uid: "".into(),
+                                    at_nt_uid: "".into(), at_tiny_id: "".into(),
+                                }), voice: None, image: None, video: None, file: None,
+                                reply: None, face: None, ark: None, markdown: None,
+                                multi_forward: None,
+                            }],
+                        },
+                        sender_nickname: "Member".into(),
+                    }])
+                }
                 _ => panic!("unexpected public query"),
             })
         }
@@ -2229,6 +2764,7 @@ mod tests {
                     serde_json::json!({"user_id":8,"message":"hello"})
                 }
                 ActionInputSchema::MessageId => serde_json::json!({"message_id":42}),
+                ActionInputSchema::ForwardMessage => serde_json::json!({"message_id":43}),
                 ActionInputSchema::Record => serde_json::json!({"file":"caligo-voice:10001:42"}),
                 ActionInputSchema::Image => serde_json::json!({"file":"caligo-image:10001:42"}),
                 ActionInputSchema::ImageUpload => serde_json::json!({"file":"base64://iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMQVDL+DwACFAFmBODefwAAAABJRU5ErkJggg=="}),
@@ -2273,6 +2809,12 @@ mod tests {
                 ActionHandlerKind::GetMessage => {
                     assert_eq!(response.data["message_id"], 42);
                     assert_eq!(response.data["real_id"], 398263);
+                }
+                ActionHandlerKind::GetForwardMsg => {
+                    assert_eq!(response.data["messages"][0]["type"], "node");
+                    assert_eq!(response.data["messages"][0]["data"]["user_id"], 20002);
+                    assert_eq!(response.data["messages"][0]["data"]["nickname"], "Member");
+                    assert_eq!(response.data["messages"][0]["data"]["content"][0]["data"]["text"], "hello");
                 }
                 ActionHandlerKind::GetImage => { assert_eq!(response.data["file_name"],"image.png"); },
                 ActionHandlerKind::UploadImage => {
@@ -2355,24 +2897,34 @@ mod tests {
             &self,
             message_id: i32,
         ) -> Option<caligo_model::onebot_traits::ForwardReference> {
-            let group = |native_id: &str| caligo_model::onebot_traits::ForwardReference {
-                native_id: native_id.into(),
-                peer_chat_type: 2,
-                peer_uin: "30003".into(),
-                peer_uid: "30003".into(),
+            let group = |native_id: &str, time: i64| {
+                caligo_model::onebot_traits::ForwardReference {
+                    native_id: native_id.into(),
+                    peer_chat_type: 2,
+                    peer_uin: "30003".into(),
+                    peer_uid: "30003".into(),
+                    native_time: time,
+                }
             };
             match message_id {
-                11 => Some(group("9001")),
-                12 => Some(group("9002")),
-                13 => Some(group("9003")),
+                11 => Some(group("9001", 100)),
+                12 => Some(group("9002", 200)),
+                13 => Some(group("9003", 300)),
                 21 => Some(caligo_model::onebot_traits::ForwardReference {
                     native_id: "9101".into(),
                     peer_chat_type: 1,
                     peer_uin: "20002".into(),
                     peer_uid: "u_peer".into(),
+                    native_time: 100,
                 }),
                 _ => None,
             }
+        }
+        fn forward_reference_by_res_id(
+            &self,
+            _: &str,
+        ) -> Option<caligo_model::onebot_traits::ForwardReference> {
+            None
         }
         fn reply_reference(&self, message_id: i32) -> Option<caligo_model::onebot_traits::ReplyReference> {
             (message_id == 42).then(|| caligo_model::onebot_traits::ReplyReference {
@@ -2609,6 +3161,252 @@ mod tests {
         }
     }
 
+    struct ForwardStore;
+    impl StoreReader for ForwardStore {
+        fn get_msg(&self, id: i32) -> Option<StoredMessageView> {
+            match id {
+                1 | 3 => Some(StoredMessageView {
+                    message_id: id,
+                    message_type: "group".into(),
+                    real_id: id,
+                    sender: serde_json::json!({"user_id": 10001}),
+                    message: serde_json::json!([{"type":"forward","data":{"id":"res-1"}}]),
+                    time: 10,
+                }),
+                2 => Some(StoredMessageView {
+                    message_id: 2,
+                    message_type: "group".into(),
+                    real_id: 2,
+                    sender: serde_json::json!({"user_id": 20002}),
+                    message: serde_json::json!([{"type":"text","data":{"text":"not forward"}}]),
+                    time: 11,
+                }),
+                _ => None,
+            }
+        }
+        fn login_info(&self) -> Option<(u64, String)> {
+            Some((10001, "caligo".into()))
+        }
+        fn online_status(&self) -> Option<bool> {
+            Some(true)
+        }
+        fn forward_reference(&self, message_id: i32) -> Option<caligo_model::onebot_traits::ForwardReference> {
+            (message_id == 1 || message_id == 3).then(|| caligo_model::onebot_traits::ForwardReference {
+                native_id: "9001".into(),
+                peer_chat_type: 2,
+                peer_uin: "30003".into(),
+                peer_uid: "30003".into(),
+                native_time: 10,
+            })
+        }
+        fn forward_reference_by_res_id(&self, res_id: &str) -> Option<caligo_model::onebot_traits::ForwardReference> {
+            (res_id == "res-1").then(|| self.forward_reference(1)).flatten()
+        }
+    }
+
+    struct ForwardQueries {
+        calls: std::cell::RefCell<Vec<HostQuery>>,
+        outcome: Option<QueryOutcome>,
+    }
+    impl QueryBackend for ForwardQueries {
+        fn query_host(&self, query: HostQuery, _: Duration) -> QueryOutcome {
+            self.calls.borrow_mut().push(query.clone());
+            if let Some(outcome) = self.outcome.clone() {
+                return outcome;
+            }
+            let HostQuery::ForwardMessages {
+                chat_type,
+                peer_uid,
+                root_message_id,
+                parent_message_id,
+            } = query
+            else {
+                panic!("unexpected query {query:?}");
+            };
+            assert_eq!(chat_type, 2);
+            assert_eq!(peer_uid, "30003");
+            assert_eq!(root_message_id, "9001");
+            let text = |id: &str, user: &str, content: &str| {
+                caligo_model::wrapper_message::WrapperMessage {
+                    msg_id: id.into(), msg_seq: "1".into(), msg_random: "2".into(),
+                    msg_time: "10".into(), client_seq: None, guild_id: "".into(),
+                    chat_type: 2, msg_type: 2, sub_msg_type: 0,
+                    peer_uid: "30003".into(), peer_uin: "30003".into(),
+                    sender_uid: format!("u_{user}"), sender_uin: user.into(),
+                    send_status: None,
+                    elements: vec![caligo_model::wrapper_message::WrapperElement {
+                        element_type: 1,
+                        text_element: Some(caligo_model::wrapper_message::WrapperText {
+                            content: content.into(), at_type: 0, at_uid: "".into(),
+                            at_nt_uid: "".into(), at_tiny_id: "".into(),
+                        }),
+                        voice: None, image: None, video: None, file: None,
+                        reply: None, face: None, ark: None, markdown: None,
+                        multi_forward: None,
+                    }],
+                }
+            };
+            let records = if parent_message_id == "9001" {
+                vec![
+                    ForwardMessageRecord {
+                        message: text("9001", "20002", "hello"),
+                        sender_nickname: "Member".into(),
+                    },
+                    ForwardMessageRecord {
+                        message: caligo_model::wrapper_message::WrapperMessage {
+                            msg_id: "9002".into(), msg_seq: "1".into(), msg_random: "2".into(),
+                            msg_time: "11".into(), client_seq: None, guild_id: "".into(),
+                            chat_type: 2, msg_type: 2, sub_msg_type: 0,
+                            peer_uid: "30003".into(), peer_uin: "30003".into(),
+                            sender_uid: "u_second".into(), sender_uin: "20003".into(),
+                            send_status: None,
+                            elements: vec![
+                                caligo_model::wrapper_message::WrapperElement {
+                                    element_type: 6,
+                                    text_element: None, voice: None, image: None,
+                                    video: None, file: None, reply: None,
+                                    face: Some(caligo_model::wrapper_message::WrapperFace {
+                                        face_index: 14, face_type: 1,
+                                    }),
+                                    ark: None, markdown: None, multi_forward: None,
+                                },
+                                caligo_model::wrapper_message::WrapperElement {
+                                    element_type: 16,
+                                    text_element: None, voice: None, image: None,
+                                    video: None, file: None, reply: None, face: None,
+                                    ark: None, markdown: None,
+                                    multi_forward: Some(caligo_model::wrapper_message::WrapperMultiForward {
+                                        res_id: "res-2".into(), file_name: "f".into(),
+                                        xml_content: "".into(),
+                                    }),
+                                },
+                            ],
+                        },
+                        sender_nickname: "Second".into(),
+                    },
+                ]
+            } else if parent_message_id == "9002" {
+                vec![ForwardMessageRecord {
+                    message: text("9003", "20004", "nested"),
+                    sender_nickname: "Nested".into(),
+                }]
+            } else {
+                panic!("unexpected parent {parent_message_id}");
+            };
+            QueryOutcome::Success(QueryData::ForwardMessages(records))
+        }
+    }
+
+    #[test]
+    fn get_forward_msg_expands_ordered_nodes_and_nested_cards() {
+        let queries = ForwardQueries {
+            calls: std::cell::RefCell::new(vec![]),
+            outcome: None,
+        };
+        let response = handle_action_with_queries(
+            "get_forward_msg",
+            &serde_json::json!({"message_id": 1}),
+            serde_json::json!("echo"),
+            &mut ConfirmedSink::default(),
+            &ForwardStore,
+            &queries,
+        );
+        assert_eq!(response.status, "ok", "{response:?}");
+        assert_eq!(response.echo, serde_json::json!("echo"));
+        assert_eq!(
+            response.data,
+            serde_json::json!({"messages": [
+                {"type":"node","data":{"user_id":20002,"nickname":"Member","content":[
+                    {"type":"text","data":{"text":"hello"}}
+                ]}},
+                {"type":"node","data":{"user_id":20003,"nickname":"Second","content":[
+                    {"type":"face","data":{"id":"14"}},
+                    {"type":"forward","data":{"id":"res-2","content":[
+                        {"type":"node","data":{"user_id":20004,"nickname":"Nested","content":[
+                            {"type":"text","data":{"text":"nested"}}
+                        ]}}
+                    ]}}
+                ]}}
+            ]})
+        );
+        let calls = queries.calls.borrow();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0], HostQuery::ForwardMessages {
+            chat_type: 2, peer_uid: "30003".into(),
+            root_message_id: "9001".into(), parent_message_id: "9001".into(),
+        });
+        assert_eq!(calls[1], HostQuery::ForwardMessages {
+            chat_type: 2, peer_uid: "30003".into(),
+            root_message_id: "9001".into(), parent_message_id: "9002".into(),
+        });
+
+        let queries = ForwardQueries {
+            calls: std::cell::RefCell::new(vec![]),
+            outcome: None,
+        };
+        let response = handle_action_with_queries(
+            "get_forward_msg",
+            &serde_json::json!({"id": "res-1"}),
+            Value::Null,
+            &mut ConfirmedSink::default(),
+            &ForwardStore,
+            &queries,
+        );
+        assert_eq!(response.status, "ok", "{response:?}");
+        assert_eq!(response.data["messages"].as_array().unwrap().len(), 2);
+        assert_eq!(queries.calls.borrow().len(), 2);
+    }
+
+    #[test]
+    fn get_forward_msg_rejects_invalid_targets_and_maps_host_failures() {
+        let queries = ForwardQueries {
+            calls: std::cell::RefCell::new(vec![]),
+            outcome: None,
+        };
+        for (params, retcode) in [
+            (serde_json::json!({}), RET_BAD_PARAMS),
+            (serde_json::json!({"message_id": 1, "id": "res-1"}), RET_BAD_PARAMS),
+            (serde_json::json!({"message_id": "0"}), RET_BAD_PARAMS),
+            (serde_json::json!({"message_id": 2}), RET_BAD_REQUEST),
+            (serde_json::json!({"message_id": 99}), RET_BAD_REQUEST),
+            (serde_json::json!({"id": "unknown-res"}), RET_BAD_REQUEST),
+            (serde_json::json!({"id": " "}), RET_BAD_PARAMS),
+        ] {
+            let response = handle_action_with_queries(
+                "get_forward_msg", &params, Value::Null, &mut ConfirmedSink::default(),
+                &ForwardStore, &queries,
+            );
+            assert_eq!(response.retcode, retcode, "{params}: {response:?}");
+        }
+        assert!(queries.calls.borrow().is_empty());
+
+        for (outcome, retcode) in [
+            (QueryOutcome::Unsupported, RET_UNSUPPORTED),
+            (QueryOutcome::NotReady, RET_NOT_READY),
+            (QueryOutcome::PermissionDenied, RET_PERMISSION_DENIED),
+            (QueryOutcome::Rejected { code: 404, reason: "forward message unavailable".into() }, RET_BAD_REQUEST),
+            (QueryOutcome::Rejected { code: 422, reason: "forward contains unsupported element".into() }, RET_UNSUPPORTED),
+            (QueryOutcome::Timeout, RET_NOT_CONFIRMED),
+            (QueryOutcome::Disconnected, RET_NOT_CONFIRMED),
+            (QueryOutcome::InvalidResponse, RET_BAD_REQUEST),
+        ] {
+            let queries = ForwardQueries {
+                calls: std::cell::RefCell::new(vec![]),
+                outcome: Some(outcome.clone()),
+            };
+            let response = handle_action_with_queries(
+                "get_forward_msg",
+                &serde_json::json!({"message_id": 1}),
+                Value::Null,
+                &mut ConfirmedSink::default(),
+                &ForwardStore,
+                &queries,
+            );
+            assert_eq!(response.retcode, retcode, "{outcome:?}: {response:?}");
+            assert_eq!(queries.calls.borrow().len(), 1);
+        }
+    }
+
     #[test]
     fn node_segments_resolve_persisted_messages_in_order() {
         let mut sink = RichSink::default();
@@ -2672,11 +3470,70 @@ mod tests {
             sink.rich,
             vec![vec![SendSegment::Forward {
                 nodes: vec![
-                    caligo_model::onebot_traits::ForwardNode::Custom { text: "custom-a".into() },
-                    caligo_model::onebot_traits::ForwardNode::Custom { text: "custom-b".into() },
+                    caligo_model::onebot_traits::ForwardNode::Custom {
+                        segments: vec![ForwardCustomSegment::Text { text: "custom-a".into() }],
+                        nickname: None,
+                    },
+                    caligo_model::onebot_traits::ForwardNode::Custom {
+                        segments: vec![ForwardCustomSegment::Text { text: "custom-b".into() }],
+                        nickname: None,
+                    },
                 ]
             }]]
         );
+
+        for (content, expected_segments, expected_nickname) in [
+            (
+                serde_json::json!([
+                    {"type":"text","data":{"text":"look "}},
+                    {"type":"face","data":{"id":14}}
+                ]),
+                vec![
+                    ForwardCustomSegment::Text { text: "look ".into() },
+                    ForwardCustomSegment::Face { id: 14 },
+                ],
+                None,
+            ),
+            (
+                serde_json::json!([{"type":"json","data":{"data":"{\"app\":\"x\"}"}}]),
+                vec![ForwardCustomSegment::Json { data: "{\"app\":\"x\"}".into() }],
+                None,
+            ),
+            (
+                serde_json::json!([{"type":"face","data":{"id":"1"}}]),
+                vec![ForwardCustomSegment::Face { id: 1 }],
+                Some("Card Name".to_string()),
+            ),
+        ] {
+            let data = if expected_nickname.is_some() {
+                serde_json::json!({
+                    "content": content,
+                    "user_id": 10001,
+                    "nickname": "Card Name"
+                })
+            } else {
+                serde_json::json!({"content": content})
+            };
+            let mut sink = RichSink::default();
+            let response = handle_action_with_queries(
+                "send_group_msg",
+                &serde_json::json!({"group_id":30003,"message":[{"type":"node","data":data}]}),
+                Value::Null,
+                &mut sink,
+                &RichStore,
+                &FakeQueries,
+            );
+            assert_eq!(response.retcode, 0, "{response:?}");
+            assert_eq!(
+                sink.rich,
+                vec![vec![SendSegment::Forward {
+                    nodes: vec![caligo_model::onebot_traits::ForwardNode::Custom {
+                        segments: expected_segments,
+                        nickname: expected_nickname,
+                    }]
+                }]]
+            );
+        }
 
 
         let mut sink = RichSink::default();
@@ -2699,7 +3556,10 @@ mod tests {
                     caligo_model::onebot_traits::ForwardNode::Existing {
                         native_id: "9001".into(), chat_type: 2, peer_uid: "30003".into()
                     },
-                    caligo_model::onebot_traits::ForwardNode::Custom { text: "mixed-custom".into() },
+                    caligo_model::onebot_traits::ForwardNode::Custom {
+                        segments: vec![ForwardCustomSegment::Text { text: "mixed-custom".into() }],
+                        nickname: None,
+                    },
                 ]
             }]]
         );
@@ -2726,9 +3586,51 @@ mod tests {
         for (params, expected) in [
             (
                 serde_json::json!({"group_id":30003,"message":[
-                    {"type":"node","data":{"content":[{"type":"face","data":{"id":1}}]}}
+                    {"type":"node","data":{"content":[{"type":"image","data":{"file":"base64://x"}}]}}
                 ]}),
                 RET_UNSUPPORTED,
+            ),
+            (
+                serde_json::json!({"group_id":30003,"message":[
+                    {"type":"node","data":{"content":[{"type":"markdown","data":{"content":"# x"}}]}}
+                ]}),
+                RET_UNSUPPORTED,
+            ),
+            (
+                serde_json::json!({"group_id":30003,"message":[
+                    {"type":"node","data":{"content":[{"type":"at","data":{"qq":"1"}}]}}
+                ]}),
+                RET_UNSUPPORTED,
+            ),
+            (
+                serde_json::json!({"group_id":30003,"message":[
+                    {"type":"node","data":{"content":[{"type":"text","data":{"text":"x"}},{"type":"json","data":{"data":"{\"app\":\"x\"}"}}]}}
+                ]}),
+                RET_BAD_PARAMS,
+            ),
+            (
+                serde_json::json!({"group_id":30003,"message":[
+                    {"type":"node","data":{"content":"x","user_id":20002}}
+                ]}),
+                RET_UNSUPPORTED,
+            ),
+            (
+                serde_json::json!({"group_id":30003,"message":[
+                    {"type":"node","data":{"content":"x","time":123}}
+                ]}),
+                RET_UNSUPPORTED,
+            ),
+            (
+                serde_json::json!({"group_id":30003,"message":[
+                    {"type":"node","data":{"content":"x","extra":1}}
+                ]}),
+                RET_BAD_PARAMS,
+            ),
+            (
+                serde_json::json!({"group_id":30003,"message":[
+                    {"type":"node","data":{"id":11,"nickname":"x"}}
+                ]}),
+                RET_BAD_PARAMS,
             ),
             (
                 serde_json::json!({"group_id":30003,"message":[
@@ -2758,6 +3660,13 @@ mod tests {
             (
                 serde_json::json!({"group_id":30003,"message":[
                     {"type":"node","data":{"id":11}},
+                    {"type":"node","data":{"id":11}}
+                ]}),
+                RET_BAD_PARAMS,
+            ),
+            (
+                serde_json::json!({"group_id":30003,"message":[
+                    {"type":"node","data":{"id":13}},
                     {"type":"node","data":{"id":11}}
                 ]}),
                 RET_BAD_PARAMS,
@@ -2819,6 +3728,7 @@ mod tests {
             fn get_msg(&self, _: i32) -> Option<StoredMessageView> { None }
             fn login_info(&self) -> Option<(u64, String)> { None }
             fn online_status(&self) -> Option<bool> { None }
+            fn forward_reference_by_res_id(&self, _: &str) -> Option<caligo_model::onebot_traits::ForwardReference> { None }
             fn reply_reference(&self, _: i32) -> Option<caligo_model::onebot_traits::ReplyReference> {
                 Some(caligo_model::onebot_traits::ReplyReference {
                     replay_msg_id: "9007199254740993".into(),
@@ -3048,6 +3958,12 @@ mod tests {
                         assert_eq!(schema["properties"]["group_id"]["maximum"], u64::MAX);
                         assert_eq!(schema["properties"]["no_cache"]["type"], "boolean");
                         ActionInputSchema::GroupInfo
+                    } else if handler == ActionHandlerKind::GetForwardMsg {
+                        assert_eq!(
+                            schema["anyOf"],
+                            serde_json::json!([{"required":["message_id"]},{"required":["id"]}])
+                        );
+                        ActionInputSchema::ForwardMessage
                     } else {
                         assert_eq!(schema["properties"], serde_json::json!({}));
                         ActionInputSchema::Empty
@@ -3191,6 +4107,9 @@ mod tests {
             fn online_status(&self) -> Option<bool> {
                 None
             }
+            fn forward_reference_by_res_id(&self, _: &str) -> Option<caligo_model::onebot_traits::ForwardReference> {
+                None
+            }
         }
         let mut sink = FakeSink::default();
         assert_eq!(
@@ -3230,6 +4149,9 @@ mod tests {
         }
         fn online_status(&self) -> Option<bool> {
             Some(true)
+        }
+        fn forward_reference_by_res_id(&self, _: &str) -> Option<caligo_model::onebot_traits::ForwardReference> {
+            None
         }
         fn group_peers(&self) -> Vec<String> {
             vec!["1098345913".into(), "1102382705".into()]
@@ -3303,6 +4225,9 @@ mod tests {
             }
             fn image_info(&self, file: &str) -> Option<ImageInfo> {
                 (file == "caligo-image:10001:42").then(|| self.0.clone())
+            }
+            fn forward_reference_by_res_id(&self, _: &str) -> Option<caligo_model::onebot_traits::ForwardReference> {
+                None
             }
         }
         struct FormatQueries {

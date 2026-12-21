@@ -178,6 +178,13 @@ export function initialProfiles() {
     [src(LEDGER, 'A2 OneBot PNG 图片发送接线'), src('crates/caligo-core/tests/onebot_private_send_lab.rs', 'fn png_send_requires_scoped_capability_and_persisted_private_or_group_readback()'), src(LEDGER, 'A2 OneBot PNG 图片读取'), src('crates/caligo-core/tests/wrapper_image_chain.rs', 'fn png_identity_events_get_image_and_restart_share_the_same_account_token()')],
     'Only ordinary PNG is admitted, with at most 128 KiB send/download bytes. get_image returns Base64, file_size and file_name without local paths or media credentials. Other formats, mixed segments and QQ field acceptance remain open.');
   image.supported_versions = clone(voiceDownload.supported_versions);
+  const forward = scoped('partial_offline', 'Private and group merged-forward segments send persisted or custom text/face/json nodes through wrapper multiForwardMsgWithComment, verify each expanded node via getMultiMsg before reporting a receipt, expand stored cards through bounded get_forward_msg, reject non-chronological existing references before dispatch, and survive repeated QQ restarts for stored cards; mixed-clone sender identity, packet-level sender rewriting and long-term/revocation lifetime remain open.',
+    [src(ONEBOT, 'fn get_forward_msg('), src(ONEBOT, 'fn expand_forward_messages('), src(ONEBOT, 'fn resolve_forward_target('), src('crates/caligo-core/src/message_store.rs', 'fn forward_reference_by_res_id('), src('crates/caligo-model/src/onebot_traits.rs', 'pub fn validate_forward_nodes('), src(QUERY, 'function forwardRecord('), src('crates/caligo-bridge/src/qq_rich_send.js', 'function buildCustomElements('), src('crates/caligo-bridge/src/qq_v8.rs', 'var verifyForwardSend = function')],
+    sharedEntry, actionPermission,
+    [{ name: 'Scoped capability broker, exact pilot profile and wrapper multi-forward APIs', state: 'offline_only', evidence: [src(QUERY, "if (queryKind === 'forward_messages')"), src('crates/caligo-bridge/src/qq_v8.rs', 'var verifyForwardSend = function')] }],
+    [src('crates/caligo-core/src/onebot.rs', 'fn get_forward_msg_expands_ordered_nodes_and_nested_cards()'), src('crates/caligo-core/src/onebot.rs', 'fn get_forward_msg_rejects_invalid_targets_and_maps_host_failures()'), src('crates/caligo-core/tests/capability_query_lab.rs', 'fn forward_expansion_requires_advertised_scope_and_drops_after_reconnect()'), src('crates/caligo-bridge/tests/wrapper_rich_send.rs', 'fn rich_send_builds_forward_and_verifies_each_expanded_node()'), src('crates/caligo-bridge/tests/wrapper_rich_send.rs', 'fn rich_send_self_sends_custom_nodes_with_non_text_segments_then_forwards()'), src('crates/caligo-bridge/tests/wrapper_forward_query.rs', 'fn forward_message_query_normalizes_nodes_and_rejects_bad_shapes()')],
+    'QQ field validation passed for get_forward_msg by message_id/local id/resId, nested expansion, custom text/face/json nodes, cross-conversation and same-conversation chronological forwards, mixed/multi-source cloning, core-restart re-query, QQ-restart persistence of 8 stored cards, explicit 1400 pre-dispatch rejection of non-chronological existing references and explicit negative checks. Native multiForwardMsgWithComment orders existing nodes by message time, so arbitrary non-chronological existing order is unsupported; mixed/multi-source clone senders display as self; arbitrary custom user_id and packet-level multi-msg upload are not implemented; custom node media/markdown and outbound markdown remain explicit 1404; revocation/relogin and long-term resId/card lifetime remain unverified.');
+  forward.supported_versions = clone(voiceDownload.supported_versions);
   const groupMembers = scoped('partial_offline', 'Member list and member-info actions query a complete bounded native Map snapshot through current account/epoch scope; member-info selects the exact public UIN.',
     [src(ONEBOT, 'fn member_data('), src(QUERY, "if (queryKind === 'group_members')"), src('crates/caligo-model/src/capability.rs', 'impl GroupMembers')], sharedEntry, actionPermission,
     [{ name: 'Exact pilot profile and complete getAllMemberList contract', state: 'offline_only', evidence: [src(QUERY, 'pub const SUPPORTED_CAPABILITIES'), src(QUERY, 'memberService.getAllMemberList.call')] }],
@@ -193,7 +200,7 @@ export function initialProfiles() {
     [src('crates/caligo-core/tests/daemon_client_lab.rs', 'fn login_query_runs_on_owner_and_revokes_a_stale_epoch()')],
     'A fresh matching host result is required on each call. Broader dual-account, account switch, and reconnect acceptance remain open.');
   login.supported_versions = clone(voiceDownload.supported_versions);
-  const profiles = { missing, action_missing: actionMissing, directory_missing: directory, directory_pending: directoryPending, send_text: send, private_send_blocked: privateSend, query, capability_query: capabilityQuery, login_partial: login, account_manager: accountManager, management_ui: managementUi, media_tool: mediaTool, voice_download: voiceDownload, image, group_members: groupMembers };
+  const profiles = { missing, action_missing: actionMissing, directory_missing: directory, directory_pending: directoryPending, send_text: send, private_send_blocked: privateSend, query, capability_query: capabilityQuery, login_partial: login, account_manager: accountManager, management_ui: managementUi, media_tool: mediaTool, voice_download: voiceDownload, image, forward, group_members: groupMembers };
   for (const [id, symbol, file, flag, dep] of [
     ['http', 'pub fn serve_http(', SERVER, '--onebot-http-bind', 'DaemonSendSink and shared registry'],
     ['http_post', 'pub fn run_http_post_ready(', TRANSPORT, '--onebot-http-post-url', 'Daemon ordered HTTP POST event bus and quick operations'],
@@ -246,6 +253,7 @@ export function chooseAssessment(entry, registry) {
     if (r.handler.kind === 'get_message') return 'query';
     if (r.handler.kind === 'get_record') return 'record';
     if (r.handler.kind === 'get_image') return 'image';
+    if (r.handler.kind === 'get_forward_msg') return 'forward';
     if (['get_status', 'get_version_info'].includes(entry.name)) return 'query';
     return 'action_missing';
   }
@@ -254,6 +262,7 @@ export function chooseAssessment(entry, registry) {
   if (entry.id === 'message_segment.text') return 'text_segment';
   if (entry.id === 'message_segment.record') return 'record';
   if (entry.id === 'message_segment.image') return 'image';
+  if (entry.id === 'message_segment.forward') return 'forward';
   if (['event.OB11BaseMessageEvent', 'event_schema.OB11MessageSchema'].includes(entry.id)) return 'message_event';
   if (entry.category === 'wrapper_interfaces') {
     if (entry.name === 'getAllMemberList' && entry.reference.interface === 'NodeIKernelGroupService') return 'group_members';
@@ -267,6 +276,8 @@ export function chooseAssessment(entry, registry) {
     if (entry.name === 'getCoreAndBaseInfo' && entry.reference.interface === 'NodeIKernelProfileService') return 'capability_query';
     if (entry.name === 'getGroupList' && entry.reference.interface === 'NodeIKernelGroupService') return 'capability_query';
     if (entry.name === 'getGroupDetailInfo' && entry.reference.interface === 'NodeIKernelGroupService') return 'capability_query';
+    if (entry.name === 'multiForwardMsgWithComment' && entry.reference.interface === 'NodeIKernelMsgService') return 'forward';
+    if (entry.name === 'getMultiMsg' && entry.reference.interface === 'NodeIKernelMsgService') return 'forward';
   }
   if (entry.id === 'native_surface.FFmpeg.decodeAudioToPCM') return 'media_tool';
   if (entry.category === 'webui_routes' && ['webui_route.OB11Config.ts.15', 'webui_route.OB11Config.ts.17'].includes(entry.id)) return 'management_ui';
