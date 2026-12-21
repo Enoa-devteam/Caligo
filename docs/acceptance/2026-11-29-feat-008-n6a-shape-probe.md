@@ -1621,3 +1621,86 @@ Stella/1694717255），一次准入 attach、`login_ok=true`，目标登记群
   `capability_query_lab` 17 passed；`wrapper_image_chain` 1 passed。
 - 本次为离线实现与既有现场证据复核，未新增 QQ 现场发送/重启动作；native 主动
   删除与真实 native 有效期时长仍按未取证处理，不提升 feat-008 状态。
+
+## 2026-12-21 issue #23：52230 native sendPacket hook 常量与隔离宿主验证（research-only）
+
+### 静态反推（52230，wrapper SHA-256 `63112AB9…87A5F0`）
+
+- `QQ_NAPI_SEND = 0xBF2B5F`（函数 `0xBF2B5F..0xBF2C3A`）、`QQ_NAPI_RECV = 0x23BB4DD`
+  （`0x23BB4DD..0x23BB6B5`）沿用既有值，入口前缀与 53644 参考逐字节一致。
+- 补齐 `QQ_STRING_FILL = 0x75C4E0`（`0x75C4E0..0x75C553`，前 16 字节与 53644 `0x77DE00`
+  相同、函数长度同为 `0x73`；libc++ `string(size, char)` 结构一致）。
+- 补齐 SSO 返回点 `0xFB48A9`：`sendSsoCmdReqByContend` N-API callback `0xFB47D4..0xFB49D8`
+  内第二次 `call 0xBF2B5F` 的返回地址（首次调用返回 `0xFB4899`）；该函数 LEA 引用方法名
+  `0x47D061E = "sendSsoCmdReqByContend"`，PE 异常表边界与 wrapper 方法表 index 234 一致。
+- 详细证据与脚本见 [研究记录](../research/2026-12-21-qq52230-napi2native-hook.md) 与 ignored
+  `local-evidence/feat008-n6-hook-52230-20261221/`。
+
+### 隔离 52230 宿主验证（lab）
+
+- 在 ignored 证据目录构建 52230 专用 `napi2native` 副本（只改常量/函数终点/SSO 返回点/
+  wrapper 摘要；不改产品与 contracts），产物 SHA-256 `16BFBE6B…91C2B`。
+- 从本机 52230 安装包解压副本启动全新隔离 QQ 52230 主进程（空 profile，无账号数据/凭据、
+  无聊天读取、零 OneBot/Caligo 发送）：入口与 wrapper hash 核对通过；`initHook('C3EE2F','24A6355')`
+  以 `ERR_UNSUPPORTED` 拒绝；`initHook('BF2B5F','23BB4DD') === true`；`hookStats` 初始/最终
+  `{send:0, recv:0}`；安装后 wrapper session/login getter 可调用（`msfStatus=3`）；`stopHook()`
+  `true` 且幂等 `false`；窗口结束进程仍 `STILL_ACTIVE (0x103)`，随后 Job 控制停止，无崩溃。
+- 现有运行中 QQ PID `3212`/`28764` 未受影响；本轮未做任何产品注入或消息发送。
+
+### 已登录 52230 现场验证：0x11C5/0x11E9 可解析 NTV2 响应（2026-12-21）
+
+- 隔离真实 QQ 52230 宿主使用全新 profile；操作者手动在 QQ 登录窗口扫码
+  （账号 `1694717255`），探针在登录确认前不安装 hook，未打开聊天、未发送 OneBot/Caligo
+  消息。入口/wrapper hash 核对通过；活动会话键 `nt_2`，`getMsgService().sendSsoCmdReqByContend`
+  可用（该构建下 `getSessionId()` 非纯数字，登录态以服务表面判断）。
+- `initHook('BF2B5F','23BB4DD') === true`，53644 RVA 对以 `ERR_UNSUPPORTED` 拒绝；
+  `hookStats` `{send:0,recv:0}` → `{send:1,recv:1}`；`stopHook()` `true` + 幂等 `false`；
+  `HOST_EXIT=0`，无崩溃。
+- 单次 `sendSsoCmdReqByContend('OidbSvcTrpcTcp.0x11C5_100', <270 B OIDB包>)`
+  （NTV2 body 260 B，目标取当前账号自身 `authData.uid`）369 ms 返回
+  `{result:0, errMsg:"success"}`，`rspbuffer` 2101 B：
+  - OIDB `command=0x11C5`、`subCommand=100`、`errorCode=0`、`body=1356 B`；
+  - NTV2 `respHead.retCode=0`（线上省略，proto 默认值）、`message="success"`；
+  - NTV2 `upload`：`uKeyTtlSecond=255600`、IPv4×4、IPv6×4、`msgInfo`/`compatQMsg`/域名存在；
+    `uKey` 省略，与 `tryFastUploadCompleted=true` 命中 fast-upload 一致；
+  - 响应含 TRPC 元数据字段 11×5（`trpc-sso`、`client_conn_seq`、`sso_clientid` 等）。
+- 证据：ignored `local-evidence/feat008-n6-hook-52230-20261221/field/output/result.json`、
+  `response_0x11C5.bin`、`response_0x11C5.parsed.json`、`stages.jsonl`、`field/host.log`。
+- 已有证据仅证明首次 `hookStats.send/recv=1` 与 fast-upload 完成响应；唯一内容 0x11C5 与
+  0x11E9 现场响应在第二次手动扫码后补齐（见下）。
+- 副作用：扫码使用已在运行的主账号 `1694717255`，QQ 登录把原 53644 主根 PID `28764` 挤下线；
+  另一主根 PID `3212`（`3089665724`）未受影响。未修改产品、既有 bridge 或用户数据目录。
+
+### 0x11C5 唯一 PNG + 0x11E9 视频现场响应（2026-12-21，全部闭合）
+
+第二次在隔离 52230 登录窗口扫码（同一 profile，活动会话 `nt_2`；登录前不装 hook，零消息发送）：
+
+- 唯一 79 B PNG（MD5 `4cd70161…3044`）的 `0x11C5`（OIDB 269 B / NTV2 259 B）返回
+  `{result:0, errMsg:"success"}`，`rspbuffer` 2682 B：
+  - OIDB `errorCode=0`、`body=1861 B`；
+  - NTV2 `retCode=0`（线上省略）、`message="success"`；
+  - `uKey` 338 B（SHA-256 前缀 `1f7c216672c7831e`）、TTL `255600`、IPv4×4、IPv6×4、
+    `msgInfo`/`compatQMsg`/域名存在。
+- 48 B 合成 MP4 + 632 B 1×1 JPEG 缩略图的 `0x11E9`（OIDB 364 B / NTV2 354 B）返回
+  `{result:0, errMsg:"success"}`，`rspbuffer` 2968 B：
+  - OIDB `errorCode=0`、`body=2147 B`；
+  - NTV2 `retCode=0`（线上省略）、`message="success"`；
+  - `uKey` 338 B（SHA-256 前缀 `f4bbbc49b6f8ca3c`）、TTL `255600`、IPv4×4、IPv6×4、
+    `msgInfo`/`compatQMsg`/域名存在、`subFileInfos_count=1`。
+- `hookStats` `{send:0,recv:0}` → `{send:2,recv:2}`，`stopHook()` `true` + 幂等 `false`，
+  `HOST_EXIT=0`，无崩溃；零消息发送。
+- 证据：ignored `local-evidence/feat008-n6-hook-52230-20261221/field/output-more/` 下
+  `result-more.json`、`request_0x11C5_unique.bin`、`request_0x11E9.bin`、
+  `response_0x11C5_unique.bin`、`response_0x11E9.bin`、`stages.jsonl`。
+
+### 事实更正与边界
+
+- **issue #23 验收三项均已闭合**：`initHook` 在 52230 登录宿主成功且不崩溃；0x11C5 返回
+  可解析 NTV2 响应（含显式 338 B `uKey`）；0x11E9 请求形状已现场发送并返回显式 `uKey`；
+  全程零 OneBot/Caligo 消息发送，失败/异常无。
+- issue #23 文本称本机运行 52230，但实际运行宿主为 `9.9.36-53644`（wrapper
+  `0D8B9444…D534C`）；参考 addon 的 53644 常量本就适用该宿主。文件/视频出站已由 #24/#25
+  wrapper 原生路径现场通过；#23 保持 research-only，不升级产品能力，不把 52230 偏移或 addon
+  注入产品。
+- 隔离扫码把原 53644 主根 PID `28764`（`1694717255`）挤下线且未自动恢复；PID `3212`
+  （`3089665724`）仍运行。

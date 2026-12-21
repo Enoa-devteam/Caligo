@@ -1,5 +1,7 @@
 # Session handoff
 
+2026-12-21 issue #23（research-only）52230 native sendPacket hook：补出 `QQ_STRING_FILL=0x75C4E0` 与 SSO 返回点 `0xFB48A9`；两次已登录隔离 52230 受控现场完成 `initHook`/`stopHook`（`hookStats` send/recv=1→2、`HOST_EXIT=0`、零消息）。首次 0x11C5 返回 2101 B 可解析响应（retCode=0/message="success"，uKey 因 fast-upload 省略）；第二次唯一 PNG `0x11C5` 与 `0x11E9` 均返回 `result=0`、OIDB errorCode=0、NTV2 retCode=0/message="success"、338 B uKey、TTL 255600、IPv4×4/IPv6×4，0x11E9 `subFileInfos_count=1`。证据在 ignored `local-evidence/feat008-n6-hook-52230-20261221/field/` 与 `field/output-more/`；未注入产品。issue #23 验收三项全部闭合。扫码将原 53644 PID 28764（1694717255）挤下线，PID 3212 仍在。详见 `docs/research/2026-12-21-qq52230-napi2native-hook.md` 与 `docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md`。
+
 2026-12-21 N6b 图片上传资源生命周期/native 删除边界（issue #28）：离线补齐 `get_image` 读取存活本地 `caligo-upload:` id、删除/过期/跨账号显式 `1404`、bridge `rejected 404 image message unavailable` 映射 `1440 图片资源不可用或已失效`，并在 schema 明确本地 TTL 与“不声称 native 已删除”；跨 QQ 重启正例与失效反例沿用既有现场记录，未新增 QQ 现场动作。下一步若需关闭 native 删除/真实寿命缺口，须先取得可验证 native 入口与受控现场授权；当前产品仅保证本地 TTL。证据见 `docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md`。
 
 2026-12-20 issue #29 已关闭；`feature_list.json` 的 `feat-008` 保持 `in-progress`（done_criteria 证据已闭合，但依赖 `feat-006` 仍 in-progress，`check-docs` 禁止标 done）；N6c 语音现场证据见 `local-evidence/feat008-n6c-voice-record-field-20261220c/` 与 `docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md`。
