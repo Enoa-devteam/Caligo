@@ -61,6 +61,7 @@
 ## 收发与响应研究
 
 - 9.9.33 本地链路研究：[2026-11-11 收发验证](research/2026-11-11-9.9.33-local-verification.md)。研究报告含明确标注的伪身份字段，不构成生产实现或现场验收。
+- 52230 native sendPacket hook（issue #23）：[常量反推、隔离宿主与登录现场验证](research/2026-12-21-qq52230-napi2native-hook.md)；补齐 `QQ_STRING_FILL`/SSO 返回点，在已登录隔离 52230 现场验证 `initHook`/`stopHook` 并取得 0x11C5/0x11E9 可解析 NTV2 响应（显式 338 B `uKey`、零消息发送）。
 - 接收：[receive-design](research/qq-native-receive-design.md)。
 - 发送实验合同：[send-probe-design](research/qq-native-send-probe-design.md)。
 - feat-004 后续观测判定：[回调线程与停止观测合同](acceptance/2026-11-15-feat-004-observation.md)。

@@ -2,6 +2,8 @@
 
 ## Current State
 
+2026-12-21 issue #23（research-only）52230 native sendPacket hook：静态补齐 `QQ_STRING_FILL=0x75C4E0` 与 SSO 返回点 `0xFB48A9`（wrapper `63112AB9…87A5F0`）；在 ignored 证据中构建 52230 addon，隔离空 profile lab 与两次已登录 52230 受控现场均验证 `initHook('BF2B5F','23BB4DD')===true`、`stopHook` 幂等、无崩溃、零消息发送。现场首次 0x11C5 返回 `result=0`/`errMsg="success"` 与 2101 B 可解析 NTV2 响应；第二次扫码补发唯一 PNG `0x11C5` 与 `0x11E9` 视频请求，两者均 `result=0`、OIDB errorCode=0、NTV2 retCode=0/message="success"、显式 338 B uKey、TTL 255600、IPv4×4/IPv6×4，0x11E9 `subFileInfos_count=1`；`hookStats` send/recv=2，`HOST_EXIT=0`。issue #23 验收三项全部闭合；不向产品注入 hook。扫码将原 53644 PID 28764（1694717255）挤下线，PID 3212 仍在。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md) · [研究](docs/research/2026-12-21-qq52230-napi2native-hook.md)
+
 2026-12-21 feat-008 N6b 图片上传资源生命周期/native 删除边界（issue #28，离线实现+既有现场复核）：`get_image` 支持存活 `caligo-upload:` id 并返回字节/大小/文件名，删除/过期/跨账号/未知显式 `1404`；bridge 图片不可用 `rejected 404 image message unavailable` 与 `InvalidResponse` 统一映射为 `1440 图片资源不可用或已失效`；action schema 明确本地 10 分钟 TTL、删除仅释放 daemon 本地字节、不声称 native QQ 媒体已删除。离线 `caligo-core --lib` 101、`onebot_private_send_lab` 7（含删除后持久消息 `get_image` 仍成功）、`onebot_query_lab` 10、`capability_query_lab` 17 通过；既有现场证据（跨 QQ 重启后 `get_msg`/`file_id` 正例，`get_image` 1440/1404 失效反例）在验收文档汇总，本次未新增 QQ 现场动作，native 主动删除/真实寿命仍不声称。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
 
 2026-12-20 issue #29 已关闭；feat-008 的 done_criteria 证据已闭合（N6c 语音 WAV/OGG release2 现场 20/20 正例、16/16 反例、重启/journal/停止全通过，详见下条），但 feature 依赖链 feat-006 → feat-005 仍为 in-progress（feat-005 的 R2/R3 由 issue #13/#14 跟踪），按 `check-docs` 规则不能把 feat-008 标为 done；feat-008 保持 in-progress 并保留为 active_feature，待前置依赖完成后提升。[记录](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md)
