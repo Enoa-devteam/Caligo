@@ -1,5 +1,7 @@
 # Session handoff
 
+2026-12-24 双语文档已更新。[中文主页](README.md)与[英文版](README.en.md)同步到 v0.4.0，索引、专题指南、`feat-001` 证据路径和文档检查清单同步调整，验证见[进度](progress.md)。后续发布时核对两版下载示例和兼容范围，按[维护指南](docs/guides/documentation.md)复查。此次工作止于文档及其检查，不改变产品验收状态或现场准入。
+
 2026-12-21 v0.4.0 发布准备：版本与 lock 同步；发布结果见 [Release](https://github.com/Enoa-devteam/Caligo/releases/tag/v0.4.0) 和 [progress](progress.md)。现场及 feature 状态不因发布改变。
 
 2026-12-21 feat-008 N6c 合并转发第二次 QQ 重启只读续验通过（release12 / `b0a433b`，PID `33604`）：复制 PID 10516 message store（旧 8 卡 + card23）到新 pack；第二次 QQ 重启后 9/9 卡本地 ID 保留，get_msg 原 forward/resId，get_forward_msg 三路（message_id/本地 id/resId）节点结构与旧结构一致（含嵌套 card22）；零 Caligo 发送；1 条外部群入站消息（id24）导致消息文件 43→44，recheck-resume2.py 复核 pass；stop exit0/bridge 保留/QQ 响应；证据 ignored `local-evidence/feat008-n6c-forward-resume2-20261221/`。撤权/重登与长期时效仍未取证；packet 发送者、custom 媒体/markdown、markdown 出站边界保持。

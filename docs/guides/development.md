@@ -49,7 +49,8 @@ SHA-256 文件发布为 GitHub prerelease。
 
 `caligo-<版本>-windows-x64.zip` 内的唯一 EXE 为 `caligo.exe`。包还包含
 `caligo_bridge.dll`、README、LICENSE 和 build-info.json。build-info 记录源码 commit、
-工具链、target、research 开关和包内文件 SHA-256。启动方式见 [README](../../README.md#windows-release-启动)。
+工具链、target、research 开关和包内文件 SHA-256。启动方式见[中文快速开始](../../README.md#windows-快速开始)
+或 [Quick start on Windows](../../README.en.md#quick-start-on-windows)。ZIP 中仅附中文 README。
 正式 bridge 编译 owner、V8 适配、daemon 客户端及作用域查询。显式启用
 `caligo-cli/research` 会启用 bridge 和 core 的研究入口。已验证的托管链路在默认构建中运行。
 
@@ -64,6 +65,33 @@ cargo build --release --locked --offline --target-dir target-harness -p caligo-c
 源码构建仍可生成 `caligod`、`caligo-manager`、`caligo-media`、`caligo-cli` 和
 历史研究入口 `onebotd`。需要 research 的开发者可从源码启用对应 feature，
 现场操作仍由[当前原生准入合同](native-research.md)约束。
+
+## 命令行入口
+
+| 用途 | 发布包命令 |
+|---|---|
+| 浏览器或终端管理 | `.\caligo.exe manage` 或 `.\caligo.exe manage --terminal` |
+| 单账号服务 | `.\caligo.exe daemon --pipe-prefix <name> --journal <path> --baseline <id> --account <uin>` |
+| 多账号管理 | `.\caligo.exe manager --root <私有配置目录的绝对路径>` |
+| 媒体工具 | `.\caligo.exe media --help` |
+| 诊断与控制 | `.\caligo.exe cli --help` |
+
+### 只读 CLI 与可选开发工具
+
+使用下文的 workspace 默认调试构建后，在仓库根目录运行。将 `$modulePath` 设为本机模块路径。
+
+```powershell
+.\target-harness\debug\caligo-cli.exe process
+.\target-harness\debug\caligo-cli.exe exports $modulePath --all
+.\target-harness\debug\caligo-cli.exe verify-manifest docs/contracts/version-adapter-manifest.json
+```
+
+[适配清单](../contracts/version-adapter-manifest.json)记录历史构建。正式接入时另按
+[管理指南](management-ui.md#接入-qq-与核验)核验当次进程及模块。
+
+维护协作指令时，可用 `npx skills add walkinglabs/learn-harness-engineering --skill harness-creator`
+安装 [harness-creator](https://github.com/walkinglabs/learn-harness-engineering/blob/main/skills/harness-creator/SKILL.md)。
+干净检出与 CI 仅校验[来源锁文件](../../skills-lock.json)。
 
 ## 单项命令
 

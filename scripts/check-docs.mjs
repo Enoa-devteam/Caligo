@@ -8,7 +8,7 @@ const check = (ok, message) => { if (!ok) failures.push(message); };
 const read = (file) => readFile(path.join(root, file), 'utf8');
 const exists = async (file) => { try { await stat(file); return true; } catch { return false; } };
 const guides = (await readdir(path.join(root, 'docs/guides'))).filter((file) => file.endsWith('.md'));
-const live = ['AGENTS.md', 'README.md', 'progress.md', 'session-handoff.md', 'docs/README.md',
+const live = ['AGENTS.md', 'README.md', 'README.en.md', 'progress.md', 'session-handoff.md', 'docs/README.md',
     ...guides.map((file) => `docs/guides/${file}`)];
 const linked = new Set();
 let linkCount = 0;

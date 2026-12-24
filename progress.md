@@ -2,6 +2,8 @@
 
 ## Current State
 
+2026-12-24 双语文档（基于 `5091713`，feat-001）：重写[中文主页](README.md)，新增[英文版](README.en.md)，更新[文档索引](docs/README.md)及开发、协议、原生准入和文档维护指南。核对 [v0.4.0](https://github.com/Enoa-devteam/Caligo/releases/tag/v0.4.0) ZIP 的 SHA-256、解压结果和 build-info 文件哈希通过。两版各 25 个链接、2 段 PowerShell 示例对齐，语法及相关页面 8 个锚点检查通过。`scripts/check-docs.mjs` 能拒绝英文失效链接，移除测试链接后 `.\init.ps1 -Mode docs`、`git diff --check` 通过。仅更新文档与检查范围，未在本机执行 Rust 测试或 QQ 现场操作，各工作块状态不变。
+
 2026-12-21 准备 v0.4.0：workspace 版本与 lock 同步；现场能力与 feature 状态不变。本机 Windows `init.ps1 -Mode default`（docs PASS，15 个维护文档、778 个本地链接、45 条历史条目、10 个 feature；workspace 测试通过）与锁定依赖的普通 release 构建、打包通过（5 文件 ZIP 与 SHA-256 核对）。GitNexus `detect_changes` low（4 文件、1 个文档 Section）。CI 和发布资产以 GitHub Release 为准；未运行现场验收。
 
 2026-12-21 feat-008 N6c 合并转发第二次 QQ 重启只读续验通过（release12 / 提交 `b0a433b`，PID `33604` / `2026-12-21T12:51:13.5875887Z`）：复制 PID 10516 message store（旧 8 卡 + 时间序 card23）到新 pack；第二次 QQ 重启后 9/9 卡本地 ID 保留，`get_msg` 返回原 forward 段/`resId`，`get_forward_msg` 按 `message_id`/本地数字 `id`/`resId` 三路查询结果与上一代次保存的节点结构逐项一致（含嵌套 card22）；零 Caligo 发送；查询窗口内 1 条外部群入站消息（message_id 24，sender 3909493622）使消息文件 43→44，非 Caligo 发送，`recheck-resume2.py` 复核四项 criteria 全 true/`overall=pass`；正常停止 `control_exit=0`、bridge 保留、QQ 响应。证据 ignored `local-evidence/feat008-n6c-forward-resume2-20261221/`。撤权/重登与长期时效仍未取证；packet 级发送者改写、custom 媒体/markdown、markdown 出站边界保持。

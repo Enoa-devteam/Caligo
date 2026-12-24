@@ -1,83 +1,84 @@
 # Caligo
 
-自有 Rust QQ 接入项目：官方 QQ 会话 → 自有 bridge → 自有 core → OneBot V11。
-官方 QQ 承担登录、签名、会话与网络通信；产品运行链路采用自有实现。
+**简体中文** · [English](README.en.md) · [文档索引](docs/README.md) · [下载发布包](https://github.com/Enoa-devteam/Caligo/releases)
 
-**项目仍处研究与整合阶段，生产 MVP 尚未验收。** 最新状态与证据入口见
-[进度记录](progress.md)，产品工作块见 [feature_list.json](feature_list.json)。
-历史研究结果和生产准入按 [原生研究边界](docs/guides/native-research.md)区分。
+Caligo 是面向 Windows x64 的开源 OneBot V11 实现，使用 Rust 将本机官方 QQ 客户端与机器人应用连接起来。
+应用可以通过 HTTP 或 WebSocket 收发消息、查询群与好友信息，并按消息 ID 读取本地记录。
 
-## 从这里开始
+官方 QQ 客户端负责登录、签名和网络通信。Caligo 的进程内桥接模块与进程外核心服务通过命名管道通信。
+核心服务按账号维护会话状态、请求结果和消息记录，运行时无需第三方 QQ 后端。
 
-- 首次阅读：[文档索引](docs/README.md)，按任务查专题、计划或验收记录。
-- 参与开发：[开发与验证指南](docs/guides/development.md)。
-- Agent 工作：[AGENTS.md](AGENTS.md)，随后读进度与交接。
-- 模块与调用链：[架构指南](docs/guides/architecture.md)。
+> **适用范围**　当前发布版为 [v0.4.0](https://github.com/Enoa-devteam/Caligo/releases/tag/v0.4.0)。
+> 正式桥接仅接受模块 SHA-256 匹配的 QQ **9.9.36-53644**。未知构建会被拒绝。
+> 项目仍在开发中，尚未通过整体验收。请在受控环境中评估。
 
-## Windows Release 启动
+## 功能与限制
 
-[GitHub Releases](https://github.com/Enoa-devteam/Caligo/releases) 提供 Windows x64 ZIP 和
-SHA-256。v0.3.0 起包含下文的 `manage` 入口和正式桥；较早版本请参阅对应版本的 README。
-下载并解压发布包，在解压目录打开 PowerShell。源码构建的 Windows x64
-锁定依赖构建与打包步骤见[开发与验证指南](docs/guides/development.md#github-actions-test--release)。
-构建后的 `caligo.exe` 和 `caligo_bridge.dll` 须来自同一构建。
-
-在 PowerShell 中运行 `.\caligo.exe manage`，打开终端显示的本机地址，用终端提示的
-`management.token` 文件内容连接页面。添加或选择 QQ 号并点击「启动托管」；
-`.\caligo.exe manage --terminal` 提供终端入口。管理入口启动所选账号的 Caligo 服务，
-不会替代官方 QQ 登录或自动完成桥接。
-
-真实接入前须由操作者完成进程和模块指纹等准入检查，并按
-[管理 UI 的接入步骤](docs/guides/management-ui.md#接入-qq-与核验)配置和启动 bridge。
-当前准入对象为精确固定的 QQ 9.9.36-53644；未知构建会被拒绝。桥接就绪后，
-点击「核验 QQ 登录」确认所选账号。管理凭据和账号凭据应保存在本机私有目录。
-
-| 用途 | 命令 |
+| 场景 | 功能与使用条件 |
 | --- | --- |
-| 浏览器管理账号与消息日志 | `.\caligo.exe manage` |
-| 终端管理账号与消息日志 | `.\caligo.exe manage --terminal` |
-| 单账号服务 | `.\caligo.exe daemon --pipe-prefix <name> --journal <path> --baseline <id> --account <uin>` |
-| 多账号管理 | `.\caligo.exe manager --root <私有配置目录的绝对路径>` |
-| 媒体工具 | `.\caligo.exe media --help` |
-| 诊断与控制 | `.\caligo.exe cli --help` |
+| [消息收发](docs/acceptance/2026-11-24-feat-006-text-mvp.md) | 私聊和群聊文本、事件上报、按 ID 查询消息。发送结果为 `DeliveryUnknown` 时，请保留请求记录，切勿自动重发。 |
+| [消息段与媒体](docs/acceptance/2026-11-29-feat-008-n6a-shape-probe.md) | 支持提及、回复、图片、语音、视频、文件和合并转发等场景。收发方向与可用格式各有差异，部分操作需要配置[本地媒体工具](docs/guides/media-tools.md)。 |
+| [资料查询](docs/guides/onebot-queries.md) | 查询登录账号、好友、群和群成员信息。依赖 QQ 的查询需要可用的桥接会话。 |
+| [应用接入](docs/guides/onebot-app-entries.md) | OneBot V11 支持 HTTP 动作、HTTP POST 事件上报、正向和反向 WebSocket。可另行启用 SSE 事件流与 MCP 工具。 |
+| [账号管理](docs/guides/account-management.md) | 通过本机管理页面或终端选择账号、核验登录、查看消息日志。各账号使用独立的数据目录和凭据。 |
 
-具体配置和应用接入见[账号管理](docs/guides/account-management.md)、
-[管理 WebUI](docs/guides/management-ui.md)和 [OneBot/SSE/MCP 接入](docs/guides/onebot-app-entries.md)。
-现场样本覆盖范围与尚未验收的能力见[当前进度](progress.md)，不能由命令存在推断生产就绪。
+已有固定构建的应用互通和[单账号 24 小时运行记录](docs/acceptance/2026-11-25-feat-007-n5-release.md)。
+事件订阅断线后不补发历史事件，客户端可能漏收。原生对象的安全释放仍有待验证，请勿热卸载桥接模块。
+各项验收范围见[当前进度](progress.md)和[功能清单](feature_list.json)。
 
-## 本地验证
+## Windows 快速开始
 
-需要 Windows x64、Rust MSVC 工具链（版本由 [rust-toolchain.toml](rust-toolchain.toml) 固定），
-文档检查需要 Node.js。依赖来自 [Cargo.lock](Cargo.lock)，默认离线验证。
+### 1. 校验发布包
 
-```powershell
-.\init.ps1 -Mode docs  # 纯文档检查
-.\init.ps1 -Mode all   # 文档 + 普通构建及 research 离线测试
-```
-
-验证产物写入 `target-harness/`；脚本行为和单项命令见开发指南。
-
-## 源码构建的只读 CLI
-
-以下为普通构建后的只读入口示例，路径按本机构建目录填写：
+从 [GitHub Releases](https://github.com/Enoa-devteam/Caligo/releases) 下载同一版本的 Windows x64 ZIP 和 `.sha256` 文件。
+在下载目录打开 PowerShell。以下命令以 v0.4.0 为例，校验通过后解压并启动本机管理服务。
 
 ```powershell
-caligo-cli process
-caligo-cli exports <module-path> --all
-caligo-cli verify-manifest docs/contracts/version-adapter-manifest.json
+& {
+    $ErrorActionPreference = 'Stop'
+    $zip = 'caligo-0.4.0-windows-x64.zip'
+    $expected = ((Get-Content -LiteralPath "$zip.sha256" -Raw) -split '\s+')[0]
+    if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) {
+        throw 'SHA-256 mismatch'
+    }
+    Expand-Archive -LiteralPath $zip -DestinationPath .\caligo
+    Set-Location .\caligo
+    .\caligo.exe manage
+}
 ```
 
-版本基线见 [适配清单](docs/contracts/version-adapter-manifest.json)。
-现场使用前阅读原生研究边界与当前交接，不从历史 PID 或旧 DLL 恢复实验。
+发布包只附中文说明。[在线仓库](https://github.com/Enoa-devteam/Caligo)提供英文版和完整文档。
+请使用同一发布包中的 `caligo.exe` 和 `caligo_bridge.dll`。如需使用终端管理，在解压目录运行 `.\caligo.exe manage --terminal`。
 
-## 仓库内的 skill
+### 2. 配置账号并接入 QQ
 
-按指定命令安装：
+1. 打开终端显示的本机地址，从终端提示的 `management.token` 文件复制管理凭据，点击「连接」。添加或选择账号。
+2. 在官方 QQ 客户端登录。按[接入 QQ 与核验](docs/guides/management-ui.md#接入-qq-与核验)核对进程和模块，在启动账号前配置 `expect_client_pid`。
+3. 点击「启动托管」。显示「等待 QQ 桥接」时，账号服务已启动。按同一指南单独接入桥接模块。
+4. 桥接就绪后点击「核验 QQ 登录」，确认页面显示「登录已核验」且账号一致。
+
+### 3. 连接应用
+
+按[协议指南](docs/guides/onebot-app-entries.md)配置应用的地址和账号凭据。使用管理器时，请读取该账号在 `accounts.json` 中配置的端口。
+管理页面的 `management.token` 与账号目录的 `auth.token` 用途不同。凭据、聊天原文及现场日志应留在本机私有目录。
+
+## 从源码开发
+
+在 Windows x64 上准备 MSVC 构建工具、Windows SDK、[指定的 Rust 工具链](rust-toolchain.toml) 和 Node.js。
+在仓库根目录运行以下命令。首次获取依赖需要联网，验证脚本使用离线模式。
 
 ```powershell
-npx skills add walkinglabs/learn-harness-engineering --skill harness-creator
+.\init.ps1 -Mode docs
+cargo fetch --locked
+.\init.ps1 -Mode all
 ```
 
-上游入口：[harness-creator/SKILL.md](https://github.com/walkinglabs/learn-harness-engineering/blob/main/skills/harness-creator/SKILL.md)，
-来源锁定：[skills-lock.json](skills-lock.json)。项目规则在 AGENTS 与专题指南中维护，
-上游 skill 为可选本机工具，干净检出与 CI 只校验仓库内的锁文件。
+`docs` 只检查文档与状态文件。`all` 还会执行默认构建和 `research` 构建的离线测试。
+真实 QQ 接入须另行满足[原生研究与现场准入要求](docs/guides/native-research.md)。
+
+- [架构与调用链](docs/guides/architecture.md) · [开发、测试与打包](docs/guides/development.md)
+- [文档索引](docs/README.md) · [协作约定](AGENTS.md) · [会话交接](session-handoff.md)
+
+## 许可证
+
+Caligo 采用 [GNU Affero General Public License v3.0](LICENSE)。
