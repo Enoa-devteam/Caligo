@@ -8,7 +8,11 @@
 
 ## 启动与共享语义
 
-Release 使用 `caligo.exe daemon` 启动单账号 daemon。HTTP 默认绑定 `127.0.0.1:5700`；
+使用 `caligo.exe manage` 时，先在[账号配置](account-management.md)中核对目标账号的 `ports`。
+`null` 表示未启用。应用连接该账号已监听的端口，使用账号目录下的 `auth.token`。
+管理页面的地址和 `management.token` 仅用于[管理接口](management-ui.md)。
+
+单独运行 `caligo.exe daemon` 时，HTTP 默认绑定 `127.0.0.1:5700`；
 可选 `--onebot-sse-bind 127.0.0.1:6701` 与
 `--onebot-mcp-bind 127.0.0.1:6702` 分别启用两个独立 loopback listener。
 端口 `0` 可由系统分配，实际地址以启动首行 JSON 的 `onebot_sse` / `onebot_mcp` 为准。
@@ -36,8 +40,9 @@ HTTP POST 停止时若发生失败或丢失，日志记录 `delivered/failed/dro
 
 协议回归在 [onebot_transport.rs](../../crates/caligo-core/src/onebot_transport.rs) 与
 [onebot_http_lab.rs](../../crates/caligo-core/tests/onebot_http_lab.rs)；慢连接只做确定性
-transport 证据，真实 TCP 背压与第三方应用互通属现场验收，见
-[feat-006 证据](../acceptance/2026-11-24-feat-006-text-mvp.md#32-慢连接与丢失可见性)。
+transport 测试。另有 [NoneBot2 互通及慢连接观测](../acceptance/2026-11-24-feat-006-text-mvp.md#62-现场-attempt-2通过单构建)
+和 [24 小时运行记录](../acceptance/2026-11-25-feat-007-n5-release.md)。现场观察到慢 POST 导致 WS 延迟、
+重连期间客户端漏收事件，真实 TCP 背压仍待验证。
 
 ## SSE
 `GET /_events` 返回 `text/event-stream`，事件为 `data: <JSON>\n\n`，

@@ -1,6 +1,26 @@
 # Caligo 文档索引
 
-先读 [当前进度](../progress.md)，再按本次任务进入专题；本索引不承载实验指令。
+[中文主页](../README.md) · [English overview](../README.en.md) · [当前进度](../progress.md) · [功能与依赖](../feature_list.json)
+
+## 首次使用
+
+1. 按[发布包说明](../README.md#windows-快速开始)校验 ZIP 并启动管理服务。
+2. 参照[管理页面](guides/management-ui.md)配置账号、接入 QQ 并核验登录。
+3. 根据[协议指南](guides/onebot-app-entries.md)连接应用，按需查阅[查询动作](guides/onebot-queries.md)和[媒体工具](guides/media-tools.md)。
+
+## 查阅验收记录
+
+| 要核实的问题 | 证据与适用范围 |
+|---|---|
+| 哪些原生问题仍未解决？ | [正式桥接的适用范围与停止边界](acceptance/2026-11-21-feat-005-scope.md)记录了持有者、最终释放和回调退出方面的缺口。 |
+| 外部应用能否收发文本？ | [OneBot 文本验收](acceptance/2026-11-24-feat-006-text-mvp.md)第 6.2、7 节记录了 NoneBot2 私聊和群聊收发、消息回读、慢 POST 引起的延迟及结果未知的请求。 |
+| 运行中断后能否恢复？ | [持续运行与发布验收](acceptance/2026-11-25-feat-007-n5-release.md)第 4.4、4.5、5 节记录了 24 小时运行、核心服务重启和 QQ 重启后的重新接入。账本连续，WS 客户端在重连期间少收 129 条事件。 |
+| 哪些消息段经过验证？ | [消息段与媒体验收](acceptance/2026-11-29-feat-008-n6a-shape-probe.md)按日期记录提及、回复、图片、语音、视频、文件及合并转发。请区分收发方向、格式、回执、回读与客户端显示。 |
+
+以上结论限于记录中的构建与样本。早期记录中的待办项请对照后续章节和[当前进度](../progress.md)阅读。
+
+## 目录说明
+
 `guides/` 是维护中的规范，`plans/` 是有日期的目标合同，`execution/` 是执行证据，
 `acceptance/` 是特定阶段验收，`research/` 是固定环境的研究记录。
 历史正文保留原路径；旧状态与行号不能直接代替当前 HEAD 的事实。
@@ -23,9 +43,7 @@
 ## 计划与执行（按阶段选择）
 
 - SnowCat 研究成果整合：[先接线、后统一验收计划](plans/2026-11-13-gitnexus-plan-snowcat-capability-integration.md)；[首批执行记录](execution/2026-11-13-snowcat-capability-integration.md)；[后续接线与验收](execution/2026-11-13-snowcat-capability-integration-continued.md)；[固定参考能力清单](contracts/snowcat-capability-inventory.json)；[Caligo 逐项映射](contracts/caligo-snowcat-capability-map.json)。
-- N4 当前解阻入口：[2026-10-11 响应恢复计划](plans/2026-10-11-gitnexus-plan-caligo-n4-response-recovery.md)；先离线修请求关联与结果语义，现场仍硬停。
-- N4 执行现状：[响应恢复执行记录](execution/2026-10-11-n4-response-recovery.md)；序号 authority 决策见 [ADR](decisions/2026-10-11-wire-sequence-authority.md)。R1 离线合同通过，R5/R6 OneBot transports 有离线接线与协议合同；R2 native 寿命、R3 强身份、R4 现场和 R6 真实应用完成门仍开放。
-
+- N4 历史路线：[2026-10-11 响应恢复计划](plans/2026-10-11-gitnexus-plan-caligo-n4-response-recovery.md)、[执行记录](execution/2026-10-11-n4-response-recovery.md)、[序号决策](decisions/2026-10-11-wire-sequence-authority.md)。当时的停止条件按原路线保留，正式桥接范围见上方验收记录。
 - 当前 N0–N8 目标：[2026-10-09 能力对齐计划](plans/2026-10-09-gitnexus-plan-caligo-snowluma-capability-parity.md)，
   [N 阶段执行台账](execution/2026-10-09-snowluma-parity/ledger.md)；台账已经续写至 10 月 11 日。
 - P0–P9 原生合同：[2026-10-08 合同恢复计划](plans/2026-10-08-gitnexus-plan-caligo-native-contract-recovery.md)，
@@ -36,7 +54,8 @@
 ## 环境、来源与恢复
 
 - 固定环境：[environment.json](research/environment.json)；本机运行健康需当次核实。
-- 固定适配：[manifest](contracts/version-adapter-manifest.json)、[capability profile](contracts/qq-9.9.33-52230.capability-profile.json)。
+- 正式入口按[进程与模块核验要求](guides/management-ui.md#接入-qq-与核验)检查 QQ 9.9.36-53644。
+- 9.9.33-52230 历史适配：[manifest](contracts/version-adapter-manifest.json)、[capability profile](contracts/qq-9.9.33-52230.capability-profile.json)。
   profile 的旧 gate 与最新台账有不同时间边界；不通过文档整理自动提升门。
 - 采用/参照来源：[source-register](research/source-register.md)。
 - 测试身份与唯一正文：[test-scope](research/test-scope.md)。
@@ -65,10 +84,6 @@
 - 接收：[receive-design](research/qq-native-receive-design.md)。
 - 发送实验合同：[send-probe-design](research/qq-native-send-probe-design.md)。
 - feat-004 后续观测判定：[回调线程与停止观测合同](acceptance/2026-11-15-feat-004-observation.md)。
-- feat-005 当前范围：[正式/历史路线判定与剩余证据](acceptance/2026-11-21-feat-005-scope.md)；历史原生 MSF/G3 路线为研究资产，不作正式链路完成门。
-- feat-006 文本 MVP：[阻塞点判定、传输协议与慢连接证据](acceptance/2026-11-24-feat-006-text-mvp.md)；真实外部应用与现场慢连接仍待验收。
-- feat-007 N5 发布门：[启动包、未知版本与持续运行证据](acceptance/2026-11-25-feat-007-n5-release.md)；24h 与 QQ 重启矩阵仍待闭合。
-- feat-008 N6a @/reply：[形状取证、入站保留、出站回执与矩阵](acceptance/2026-11-29-feat-008-n6a-shape-probe.md)；自发/他发、群/私聊、重启后 reply、普通成员 @、admin 群 @all 与显式拒绝均有现场证据；N6b 图片上传/删除/发送引用、消息图片 `get_image`、native 媒体 ID 与不可用显式失败已有私聊/群现场记录，本地上传 id 的 `get_image` 读取为离线补齐；本地 TTL 仅保证本地上传资源、不声称 native 已删除；N6c face/json(card)/markdown 已按 QQNT 静态元素形状接入入站/出站与精确回执（markdown 出站按现场失败保持 1404）；合并转发按 wrapper `multiForwardMsgWithComment` 转发同会话已持久化消息，`forward` 段与回执已接入；视频出站经 `upload_video` 探测/缩略图/有界资源与 wrapper 原生视频元素发送，私聊/群聊各 5 例现场 `get_msg` 匹配且含原生 `file_id`，重启后旧资源引用 1404 不重发，目视渲染待操作者确认；文件出站已按固定参考 wrapper `fileElement` 路线实现 `upload_file`/有界资源/D8 精确回读/`get_msg`，现场私聊 5/5 + 群聊 5/5、负例 11/11、重启旧资源 1404 不重发与 `get_msg` hash/native file_id 回读通过（QQ 目视/手工另存为待确认）；#23 手工 0x11E9/sendPacket hook 未实现；2026-12-21 合并转发现场验收通过（release11/`4022dca`，PID 7728）：`get_forward_msg` 三路查询（`message_id`/本地 `id`/`resId`）与嵌套展开、逐节点 `getMultiMsg` 回执、自定义 node text/face/json、跨会话直转、混合/多来源克隆、core 重启复验、18 负例与停止均通过；2026-12-21 续验（PID 10516 / release12 / `b0a433b`）：QQ 重启后上一代次 8/8 旧卡按 `message_id`/本地 `id`/`resId` 三路查询与节点结构一致（含嵌套）；非时间序已有引用在派发前显式 `1400` 且零新增，时间序直转 `message_id=23` 三路展开一致；第二次 QQ 重启（PID 33604）后 9/9 旧卡（含 card23）三路查询仍逐项一致，零 Caligo 发送（仅 1 条外部群入站消息，recheck-resume2 pass）；边界为混合/多来源克隆发送者仍自身、packet 级任意 `user_id`/昵称未实现、非时间序不支持任意序、custom 媒体/markdown 与 markdown 出站保持 `1404`、QQ 撤权/重登与长期时效未取证，issue #26/#17 保持 open。
 - 响应消费者历史起点：[response-consumer-scope](research/response-consumer-scope.md)。
   “实现未开始”等旧结论以 N 台账后续接线记录补充；scope 原文保留。
 - 详细样本与负结果：从 P/N 执行台账进入对应 `evidence/`，按样本定位，

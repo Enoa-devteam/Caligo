@@ -28,8 +28,10 @@ PE/backend 审计和测试实例指定属于现场准入。历史诊断入口继
 4. 每轮有对照、唯一正文、输入和停止条件；失败保留层级与未知原因。
 5. 最新台账的硬停和路线否决优先于早期建议；实例损失后先保存证据与恢复记录。
 
-本轮 2026-10-11 台账的最后现场记录为硬停，不能由文档更新视为恢复。
-日期变化也不自动满足准入；下一现场任务仍需当次身份/健康/合同核对。
+2026-10-11 台账中的硬停适用于当时的研究路线。正式桥接与历史路线的区别见
+[适用范围判定](../acceptance/2026-11-21-feat-005-scope.md)。当前正式入口按
+[模块指纹](../../crates/caligo-cli/src/qqentry.rs)核验 QQ 9.9.36-53644。
+IPC 沿用的 `qq-9.9.33-52230` 标识不决定接入版本。每次现场任务仍须重新核验实例身份、健康及准入条件。
 恢复参考 [recovery-notes](../research/recovery-notes.md)，该文件的历史操作步骤须结合当前门控审查。
 
 ## 如何解释证据
@@ -54,6 +56,6 @@ core 中 `ConfirmedSuccess` 的命名不能单独证明业务关联或对端显�
 - 收到通知但缺记录字段：[receive design](../research/qq-native-receive-design.md) 与 N 台账最近接收记录。
 - 发送失败码/cookie：[response-consumer scope](../research/response-consumer-scope.md) 是历史研究起点，
   已实现进展看 N 台账（三十五）至（四十一）和当前 consumer 源码。
-- @：N 台账（三十九）的静默拒绝观察保留；具体服务器原因尚未独立证明。
-  第三方路径的成功只证明对照研究，不能升级为 Caligo 自有能力。
+- @：N 台账（三十九）保留历史路线的静默拒绝观察。正式路线的范围见
+  [提及与回复验收](../acceptance/2026-11-29-feat-008-n6a-shape-probe.md)。
 - 生产支持提升：按 N 计划 T01–T22 和 feature 的 done criteria 逐项验收。
