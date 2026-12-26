@@ -30,6 +30,7 @@ use crate::transport::{
     connect_client, generate_token, token_hex, PipeConnection, PipeServer, TransportError,
 };
 use caligo_model::capability::{positive_decimal, HostQuery, LoginInfo, QueryOutcome, QueryScope};
+use caligo_model::login::{LoginDetail, LoginPhase, LoginStateSnapshot};
 use caligo_model::onebot_traits::{SendSegment, MAX_RICH_TEXT_BYTES, MAX_SEND_SEGMENTS};
 use caligo_model::{
     Direction, EventSource, MsgEvent, NativeMessageId, SendTextRequest, SessionIdentity,
@@ -179,6 +180,34 @@ fn load_login_cache(account: &str, path: &Path) -> Option<LoginCacheFile> {
     valid_login_cache(account, &cache).then_some(cache)
 }
 
+/// Ephemeral bridge login snapshot. Memory only: never journaled or written
+/// to configuration/logs. QR base64 is cleared whenever the state leaves a
+/// pending phase or the owning bridge connection ends.
+#[derive(Default)]
+struct LoginRuntime {
+    scope: Option<QueryScope>,
+    snapshot: Option<LoginStateSnapshot>,
+    confirmed_seen: bool,
+    revoked: bool,
+    received_unix_ms: Option<u64>,
+}
+
+/// Clear the login snapshot when its bridge connection ends.
+struct BridgeLoginSession<'a> {
+    daemon: &'a Daemon,
+    epoch: u64,
+}
+
+impl Drop for BridgeLoginSession<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.daemon.login_state.lock() {
+            if state.scope.as_ref().is_some_and(|scope| scope.connection_epoch == self.epoch) {
+                *state = LoginRuntime::default();
+            }
+        }
+    }
+}
+
 /// 常驻 core(LAB 形态;计划 §7-D5)。
 pub struct Daemon {
     pub(crate) voice_media: Option<MediaTool>,
@@ -205,6 +234,7 @@ pub struct Daemon {
     query_broker: CapabilityBroker,
     login_cache: Mutex<Option<LoginCacheFile>>,
     login_cache_path: PathBuf,
+    login_state: Mutex<LoginRuntime>,
     image_uploads: Mutex<crate::image_upload::ImageUploadStore>,
     video_uploads: Mutex<crate::video_upload::VideoUploadStore>,
     file_uploads: Mutex<crate::file_upload::FileUploadStore>,
@@ -287,6 +317,7 @@ impl Daemon {
             query_broker: CapabilityBroker::default(),
             login_cache: Mutex::new(login_cache),
             login_cache_path,
+            login_state: Mutex::new(LoginRuntime::default()),
             image_uploads: Mutex::new(crate::image_upload::ImageUploadStore::default()),
             video_uploads: Mutex::new(crate::video_upload::VideoUploadStore::default()),
             file_uploads: Mutex::new(crate::file_upload::FileUploadStore::default()),
@@ -334,6 +365,132 @@ impl Daemon {
         if let Ok(bytes) = serde_json::to_vec(&cache) {
             let _ = std::fs::write(&self.login_cache_path, bytes);
         }
+    }
+
+    /// Latest ephemeral login snapshot for authenticated management/terminal
+    /// display. Absent after bridge disconnect, core stop, or before observer state.
+    pub fn login_state(&self) -> Option<(LoginStateSnapshot, u64)> {
+        if self.stop.load(Ordering::Relaxed) {
+            return None;
+        }
+        let state = self.login_state.lock().ok()?;
+        let snapshot = state.snapshot.clone()?;
+        snapshot.validate().ok()?;
+        Some((snapshot, state.received_unix_ms.unwrap_or(0)))
+    }
+
+    /// Apply one validated bridge login snapshot. Returns false for wrong-scope,
+    /// stale-revision or malformed messages (never adopted). A transition out of
+    /// a previously confirmed login feeds the existing revocation boundary:
+    /// account mismatch -> IdentityChanged; disconnect/logout/login failure ->
+    /// NetworkChanged. Pre-login states never revoke the active observation bind.
+    fn apply_bridge_login_state(
+        &self,
+        epoch: u64,
+        scope: QueryScope,
+        state: LoginStateSnapshot,
+    ) -> bool {
+        if scope.connection_epoch != epoch
+            || scope.account != self.config.account
+            || scope.validate().is_err()
+            || state.validate().is_err()
+        {
+            return false;
+        }
+        let reason = {
+            let Ok(mut runtime) = self.login_state.lock() else { return false; };
+            if runtime.scope.as_ref() != Some(&scope) {
+                *runtime = LoginRuntime {
+                    scope: Some(scope),
+                    snapshot: None,
+                    confirmed_seen: false,
+                    revoked: false,
+                    received_unix_ms: None,
+                };
+            }
+            if runtime
+                .snapshot
+                .as_ref()
+                .is_some_and(|previous| state.revision <= previous.revision)
+            {
+                return false;
+            }
+            let previous_phase = runtime.snapshot.as_ref().map(|previous| previous.phase);
+            if state.phase == LoginPhase::Confirmed {
+                runtime.confirmed_seen = true;
+                runtime.revoked = false;
+            }
+            let transitioned = previous_phase == Some(LoginPhase::Confirmed)
+                && state.phase != LoginPhase::Confirmed;
+            let reason = if !runtime.revoked
+                && runtime.confirmed_seen
+                && (transitioned
+                    || (state.phase == LoginPhase::Failed
+                        && matches!(
+                            state.detail,
+                            Some(LoginDetail::AccountMismatch | LoginDetail::InvalidIdentity)
+                        )))
+            {
+                match state.detail {
+                    Some(LoginDetail::AccountMismatch | LoginDetail::InvalidIdentity) => {
+                        Some(crate::runtime::RevokeReason::IdentityChanged)
+                    }
+                    Some(LoginDetail::Disconnected | LoginDetail::Logout | LoginDetail::LoginFailed)
+                        if transitioned =>
+                    {
+                        Some(crate::runtime::RevokeReason::NetworkChanged)
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if reason.is_some() {
+                runtime.revoked = true;
+            }
+            runtime.snapshot = Some(state);
+            runtime.received_unix_ms = Some(unix_ms_now());
+            reason
+        };
+        if let Some(reason) = reason {
+            if let Ok(mut actor) = self.actor.lock() {
+                let _ = actor.revoke_session(reason);
+            }
+        }
+        true
+    }
+
+    /// Request one explicit native QR refresh (`getQRCodePicture`) through the
+    /// connected bridge. Only the observed pre-login states are eligible; the
+    /// new image still arrives via `onQRCodeGetPicture`. Field-verified safe on
+    /// the fixed build (issue #40, 2026-12-26).
+    pub fn request_login_refresh(&self) -> Result<(), &'static str> {
+        if self.stop.load(Ordering::Relaxed) {
+            return Err("账号服务已停止");
+        }
+        let scope = {
+            let runtime = self.login_state.lock().map_err(|_| "登录状态不可用")?;
+            let snapshot = runtime.snapshot.as_ref().ok_or("登录状态尚未就绪")?;
+            if snapshot.phase == LoginPhase::Confirmed {
+                return Err("登录已确认，无需刷新二维码");
+            }
+            runtime.scope.clone().ok_or("登录状态尚未就绪")?
+        };
+        {
+            let actor = self.actor.lock().map_err(|_| "账号状态不可用")?;
+            let connection = actor.connection().ok_or("QQ 桥接尚未就绪")?;
+            if actor.phase() != caligo_model::Phase::Active
+                || connection.connection_epoch != scope.connection_epoch
+            {
+                return Err("QQ 桥接尚未就绪");
+            }
+        }
+        self.dispatch_out
+            .lock()
+            .map_err(|_| "派发队列不可用")?
+            .push(CoreToBridgeMsg::LoginRefresh { scope });
+        self.bridge_wake.store(true, Ordering::Relaxed);
+        Ok(())
     }
 
     /// (bridge, control) 管道名。前缀可以是短名(自动补 `\.\pipe\`)
@@ -1562,6 +1719,10 @@ impl Daemon {
             epoch,
             open: session_open.clone(),
         };
+        let _login_session = BridgeLoginSession {
+            daemon: self.as_ref(),
+            epoch,
+        };
         // 握手:版本 → 认证 → 角色 → 基线/账号/代次。
         let hello: BridgeMsg = stream.recv_json(&conn, &self.stop)?;
         let BridgeMsg::Hello {
@@ -1822,6 +1983,11 @@ impl Daemon {
                     };
                     *timeout_ms = remaining;
                 }
+                if let CoreToBridgeMsg::LoginRefresh { scope } = &m {
+                    if scope.connection_epoch != epoch {
+                        continue;
+                    }
+                }
                 send_json(&conn, &m)?;
             }
             match stream.recv_json::<BridgeMsg>(&conn, &recv_wake) {
@@ -1917,6 +2083,16 @@ impl Daemon {
                     } => {
                         self.query_broker
                             .complete(epoch, &request_id, &scope, outcome);
+                    }
+                    BridgeMsg::LoginState { scope, state } => {
+                        if !self.apply_bridge_login_state(epoch, scope, state) {
+                            send_json(
+                                &conn,
+                                &CoreToBridgeMsg::Reject {
+                                    reason: "invalid or stale login state".into(),
+                                },
+                            )?;
+                        }
                     }
                     BridgeMsg::NativeStarted { request_id } => {
                         let mut actor = self.actor.lock().unwrap();

@@ -478,6 +478,37 @@ fn route(
                 "status": "send_admission_closed",
             })))
         }
+        ("GET", "login") => {
+            let daemon = manager.daemon(account).map_err(|_| (409, "请先启动此账号"))?;
+            drop(manager);
+            let connection = connection_id(&daemon);
+            let login = daemon.login_state().map(|(snapshot, observed_unix_ms)| {
+                json!({
+                    "phase": snapshot.phase,
+                    "detail": snapshot.detail,
+                    "revision": snapshot.revision,
+                    "qr_png_base64": snapshot.qr_png_base64,
+                    "observed_unix_ms": observed_unix_ms,
+                })
+            });
+            Ok(success(json!({
+                "account": account.to_string(),
+                "connection_id": connection,
+                "login": login,
+            })))
+        }
+        ("POST", "login-refresh") => {
+            empty_body(body)?;
+            let daemon = manager.daemon(account).map_err(|_| (409, "请先启动此账号"))?;
+            drop(manager);
+            daemon
+                .request_login_refresh()
+                .map_err(|error| (409, error))?;
+            Ok(success(json!({
+                "account": account.to_string(),
+                "status": "refresh_requested",
+            })))
+        }
         ("GET", "messages") => {
             let daemon = manager.daemon(account).map_err(|_| (409, "请先启动此账号"))?;
             drop(manager);
@@ -570,7 +601,7 @@ fn reply(stream: &mut TcpStream, context: &Context, response: Response) -> io::R
         ""
     };
     let bytes = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; script-src 'nonce-{}'; style-src 'nonce-{}'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n{}\r\n{}",
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; script-src 'nonce-{}'; style-src 'nonce-{}'; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n{}\r\n{}",
         response.code, reason, response.mime, response.body.len(), context.nonce, context.nonce,
         challenge, response.body
     );

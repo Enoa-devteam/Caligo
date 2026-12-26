@@ -270,6 +270,30 @@ pub fn close_daemon_owner<A: crate::host_adapter::HostAdapter>(
 ) -> usize {
     resident.set_bridge_scope(None);
     resident.drain_queries();
+    if crate::login_observer::armed() {
+        match crate::login_observer::stop() {
+            Ok(output)
+                if output.starts_with("STOPPED")
+                    || output.starts_with("NOT_ARMED")
+                    || output.starts_with("ALREADY_STOPPED") =>
+            {
+                append_stage_simple(
+                    "login_observer_stop",
+                    true,
+                    if output.starts_with("STOPPED") { "stopped" } else { "not_armed" },
+                );
+            }
+            _ => {
+                quarantine_owner(Some(&OWNER_CLEANUP_FAILED));
+                append_stage_simple(
+                    "login_observer_stop",
+                    false,
+                    "listener removal unverified",
+                );
+                return 0;
+            }
+        }
+    }
     #[cfg(feature = "research")]
     let closed = if stop_driver::drains_results() {
         resident.close_for_result_drain()
@@ -1224,6 +1248,9 @@ impl crate::host_adapter::HostAdapter for QqOwnerAdapter {
                     append_stage_simple("listener_already", true, &s);
                     Ok(HostOpResult::ListenerAdded { token: 0 })
                 }
+                // Pre-login host: no live message session yet. The owner pump
+                // keeps retrying and the login observer covers the login window.
+                Ok(s) if s == "ERR:no live session" => Err(HostError::Native { code: 4 }),
                 Ok(s) => {
                     append_stage_simple("listener_err", false, &s);
                     Err(HostError::Native { code: 1 })
@@ -1472,6 +1499,10 @@ impl crate::host_adapter::HostAdapter for QqOwnerAdapter {
                 }
             }
         }
+    }
+
+    fn supports_login_observer(&self) -> bool {
+        true
     }
 
     fn query_capabilities(&self) -> &'static [caligo_model::capability::QueryCapability] {

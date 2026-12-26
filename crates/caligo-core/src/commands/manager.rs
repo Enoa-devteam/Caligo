@@ -410,6 +410,9 @@ struct TerminalLog {
     last_message: i32,
     initialized: bool,
     read_error: bool,
+    login_present: bool,
+    login_key: Option<(u64, String, Option<String>)>,
+    auto_verified_login: Option<(String, u64)>,
 }
 
 impl TerminalLog {
@@ -433,6 +436,9 @@ impl TerminalLog {
             last_message: 0,
             initialized: false,
             read_error: false,
+            login_present: false,
+            login_key: None,
+            auto_verified_login: None,
         }
     }
 
@@ -454,6 +460,68 @@ impl TerminalLog {
             match verify_login(daemon, &CTRL_STOP) {
                 Ok((_, nickname)) => eprintln!("QQ {} 登录已核验 · {}", self.account, nickname.escape_debug()),
                 Err(error) => eprintln!("{error}"),
+            }
+        }
+        // Login panel state is ephemeral; never print raw QR or identity payloads.
+        match daemon.login_state() {
+            Some((snapshot, _)) => {
+                self.login_present = true;
+                let phase = match snapshot.phase {
+                    caligo_model::login::LoginPhase::Connecting => "连接中",
+                    caligo_model::login::LoginPhase::WaitingQr => "等待二维码（请在官方 QQ 窗口或管理页查看）",
+                    caligo_model::login::LoginPhase::Scanned => "已扫描，请在手机 QQ 确认",
+                    caligo_model::login::LoginPhase::Confirmed => "已确认",
+                    caligo_model::login::LoginPhase::Expired => "过期",
+                    caligo_model::login::LoginPhase::Failed => "失败",
+                    caligo_model::login::LoginPhase::Offline => "离线",
+                };
+                let detail = match snapshot.detail {
+                    Some(caligo_model::login::LoginDetail::AccountMismatch) => "登录账号与所选账号不一致，未绑定",
+                    Some(caligo_model::login::LoginDetail::Disconnected) => "登录服务已断开",
+                    Some(caligo_model::login::LoginDetail::QrExpired) => "二维码已过期",
+                    Some(caligo_model::login::LoginDetail::QrSessionFailed) => "二维码会话失败",
+                    Some(caligo_model::login::LoginDetail::LoginFailed) => "登录失败",
+                    Some(caligo_model::login::LoginDetail::Logout) => "已退出登录",
+                    Some(caligo_model::login::LoginDetail::Connected) => "登录服务已连接",
+                    Some(caligo_model::login::LoginDetail::InvalidQrPicture) => "二维码数据无效",
+                    Some(caligo_model::login::LoginDetail::InvalidIdentity) => "登录身份无效",
+                    Some(caligo_model::login::LoginDetail::ListenerUnavailable) => "原生登录监听不可用",
+                    None => "",
+                };
+                let key = (snapshot.revision, phase.to_string(), snapshot.detail.map(|d| format!("{d:?}")));
+                if self.login_key.as_ref() != Some(&key) {
+                    if detail.is_empty() {
+                        eprintln!("QQ 登录状态：{phase}");
+                    } else {
+                        eprintln!("QQ 登录状态：{phase}（{detail}）");
+                    }
+                    self.login_key = Some(key);
+                }
+                if snapshot.phase == caligo_model::login::LoginPhase::Confirmed {
+                    let connection = connection_id(daemon).unwrap_or_default();
+                    if !connection.is_empty()
+                        && self.auto_verified_login.as_ref()
+                            != Some(&(connection.clone(), snapshot.revision))
+                    {
+                        self.auto_verified_login = Some((connection, snapshot.revision));
+                        match verify_login(daemon, &CTRL_STOP) {
+                            Ok((_, nickname)) => eprintln!(
+                                "QQ {} 登录已核验 · {}",
+                                self.account,
+                                nickname.escape_debug()
+                            ),
+                            Err(error) => eprintln!("{error}"),
+                        }
+                    }
+                }
+            }
+            None => {
+                if self.login_present {
+                    eprintln!("QQ 登录状态已清除（桥接已断开或账号已停止）");
+                }
+                self.login_present = false;
+                self.login_key = None;
+                self.auto_verified_login = None;
             }
         }
         let messages = match recent_messages(daemon) {

@@ -41,6 +41,18 @@ HTTP 组件的装配接口为 `ManagementHttpServer::start(ManagementHttpConfig,
 当前准入对象为精确固定的 QQ 9.9.36-53644。CLI 核验加载模块和进程创建时间，
 从唯一 Environment 扫描结果启动 bridge。管理页和终端负责启动所选核心服务。
 
+选中账号启动后，若已准入 bridge 的原生登录观察者收到 `NodeIKernelLoginService`
+回调，详情区显示 QQ 登录面板：连接中、等待二维码、已扫描、已确认、过期、失败、离线。
+二维码只通过已鉴权的 `GET /v1/accounts/{id}/login` 在内存中返回；过期、失败、离线、确认或
+桥接断开后清除，不写日志、账本、配置或仓库。2026-12-26 现场已验证：登录窗口 attach 后
+仅监听不会补发已存在的二维码；在确认无冲突后，页面在无二维码或过期/失败/离线时显示
+「刷新二维码」按钮，调用受控的 `POST /v1/accounts/{id}/login-refresh` 经 bridge owner pump
+执行一次 `getQRCodePicture()`，新二维码仍仅从 `onQRCodeGetPicture` 回调进入内存。
+不调用 `initConfig`/`connect` 或快速登录；二维码过期后页面回到「过期」并重新显示刷新按钮。
+状态到「已确认」表示 `onQRCodeLoginSucceed` 返回的账号已与配置账号核对一致；页面随后
+自动执行一次现有 `verify-login`（`LoginInfo` 核验），不匹配或未知身份不会绑定。
+终端只显示同样的状态行，不输出二维码原文。
+
 先完成当次 PE/backend 审计和实例核对。在启动账号前，将已准入 PID 写入 `expect_client_pid`。
 使用对应 `accounts.json` 条目的账号、管道前缀和私有 `<data_dir>/auth.token`。
 现场基线的 IPC 标识沿用 `qq-9.9.33-52230`，QQ 版本识别使用加载模块的精确哈希。
@@ -76,6 +88,8 @@ HTTP 组件的装配接口为 `ManagementHttpServer::start(ManagementHttpConfig,
 | `POST /v1/accounts/{id}/start` | 按当前 manager 配置启动真实 core daemon |
 | `POST /v1/accounts/{id}/stop` | 停止并 join 该账号的真实 core daemon |
 | `POST /v1/accounts/{id}/verify-login` | 查询当前桥接会话的 `LoginInfo`，验证账号并返回昵称与连接标记 |
+| `GET /v1/accounts/{id}/login` | 返回当前 bridge 的内存登录状态；仅等待/已扫描阶段可含二维码 base64；无 observer 状态时为 `null` |
+| `POST /v1/accounts/{id}/login-refresh` | 显式请求一次 `getQRCodePicture()`；仅当前已绑定 bridge、预登录状态且未确认时接受，新二维码仍经回调返回 |
 | `GET /v1/accounts/{id}/messages` | 返回启动中的该账号最近 100 条持久消息预览 |
 | `GET /v1/accounts/{id}/capabilities` | 当前 ACTION_REGISTRY 声明与 backend 状态 |
 | `POST /v1/shutdown` | 停止全部账号并设置管理 HTTP stop flag |
@@ -94,6 +108,7 @@ Host 必须精确匹配实际监听地址及端口。Origin 若存在，必须�
 头部上限 16 KiB、正文上限 256 KiB、读请求绝对期限 5 秒，同时最多 8 个 worker。
 达到 worker 上限时非阻塞尽力返回 503；停止标志可取消未读完的请求。
 响应禁止缓存并使用 CSP nonce、`frame-ancestors 'none'`、no-referrer 和 nosniff。
+CSP 仅额外允许 `img-src data:` 用于显示当前二维码图像，仍禁止外部资源与框架。
 
 ## 配置与状态证据
 

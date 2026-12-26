@@ -147,6 +147,11 @@ pub trait HostAdapter {
     fn drain_send_responses(&mut self) -> Vec<(String, SendOutcome)> {
         Vec::new()
     }
+    /// Whether this adapter owns the native login observer lifecycle. Fake/LAB
+    /// hosts keep the default false so worker wake timing stays unchanged.
+    fn supports_login_observer(&self) -> bool {
+        false
+    }
     /// Fixed query metadata advertised by this compiled adapter. This does not
     /// imply that a live wrapper service is currently available.
     fn query_capabilities(&self) -> &'static [QueryCapability] {

@@ -395,6 +395,13 @@ impl Drop for WorkerLease<'_> {
     }
 }
 
+#[derive(Default)]
+struct LoginBridgeState {
+    snapshot: Option<caligo_model::login::LoginStateSnapshot>,
+    observer_active: bool,
+    refresh_pending: bool,
+}
+
 pub struct Resident<A: HostAdapter> {
     /// 宿主 adapter(独立锁;锁序 adapter→core)。native 调用期间不持
     /// core 锁,内联回调可重入 core 面板(§7-P4)。
@@ -403,6 +410,7 @@ pub struct Resident<A: HostAdapter> {
     core: Mutex<Core<A>>,
     queries: Mutex<VecDeque<PendingQuery>>,
     query_results: Mutex<VecDeque<(String, QueryScope, QueryOutcome)>>,
+    login: Mutex<LoginBridgeState>,
 }
 
 impl<A: HostAdapter> Resident<A> {
@@ -420,6 +428,7 @@ impl<A: HostAdapter> Resident<A> {
             worker_state: std::sync::atomic::AtomicU8::new(0),
             queries: Mutex::new(VecDeque::new()),
             query_results: Mutex::new(VecDeque::new()),
+            login: Mutex::new(LoginBridgeState::default()),
             core: Mutex::new(Core {
                 _marker: core::marker::PhantomData,
                 state: ResidentState::Idle,
@@ -469,6 +478,73 @@ impl<A: HostAdapter> Resident<A> {
         c.token = token;
         c.state = ResidentState::Ready;
         Ok(token)
+    }
+
+    /// Whether the concrete adapter owns the native login observer lifecycle.
+    pub fn login_observer_capable(&self) -> bool {
+        self.adapter
+            .lock()
+            .map(|adapter| adapter.supports_login_observer())
+            .unwrap_or(false)
+    }
+
+    /// Publish the latest bounded native login state from the owner pump.
+    /// The snapshot stays in memory only; QR contents never enter a journal.
+    pub fn publish_login_state(&self, snapshot: caligo_model::login::LoginStateSnapshot) {
+        if let Ok(mut state) = self.login.lock() {
+            if state.snapshot.as_ref().map(|previous| previous.revision) != Some(snapshot.revision) {
+                state.refresh_pending = false;
+            }
+            state.snapshot = Some(snapshot);
+        }
+    }
+
+    /// Core -> bridge explicit user-triggered QR refresh request.
+    pub fn request_login_refresh(&self) {
+        if let Ok(mut state) = self.login.lock() {
+            state.refresh_pending = true;
+        }
+    }
+
+    pub fn take_login_refresh_request(&self) -> bool {
+        let Ok(mut state) = self.login.lock() else {
+            return false;
+        };
+        std::mem::take(&mut state.refresh_pending)
+    }
+
+    /// Current login snapshot for the bridge worker; absent until the owner
+    /// pump has armed and observed the login listener.
+    pub fn login_snapshot(&self) -> Option<caligo_model::login::LoginStateSnapshot> {
+        self.login.lock().ok()?.snapshot.clone()
+    }
+
+    pub fn set_login_observer_active(&self, active: bool) {
+        if let Ok(mut state) = self.login.lock() {
+            state.observer_active = active;
+        }
+    }
+
+    /// While waiting for QR/scan feedback the worker wakes the owner pump
+    /// more often than the 5s heartbeat; confirmed/terminal/login-lost states
+    /// return to the regular heartbeat rhythm.
+    pub fn login_fast_poll_needed(&self) -> bool {
+        let Ok(state) = self.login.lock() else { return false; };
+        if !state.observer_active && !state.refresh_pending {
+            return false;
+        }
+        if state.refresh_pending {
+            return true;
+        }
+        match state.snapshot.as_ref() {
+            None => true,
+            Some(snapshot) => matches!(
+                snapshot.phase,
+                caligo_model::login::LoginPhase::Connecting
+                    | caligo_model::login::LoginPhase::WaitingQr
+                    | caligo_model::login::LoginPhase::Scanned
+            ),
+        }
     }
 
     /// Read adapter capability metadata. This only reports compiled support.

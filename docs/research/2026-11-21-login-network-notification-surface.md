@@ -341,3 +341,96 @@ ProfileService 轮询，未知码只审计、不自动恢复），用 Node VM �
   - R2 网络状态通知撤权现场：issue #13
   - R3 身份切换现场（桌面 QQ 限制）：issue #14
 - feat-006–feat-010 也拆为独立 issue（#15–#19），避免单个 PR 过大；本 PR #12 保持 feat-005 已交付范围。
+
+### 6.22 Issue #40 原生登录 observer 与研究探针（离线，2026-12-26）
+
+- 研究探针：新增 research-only `login_probe`（bridge `uid_map_probe` 入口 mode 5/6 + CLI
+  `qq-entry --login-probe --uid-map-result <local-evidence.json> [--login-probe-account <uin>]
+  [--login-probe-request-qr]`），在新鲜预登录 QQ 主根上注册 `NodeIKernelLoginService` 的 JS Proxy
+  listener，记录有界方法表/arity、回调参数形状、顺序与可用 TID；不写二维码/身份原文。
+  停止时调用 `removeKernelLoginListener` 并检查停止后合成回调不改变状态；移除失败返回非零且不重试。
+  默认 observer 不调用 `initConfig`/`connect`/`getQRCodePicture`；`request-qr` 分支仅在显式 flag 下
+  于窗口内无二维码回调时调用一次 `getQRCodePicture()` 并记录返回值形状。
+  运行手册见 [scripts/login-probe/README.md](../../scripts/login-probe/README.md)。
+- 产品接线（默认构建）：bridge owner pump 在登录前/窗口阶段运行 `login_observer.js` 状态机，
+  经 `BridgeMsg::LoginState` 把内存快照交给 core；core 仅在内存保存并在 bridge 断开/停止时清除，
+  不写 journal/配置/日志。管理页 `GET /v1/accounts/{id}/login` 与登录面板显示连接中/等待二维码/
+  已扫描/已确认/过期/失败/离线；二维码仅在等待/已扫描阶段通过已鉴权端点返回，过期/失败/离线/
+  确认或断开后清除。`onQRCodeLoginSucceed` 先核对 uin 与配置账号、校验 uid 形状，不匹配/无效
+  时不绑定；确认后由页面/终端触发现有 `LoginInfo` 核验。已确认登录后的断开/失败/身份不符分别
+  映射现有 `NetworkChanged`/`IdentityChanged` 撤权输入，预登录状态不撤销观察绑定。
+- 离线验证：Node VM、bridge Rust 清洗、core daemon/worker 与 management HTTP 集成测试通过；
+  详见 [Issue #40 验收记录](../acceptance/2026-12-26-issue40-native-login-observer.md) 与 progress。
+- **现场剩余**：新 QQ 主根上真实 `onQRCodeGetPicture`/`onQRCodeLoginSucceed` 回调、二维码显示与
+  手机确认、`onLoginState` 参数语义、`onQRCodeSessionFailed` 过期码 `(1,3)` 复核、停止后行为及
+  `LoginInfo` 现场核验尚未执行；在上述现场证据闭合前不提升 issue #40 产品状态。
+
+### 6.23 Issue #40 现场结果（2026-12-26，固定 9.9.36-53644）
+
+- 准入：每次均核对固定 manifest/已加载 `QQNT.dll`/`major.node`/`wrapper.node` hash、PE/backend
+  审计与唯一 envscan；现场包在 ignored `local-evidence/issue40-login-probe-20261226-*` 与
+  `local-evidence/issue40-product-field-20261226*`，含 `metadata.private.json`、audit/envscan、
+  owner report 与有界结果；不写二维码/身份原文。
+- 方法表（research gen4，PID 20476）：`NodeIKernelLoginService` 为 function；静态 `get` 为
+  function（JS `.length=0`）；实例方法含 `addKernelLoginListener`/`removeKernelLoginListener`/
+  `getQRCodePicture`/`getLoginList`/`initConfig`/`connect`/`startPolling` 等，绑定层上报 `.length=0`；
+  `NodeIKernelLoginListener` 未导出，使用 JS Proxy 对象。
+- listener 返回值：`addKernelLoginListener(proxy)` 实际返回 `undefined`；`removeKernelLoginListener`
+  接收同一单参数（undefined）后移除成功，停止后合成回调探针 `stop_probe=pass`。早期按数字/字符串
+  ID 假设的 gen1/gen2 被拒绝后已修正并重新构建；代次消耗不重试。
+- 回调现场形状（gen3/gen4）：
+  - `onQRCodeSessionUserScaned`：参数 `[number 0, string(length≈153/154)]`；先于登录成功到达。
+  - `onLoginState`：数值 `0`、`1`、`3` 依次出现；语义未证实，仅作固定回调名审计，不据值映射离线/撤权。
+  - `onQRCodeLoginSucceed`：对象键 `account/mainAccount/uin/uid/nickName/gender/age/faceUrl`；
+    `uin` 与配置账号匹配，`uid` 为 `u_*` 形状；到达后核心状态进入 `confirmed`。
+  - `onLoginRecordUpdate`、`onQRCodeLoginPollingStarted` 在成功/刷新前后出现，均按固定审计记录。
+  - `onQRCodeGetPicture`：仅显式刷新时收到；键 `pngBase64QrcodeData/qrcodeUrl/expireTime/
+    pollTimeInterval`，PNG data-URI 含有效签名（现场样例 data-URI 长度 814、raw base64 792），
+    `qrcodeUrl` 为 https；未写原文。
+  - `onQRCodeSessionFailed`：现场真实二维码约 107 秒后过期，回调映射为 `expired/qr_expired` 并清 QR；
+    确认 `(errType=1, errCode=3)` 分类。
+  - `onLogoutSucceed`：**正常扫码登录成功后官方 headed shell 也会发出**，但主 QQ 窗口保持登录；
+    已从「离线/撤权」映射改为仅固定回调审计，不改变 `confirmed`，避免正常登录被误判离线。
+  - 所有现场回调均在 owner tid、顺序单调；未观察到 `onLoginFailed`/`onLoginDisConnected`/
+    `onLoginConnected` 真实样本，保留离线合同覆盖。
+- 显式刷新：登录窗口 attach 时二维码已存在，仅注册 listener 不会补发 `onQRCodeGetPicture`
+  （gen3）；显式调用 `getQRCodePicture()` 返回 boolean `true`，产生真实 `onQRCodeGetPicture`，
+  随后扫码确认/登录仍成功（gen4）。据此产品管理页增加用户触发的「刷新二维码」受控端点
+  （core→bridge `LoginRefresh`），默认不自动调用、不调用 `initConfig`/`connect`/快速登录。
+- 产品现场（gen2，PID 38500，product r5）：管理页显示 147×147 PNG 二维码（waiting_qr #2）→
+  真实约 106s 后过期（expired qr_expired #3，QR 清空、刷新按钮重现）→ 再次刷新 waiting_qr #4 →
+  扫码 scanned #5 → 确认 confirmed #6，D8 `listener_armed`，页面自动 `verify-login` 成功显示昵称；
+  管理页停止账号 + `qq-entry-stop` 后记录 `login_observer_stop stopped`/`shutdown`，QQ 存活、
+  bridge 保留；全程零 Caligo 发送，owner report/日志/配置/仓库不含二维码或管理凭据。
+- 证据边界：done criteria 1/2/4/5 现场通过；criterion 3 的过期、刷新、停止移除已现场，
+  `failed`/`disconnected` 真实回调未在现场独立触发，仅离线合同覆盖。
+
+### 6.24 Issue #40 剩余回调边界现场（2026-12-26，固定 9.9.36-53644）
+
+- 手机扫码后在手机端取消/拒绝登录（research gen6，PID 37532）：真实
+  `onQRCodeSessionFailed(1,5,"")`，映射 `failed/qr_session_failed` 并清 QR；随后官方 shell
+  自动 `onQRCodeLoginPollingStarted(120,2)` + `onQRCodeGetPicture`，状态回到 `waiting_qr`。
+  `failed_observed`，`stop_probe=pass`，零 Caligo 发送。
+- 主动方法实验（research gen7/8/9/11，一次性实例）：
+  - `connect()`：`getMsfStatus` 前后均 `1`，返回 `true`，捕获真实 `onLoginConnected`；
+  - `cancel()`：返回 `undefined`，status `1→1`，无回调；
+  - `destroy()`：返回 `undefined`，产生 `onLogoutSucceed` 审计事件，listener 仍可移除；
+  - `abortPolling()`：返回 `true`，产生真实 `onQRCodeSessionFailed(7,4,"")` →
+    `failed/qr_session_failed`；`failed_observed`，`stop_probe=pass`。
+- 官方退出登录与 `onLoginDisConnected`（research gen10，PID 19600，`-LogoutTest`）：
+  确认后 30 秒观察窗口 + 事件增量落盘；用户官方“退出登录”使 QQ 启动新 `QQ.exe --relaunch`
+  进程并结束旧进程，增量结果捕获 11 个回调（含过期自动刷新、扫码、确认、`onLogoutSucceed`），
+  未出现 `onLoginDisConnected`；旧进程退出导致最终 stop 无法执行（结果保留最近一次增量，
+  `status=running`，代次消耗不重试）。
+- 产品/research 栈会话网络切换尝试：
+  - 默认产品构建的 `qq-net-offline` 导出返回 `0x2`（research-only）；
+  - research 构建 `qq-net-offline` 记录 `network_toggle ok=false ERR:Error`：`session.offLine()`
+    0 参调用（既有研究 §6.8 已记固定构建断言需 1 参、参数语义未证，不盲试）；
+  - 操作者明确拒绝系统级断网，因此 `onLoginDisConnected` 仍未取得真实触发样本。
+- 当前未独立触发的回调：`onLoginFailed`（QR 失败路径实际走 `onQRCodeSessionFailed`）、
+  `onLoginDisConnected`（需真实断网或后续证明 `offLine()` 1 参语义）、`onLoginConnecting`；
+  `onLoginState` 仍只观察到 `0/1/3` 且保持审计-only。对应状态机/清理/撤权由离线 VM 与 core
+  集成测试覆盖。
+- 探针新增研究专用能力：`--login-probe-call`（`connect|cancel|abort-polling|msf-status|destroy`）
+  与 `--login-probe-logout-test`（确认后 30s linger + 增量落盘）；仅在 research 构建/显式参数下启用，
+  产品默认路径不调用。

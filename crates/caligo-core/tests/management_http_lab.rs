@@ -117,6 +117,7 @@ fn response(stream: &mut TcpStream) -> (u16, String) {
     let (headers, body) = text.split_once("\r\n\r\n").unwrap();
     assert!(headers.contains("Cache-Control: no-store"));
     assert!(headers.contains("frame-ancestors 'none'"));
+    assert!(headers.contains("img-src data:"));
     let code = headers.split_whitespace().nth(1).unwrap().parse().unwrap();
     (code, body.into())
 }
@@ -209,6 +210,161 @@ fn selected_account_logs_follow_durable_messages_and_login_verifies_actual_resul
     assert_eq!(lab.api("POST", &start, Some(&eq)).0, 200);
     assert_eq!(lab.api("GET", &messages, None).1, snapshot, "the log replays the account ledger");
     assert!(lab.api("GET", accounts, None).1["accounts"][0]["connection_id"].is_null());
+}
+
+#[test]
+fn login_state_endpoint_keeps_qr_ephemeral_and_feeds_revocation_boundary() {
+    use caligo_model::login::{LoginDetail, LoginPhase, LoginStateSnapshot};
+    const QR: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMQVDL+DwACFAFmBODefwAAAABJRU5ErkJggg==";
+    let lab = Lab::new();
+    let empty = json!({});
+    let start = "/v1/accounts/10001/start";
+    let login_path = "/v1/accounts/10001/login";
+    assert_eq!(lab.api("GET", login_path, None).0, 409);
+    assert_eq!(lab.api("POST", start, Some(&empty)).0, 200);
+    let daemon = lab.manager.lock().unwrap().daemon(10001).unwrap();
+    let mut bridge = BridgeClient::connect(
+        &daemon.pipe_names().0, &daemon.auth_token(), "management-login-lab", 1,
+        "10001", "offline-http-lab", 32, "2026-11-15T00:00:00Z",
+    ).unwrap();
+    let scope = QueryScope {
+        account: "10001".into(), host_nonce: 32, session_generation: 1,
+        connection_epoch: daemon.connection_epoch(),
+    };
+    let state = |revision, phase, detail, qr: Option<&str>| LoginStateSnapshot {
+        revision,
+        phase,
+        detail,
+        qr_png_base64: qr.map(str::to_owned),
+    };
+    let wait_login = |expected_revision: u64| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let (code, body) = lab.api("GET", login_path, None);
+            assert_eq!(code, 200);
+            if body["login"]["revision"] == expected_revision {
+                return body;
+            }
+            assert!(Instant::now() < deadline, "login state revision not observed: {body}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+
+    // A wrong-scope state is rejected and never adopted.
+    bridge.send(&BridgeMsg::LoginState {
+        scope: QueryScope { connection_epoch: scope.connection_epoch + 100, ..scope.clone() },
+        state: state(1, LoginPhase::WaitingQr, None, Some(QR)),
+    }).unwrap();
+    assert!(matches!(bridge.recv().unwrap(), CoreToBridgeMsg::Reject { .. }));
+    let (_, before) = lab.api("GET", login_path, None);
+    assert!(before["login"].is_null());
+
+    bridge.send(&BridgeMsg::LoginState {
+        scope: scope.clone(),
+        state: state(2, LoginPhase::WaitingQr, None, Some(QR)),
+    }).unwrap();
+    let waiting = wait_login(2);
+    assert_eq!(waiting["login"]["phase"], "waiting_qr");
+    assert_eq!(waiting["login"]["qr_png_base64"], QR);
+    // Manual refresh is forwarded only to the exact bound bridge scope.
+    assert_eq!(
+        lab.api("POST", "/v1/accounts/10001/login-refresh", Some(&empty)).0,
+        200
+    );
+    assert!(matches!(
+        bridge.recv().unwrap(),
+        CoreToBridgeMsg::LoginRefresh { scope: got } if got == scope
+    ));
+    // The QR never leaks through account/config endpoints.
+    let (_, accounts) = lab.api("GET", "/v1/accounts", None);
+    let (_, config) = lab.api("GET", "/v1/config", None);
+    assert!(!accounts.to_string().contains(QR));
+    assert!(!config.to_string().contains(QR));
+
+    bridge.send(&BridgeMsg::LoginState {
+        scope: scope.clone(),
+        state: state(3, LoginPhase::Scanned, None, Some(QR)),
+    }).unwrap();
+    let scanned = wait_login(3);
+    assert_eq!(scanned["login"]["phase"], "scanned");
+    assert_eq!(scanned["login"]["qr_png_base64"], QR);
+
+    // Account mismatch before confirmation fails without binding/revoking.
+    bridge.send(&BridgeMsg::LoginState {
+        scope: scope.clone(),
+        state: state(4, LoginPhase::Failed, Some(LoginDetail::AccountMismatch), None),
+    }).unwrap();
+    let failed = wait_login(4);
+    assert_eq!(failed["login"]["phase"], "failed");
+    assert_eq!(failed["login"]["detail"], "account_mismatch");
+    assert!(failed["login"]["qr_png_base64"].is_null());
+    assert_eq!(
+        lab.api("GET", "/v1/accounts", None).1["accounts"][0]["session_active"],
+        true
+    );
+
+    // New QR + expired clears the QR; then a confirmed login followed by a
+    // disconnect feeds the existing revocation boundary.
+    bridge.send(&BridgeMsg::LoginState {
+        scope: scope.clone(),
+        state: state(5, LoginPhase::WaitingQr, None, Some(QR)),
+    }).unwrap();
+    wait_login(5);
+    bridge.send(&BridgeMsg::LoginState {
+        scope: scope.clone(),
+        state: state(6, LoginPhase::Expired, Some(LoginDetail::QrExpired), None),
+    }).unwrap();
+    let expired = wait_login(6);
+    assert_eq!(expired["login"]["phase"], "expired");
+    assert!(expired["login"]["qr_png_base64"].is_null());
+
+    bridge.send(&BridgeMsg::LoginState {
+        scope: scope.clone(),
+        state: state(7, LoginPhase::WaitingQr, None, Some(QR)),
+    }).unwrap();
+    wait_login(7);
+    bridge.send(&BridgeMsg::LoginState {
+        scope: scope.clone(),
+        state: state(8, LoginPhase::Confirmed, None, None),
+    }).unwrap();
+    let confirmed = wait_login(8);
+    assert_eq!(confirmed["login"]["phase"], "confirmed");
+    assert!(confirmed["login"]["qr_png_base64"].is_null());
+    assert_eq!(
+        lab.api("POST", "/v1/accounts/10001/login-refresh", Some(&empty)).0,
+        409
+    );
+
+    bridge.send(&BridgeMsg::LoginState {
+        scope: scope.clone(),
+        state: state(9, LoginPhase::Offline, Some(LoginDetail::Disconnected), None),
+    }).unwrap();
+    let offline = wait_login(9);
+    assert_eq!(offline["login"]["phase"], "offline");
+    assert!(offline["login"]["qr_png_base64"].is_null());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let (_, accounts) = lab.api("GET", "/v1/accounts", None);
+        if accounts["accounts"][0]["connection_id"].is_null() {
+            assert_eq!(accounts["accounts"][0]["session_active"], false);
+            break;
+        }
+        assert!(Instant::now() < deadline, "confirmed->offline did not revoke: {accounts}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // Closing the bridge clears the in-memory login state.
+    drop(bridge);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let (_, body) = lab.api("GET", login_path, None);
+        if body["login"].is_null() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "bridge disconnect retained login state: {body}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(lab.api("POST", "/v1/accounts/10001/stop", Some(&empty)).0, 200);
 }
 
 #[cfg(feature = "research")]
@@ -715,8 +871,13 @@ fn static_ui_uses_real_routes_and_memory_only_credentials() {
         "accountPath('capabilities')",
         "accountPath('messages')",
         "accountPath('verify-login')",
+        "accountPath('login')",
         "id=\"save\"",
         "id=\"config\"",
+        "id=\"login-panel\"",
+        "id=\"login-qr\"",
+        "id=\"login-refresh\"",
+        "accountPath('login-refresh')",
         "Authorization: 'Bearer '+token",
         "textContent",
         "setInterval(() => void refresh()",

@@ -477,4 +477,5 @@ pub mod voice;
 pub mod video;
 pub mod file;
 pub mod image;
+pub mod login;
 pub mod png;

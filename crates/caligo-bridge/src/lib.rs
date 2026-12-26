@@ -57,6 +57,7 @@ pub mod g3_session;
 pub mod gate;
 pub mod host_adapter;
 pub mod intr;
+pub mod login_observer;
 pub mod native_abi;
 pub mod native_handle;
 pub mod native_msf;
@@ -74,6 +75,8 @@ mod query_diagnostics;
 mod receive_diagnostics;
 pub mod register;
 pub mod resident;
+#[cfg(feature = "research")]
+pub mod login_probe;
 #[cfg(feature = "research")]
 pub mod stop_observation;
 #[cfg(feature = "research")]
@@ -748,7 +751,11 @@ pub struct QqUidMapProbeCtx {
     pub timeout_ms: u32,
     /// 0 = GroupService round trip; 1 = GroupService surface only;
     /// 2 = exact-build ProfileService round trip; 3 = current-login probe;
-    /// 4 = current identity followed by one server-source profile refresh.
+    /// 4 = current identity followed by one server-source profile refresh;
+    /// 5 = bounded login listener probe; 6 = same with one explicit QR request;
+    /// 7 = connect; 8 = cancel; 9 = abort-polling; 10 = msf-status; 11 = destroy
+    /// (7-11 run after the explicit QR request for disposable field experiments);
+    /// 12 = logout observation with a 30s post-confirm linger.
     pub mode: u32,
 }
 
@@ -769,7 +776,7 @@ pub unsafe extern "system" fn caligo_qq_uid_map_probe(ctx: *mut QqUidMapProbeCtx
     }
     // SAFETY: loader supplies this fixed repr(C) context in target process memory.
     let view = unsafe { &*ctx };
-    if !matches!((view.mode, view.uin), (1 | 3 | 4, 0) | (0 | 2, 1..)) {
+    if !matches!((view.mode, view.uin), (1 | 3 | 4, 0) | (0 | 2, 1..) | (5..=12, _)) {
         return uid_map_probe::code::ERR_BAD_MODE;
     }
     if view.output_path == 0 {
@@ -785,6 +792,21 @@ pub unsafe extern "system" fn caligo_qq_uid_map_probe(ctx: *mut QqUidMapProbeCtx
         2 => uid_map_probe::run_profile(view.uin, output, view.timeout_ms),
         3 => uid_map_probe::run_current_login(output, view.timeout_ms),
         4 => uid_map_probe::run_current_profile_refresh(output, view.timeout_ms),
+        5..=12 => login_probe::run(
+            (view.uin != 0).then_some(view.uin),
+            view.mode != 5,
+            match view.mode {
+                7 => Some("connect"),
+                8 => Some("cancel"),
+                9 => Some("abort-polling"),
+                10 => Some("msf-status"),
+                11 => Some("destroy"),
+                _ => None,
+            },
+            if view.mode == 12 { 30_000 } else { 1_000 },
+            output,
+            view.timeout_ms,
+        ),
         _ => uid_map_probe::code::ERR_BAD_MODE,
     }
 }
@@ -1035,6 +1057,7 @@ pub unsafe extern "system" fn caligo_qq_daemon_client_start(cfg_json_ptr: *const
         ).is_err() { return c::ERR_BAD_CFG; }
     }
     let (etx, erx) = std::sync::mpsc::channel::<resident::OwnedEvent>();
+    let login_account = account.clone();
     // resident 初始化必须在 owner 线程执行(计划 §5.1:宿主 API 前的
     // owner 检查不是形式 —— 远程线程调用会被正确拒绝,D7-b 现场实证)。
     // 因此挂在 drain 钩子里,由 owner pump 的首次 tick 完成;失败即
@@ -1067,20 +1090,146 @@ pub unsafe extern "system" fn caligo_qq_daemon_client_start(cfg_json_ptr: *const
             }
             r.drain_queries();
             // owner 初始化:安静 QQ 的轮转点上下文条件可能暂不满足 —— 每次泵
-            // 重试直至成功;首次失败原因写阶段日志(不吞)。
+            // 重试直至成功;首次失败原因写阶段日志(不吞)。预登录阶段 D8 还没有
+            // live session,但登录观察者仍可工作,因此失败时不再提前返回。
             static OWNER_INIT: AtomicBool = AtomicBool::new(false);
+            static OWNER_INIT_RETRIES: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(0);
             if !OWNER_INIT.load(Ordering::Relaxed) {
                 match r.bootstrap() {
                     Ok(_) => {
                         OWNER_INIT.store(true, Ordering::Relaxed);
                     }
                     Err(e) => {
-                        qq_entry::append_stage_simple("owner_init_retry", false, &format!("{e:?}"));
-                        return 0;
+                        let n = OWNER_INIT_RETRIES.fetch_add(1, Ordering::Relaxed);
+                        if n % 20 == 0 {
+                            qq_entry::append_stage_simple("owner_init_retry", false, &format!("{e:?}"));
+                        }
                     }
                 }
             }
             let _ = r.drain();
+            // Native login observer runs on the owner pump even before D8 can
+            // arm (pre-login window). It only observes the existing headed QQ
+            // login service; it never calls initConfig/connect/getQRCodePicture.
+            {
+                static LOGIN_STARTED: AtomicBool = AtomicBool::new(false);
+                static LOGIN_START_FAILURES: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(0);
+                static LOGIN_POLL_FAILURES: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(0);
+                if !LOGIN_STARTED.load(Ordering::Acquire) {
+                    match crate::login_observer::start(
+                        crate::login_observer::LoginMode::Observer,
+                        Some(login_account.as_str()),
+                    ) {
+                        Ok(output) if output.starts_with("ARMED") || output.starts_with("ALREADY") => {
+                            LOGIN_STARTED.store(true, Ordering::Release);
+                            r.set_login_observer_active(true);
+                            qq_entry::append_stage_simple(
+                                "login_observer_start",
+                                true,
+                                if output.starts_with("ARMED") { "armed" } else { "already_armed" },
+                            );
+                        }
+                        Ok(output) => {
+                            let n = LOGIN_START_FAILURES.fetch_add(1, Ordering::Relaxed);
+                            if n % 20 == 0 {
+                                let label = if output.starts_with("ERR:login_service_missing") {
+                                    "login_service_missing"
+                                } else if output.starts_with("ERR:login_service_unavailable") {
+                                    "login_service_unavailable"
+                                } else if output.starts_with("ERR:listener_add") {
+                                    "listener_add_failed"
+                                } else if output.starts_with("ERR:listener_id_invalid") {
+                                    "listener_id_invalid"
+                                } else {
+                                    "start_failed"
+                                };
+                                qq_entry::append_stage_simple("login_observer_start", false, label);
+                            }
+                        }
+                        Err(crate::qq_v8::V8Error::NoCurrentContext) => {}
+                        Err(_) => {
+                            let n = LOGIN_START_FAILURES.fetch_add(1, Ordering::Relaxed);
+                            if n % 20 == 0 {
+                                qq_entry::append_stage_simple("login_observer_start", false, "v8_unavailable");
+                            }
+                        }
+                    }
+                }
+                if LOGIN_STARTED.load(Ordering::Acquire) {
+                    match crate::login_observer::poll_observer() {
+                        Ok(Some(update)) => {
+                            if !update.events.is_empty() || update.event_overflow {
+                                let mut detail = update.events.join(",");
+                                if update.event_overflow {
+                                    detail.push_str(",overflow");
+                                }
+                                qq_entry::append_stage_simple("login_event", true, &detail);
+                            }
+                            let snapshot = update.snapshot;
+                            let changed = r.login_snapshot().as_ref().map(|s| s.revision)
+                                != Some(snapshot.revision);
+                            if changed {
+                                let detail = match snapshot.detail {
+                                    Some(caligo_model::login::LoginDetail::AccountMismatch) => "account_mismatch",
+                                    Some(caligo_model::login::LoginDetail::Disconnected) => "disconnected",
+                                    Some(caligo_model::login::LoginDetail::QrExpired) => "qr_expired",
+                                    Some(caligo_model::login::LoginDetail::QrSessionFailed) => "qr_session_failed",
+                                    Some(caligo_model::login::LoginDetail::LoginFailed) => "login_failed",
+                                    Some(caligo_model::login::LoginDetail::Logout) => "logout",
+                                    Some(caligo_model::login::LoginDetail::Connected) => "connected",
+                                    Some(caligo_model::login::LoginDetail::InvalidQrPicture) => "invalid_qr_picture",
+                                    Some(caligo_model::login::LoginDetail::InvalidIdentity) => "invalid_identity",
+                                    Some(caligo_model::login::LoginDetail::ListenerUnavailable) => "listener_unavailable",
+                                    None => "none",
+                                };
+                                let phase = match snapshot.phase {
+                                    caligo_model::login::LoginPhase::Connecting => "connecting",
+                                    caligo_model::login::LoginPhase::WaitingQr => "waiting_qr",
+                                    caligo_model::login::LoginPhase::Scanned => "scanned",
+                                    caligo_model::login::LoginPhase::Confirmed => "confirmed",
+                                    caligo_model::login::LoginPhase::Expired => "expired",
+                                    caligo_model::login::LoginPhase::Failed => "failed",
+                                    caligo_model::login::LoginPhase::Offline => "offline",
+                                };
+                                qq_entry::append_stage_simple(
+                                    "login_state",
+                                    true,
+                                    &format!(
+                                        "phase={phase} detail={detail} revision={} qr={}",
+                                        snapshot.revision,
+                                        snapshot.qr_png_base64.is_some()
+                                    ),
+                                );
+                            }
+                            r.publish_login_state(snapshot);
+                        }
+                        Ok(None) => {}
+                        Err(crate::login_observer::LoginPollError::NoCurrentContext) => {}
+                        Err(error) => {
+                            let n = LOGIN_POLL_FAILURES.fetch_add(1, Ordering::Relaxed);
+                            if n % 20 == 0 {
+                                qq_entry::append_stage_simple("login_poll", false, error.label());
+                            }
+                        }
+                    }
+                    if r.take_login_refresh_request() {
+                        match crate::login_observer::request_qr() {
+                            Ok(output) if output.starts_with("REQUESTED:") => {
+                                qq_entry::append_stage_simple("login_refresh", true, "requested");
+                            }
+                            Ok(_) => {
+                                qq_entry::append_stage_simple("login_refresh", false, "not_requested");
+                            }
+                            Err(_) => {
+                                qq_entry::append_stage_simple("login_refresh", false, "no_context");
+                            }
+                        }
+                    }
+                }
+            }
             if notice_handoff.forward(&r, &tx).is_err() {
                 // Preserve the suffix and defer JS acknowledgement until handoff.
                 if notice_handoff.is_closed() {

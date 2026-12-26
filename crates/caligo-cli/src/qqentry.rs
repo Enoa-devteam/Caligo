@@ -40,6 +40,14 @@ struct QqEntryArgs {
     refresh_current_profile: bool,
     uid_map_result: Option<PathBuf>,
     uid_map_timeout_ms: u32,
+    /// One-shot research login listener probe (bounded, zero Caligo sends).
+    login_probe: bool,
+    login_probe_account: Option<u64>,
+    login_probe_request_qr: bool,
+    /// Research-only controlled native login-service call after QR refresh.
+    login_probe_call: Option<String>,
+    /// Research-only post-confirm linger for observing logout/disconnect.
+    login_probe_logout_test: bool,
 }
 
 fn parse_args(args: &[String]) -> Result<QqEntryArgs, String> {
@@ -110,6 +118,25 @@ fn parse_args(args: &[String]) -> Result<QqEntryArgs, String> {
             "--uid-map-timeout-ms" => {
                 a.uid_map_timeout_ms = next(&mut i).and_then(|s| s.parse().ok()).unwrap_or(60_000)
             }
+            "--login-probe" => a.login_probe = true,
+            "--login-probe-account" => {
+                let value = next(&mut i).ok_or("--login-probe-account requires a decimal UIN")?;
+                let account = value
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|account| *account > 0)
+                    .ok_or("--login-probe-account must be a positive decimal UIN")?;
+                a.login_probe_account = Some(account);
+            }
+            "--login-probe-request-qr" => a.login_probe_request_qr = true,
+            "--login-probe-logout-test" => a.login_probe_logout_test = true,
+            "--login-probe-call" => {
+                let value = next(&mut i).ok_or("--login-probe-call requires an operation")?;
+                if !matches!(value.as_str(), "connect" | "cancel" | "abort-polling" | "msf-status" | "destroy") {
+                    return Err("--login-probe-call must be connect|cancel|abort-polling|msf-status|destroy".into());
+                }
+                a.login_probe_call = Some(value);
+            }
             other => return Err(format!("未知参数: {other}")),
         }
         i += 1;
@@ -166,7 +193,7 @@ fn map_code(code: u32) -> QqEntryExit {
 
 fn usage() {
     eprintln!(
-        "正式托管：qq-entry --pid <n> --created-filetime <n> --bridge <dll> --manifest <json> --report <jsonl> --daemon-pipe <name> --daemon-auth-file <path> --daemon-account <uin> --confirm-designated-test-instance\n      全部正式查询/停止也需提供 --created-filetime。\n研究探针：qq-entry --pid <n> --bridge <dll> --manifest <json> --report <jsonl> --env <hex> [--wait-s n] --confirm-designated-test-instance\n      qq-entry [同上] --uid-map-uin <decimal> --uid-map-result <local-evidence.json> [--uid-map-profile-service] [--uid-map-timeout-ms n]\n      qq-entry [同上] --uid-map-surface-only --uid-map-result <local-evidence.json> [--uid-map-timeout-ms n]\n      qq-entry [同上] (--current-login | --refresh-current-profile) --uid-map-result <local-evidence.json> [--uid-map-timeout-ms n]\n      qq-entry-stop --pid <n> --bridge <dll> --manifest <json> --report <jsonl> [--wait-ms n] --confirm-designated-test-instance\n      research-only: qq-entry-stop [同上，须 --created-filetime] --stop-observe-ms <1..5000> --wait-ms <observe+250..30000>"
+        "正式托管：qq-entry --pid <n> --created-filetime <n> --bridge <dll> --manifest <json> --report <jsonl> --daemon-pipe <name> --daemon-auth-file <path> --daemon-account <uin> --confirm-designated-test-instance\n      全部正式查询/停止也需提供 --created-filetime。\n研究探针：qq-entry --pid <n> --bridge <dll> --manifest <json> --report <jsonl> --env <hex> [--wait-s n] --confirm-designated-test-instance\n      qq-entry [同上] --uid-map-uin <decimal> --uid-map-result <local-evidence.json> [--uid-map-profile-service] [--uid-map-timeout-ms n]\n      qq-entry [同上] --uid-map-surface-only --uid-map-result <local-evidence.json> [--uid-map-timeout-ms n]\n      qq-entry [同上] (--current-login | --refresh-current-profile) --uid-map-result <local-evidence.json> [--uid-map-timeout-ms n]\n      qq-entry [同上] --login-probe --uid-map-result <local-evidence.json> [--login-probe-account <uin>] [--login-probe-request-qr] [--uid-map-timeout-ms window]\n qq-entry [同上] --login-probe --login-probe-request-qr --login-probe-call <connect|cancel|abort-polling|msf-status|destroy> --uid-map-result <local-evidence.json> [--login-probe-account <uin>] [--uid-map-timeout-ms window]\n qq-entry [同上] --login-probe --login-probe-logout-test --uid-map-result <local-evidence.json> [--login-probe-account <uin>] [--uid-map-timeout-ms window]\n      qq-entry-stop --pid <n> --bridge <dll> --manifest <json> --report <jsonl> [--wait-ms n] --confirm-designated-test-instance\n      research-only: qq-entry-stop [同上，须 --created-filetime] --stop-observe-ms <1..5000> --wait-ms <observe+250..30000>"
     );
 }
 
@@ -176,6 +203,13 @@ enum UidMapRequest {
     RoundTrip { uin: u64, output: PathBuf },
     SurfaceOnly { output: PathBuf },
     CurrentLogin { output: PathBuf, refresh: bool },
+    LoginProbe {
+        output: PathBuf,
+        expected_account: Option<u64>,
+        request_qr: bool,
+        call: Option<String>,
+        logout_test: bool,
+    },
 }
 
 /// 公共前置:研究门控 + 必填参数 + 门 1(manifest)+ 门 2(实例确认)。
@@ -213,7 +247,13 @@ fn gates(
         }
     }
     let diagnostic = a.uid_map_uin.is_some() || a.uid_map_surface_only || a.uid_map_profile_service
-        || a.current_login || a.refresh_current_profile || a.uid_map_result.is_some();
+        || a.current_login || a.refresh_current_profile || a.uid_map_result.is_some()
+        || a.login_probe || a.login_probe_account.is_some() || a.login_probe_request_qr
+        || a.login_probe_call.is_some() || a.login_probe_logout_test;
+    if diagnostic && !caligo_bridge::gate::research_enabled() {
+        eprintln!("{}", caligo_bridge::gate::DISABLED_NOTICE);
+        return Err(ExitCode::from(3));
+    }
     let daemon_options = a.daemon_pipe.is_some() || a.daemon_auth.is_some()
         || a.daemon_auth_file.is_some() || a.daemon_account.is_some() || a.daemon_generation.is_some();
     if (managed && (diagnostic || a.env.is_some()))
@@ -249,11 +289,35 @@ fn gates(
         }
         a.daemon_auth = token;
     }
-    if !need_env && (a.uid_map_surface_only || a.uid_map_profile_service || a.current_login || a.refresh_current_profile) {
-        eprintln!("[uid-map] surface-only, current-login, profile-refresh and ProfileService modes require qq-entry");
+    if !need_env && (a.uid_map_surface_only || a.uid_map_profile_service || a.current_login || a.refresh_current_profile || a.login_probe) {
+        eprintln!("[uid-map] surface-only, current-login, profile-refresh, ProfileService and login-probe modes require qq-entry");
         return Err(ExitCode::FAILURE);
     }
-    let uid_map_mode_valid = if need_env {
+    if (a.login_probe_account.is_some()
+        || a.login_probe_request_qr
+        || a.login_probe_call.is_some()
+        || a.login_probe_logout_test)
+        && !a.login_probe
+    {
+        eprintln!("[login-probe] --login-probe-account/--login-probe-request-qr/--login-probe-call/--login-probe-logout-test require --login-probe");
+        return Err(ExitCode::FAILURE);
+    }
+    if a.login_probe_call.is_some() && a.login_probe_logout_test {
+        eprintln!("[login-probe] --login-probe-call and --login-probe-logout-test are mutually exclusive");
+        return Err(ExitCode::FAILURE);
+    }
+    if a.login_probe_call.is_some() && !a.login_probe_request_qr {
+        eprintln!("[login-probe] --login-probe-call requires --login-probe-request-qr for a disposable QR experiment");
+        return Err(ExitCode::FAILURE);
+    }
+    let uid_map_mode_valid = if a.login_probe {
+        a.uid_map_uin.is_none()
+            && !a.uid_map_surface_only
+            && !a.uid_map_profile_service
+            && !a.current_login
+            && !a.refresh_current_profile
+            && a.uid_map_result.is_some()
+    } else if need_env {
         matches!(
             (
                 a.uid_map_uin.is_some(),
@@ -271,18 +335,18 @@ fn gates(
     };
     if !uid_map_mode_valid || (a.uid_map_profile_service && a.uid_map_uin.is_none())
         || (a.current_login && a.refresh_current_profile) {
-        eprintln!("[uid-map] 请选择单个 --uid-map-uin、--uid-map-surface-only、--current-login 或 --refresh-current-profile，并提供 --uid-map-result");
+        eprintln!("[uid-map] 请选择单个 --uid-map-uin、--uid-map-surface-only、--current-login、--refresh-current-profile 或 --login-probe，并提供 --uid-map-result");
         return Err(ExitCode::FAILURE);
     }
     if need_env && a.uid_map_uin == Some(0) {
         eprintln!("[uid-map] round-trip UIN 必须大于零");
         return Err(ExitCode::FAILURE);
     }
-    if (a.uid_map_uin.is_some() || a.uid_map_surface_only || a.current_login || a.refresh_current_profile)
+    if (a.uid_map_uin.is_some() || a.uid_map_surface_only || a.current_login || a.refresh_current_profile || a.login_probe)
         && (a.daemon_pipe.is_some() || a.daemon_auth.is_some()
             || a.daemon_auth_file.is_some() || a.daemon_generation.is_some() || a.daemon_account.is_some())
     {
-        eprintln!("[uid-map] 一次性 UID-map 探针不能与 daemon hook 共用 owner pump");
+        eprintln!("[uid-map] 一次性探针不能与 daemon hook 共用 owner pump");
         return Err(ExitCode::FAILURE);
     }
     if !(1_000..=180_000).contains(&a.uid_map_timeout_ms) {
@@ -568,6 +632,50 @@ fn print_current_login_summary(path: &Path, expected_pid: u32, refresh: bool) ->
             && result.get("listener_registration").and_then(|v| v.as_str()) == Some("remove_returned")))
 }
 
+#[cfg(feature = "research")]
+fn print_login_probe_summary(path: &Path, expected_pid: u32) -> bool {
+    let Ok(bytes) = std::fs::read(path) else {
+        eprintln!("[login-probe] result file missing: {}", path.display());
+        return false;
+    };
+    if bytes.len() > 512 * 1024 {
+        eprintln!("[login-probe] result file exceeds bounded summary size");
+        return false;
+    }
+    let Ok(result) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        eprintln!("[login-probe] result file is not valid JSON");
+        return false;
+    };
+    let status = result.get("status").and_then(|v| v.as_str()).unwrap_or("unknown");
+    let listener_start = result.get("listener_start").and_then(|v| v.as_str()).unwrap_or("unknown");
+    let stop_ok = result.pointer("/stop/ok").and_then(|v| v.as_bool()).unwrap_or(false);
+    let stop_result = result.get("stop").and_then(|v| v.get("result"))
+        .and_then(|v| v.as_str()).unwrap_or("unknown");
+    let phase = result.pointer("/state/phase").and_then(|v| v.as_str()).unwrap_or("unknown");
+    let detail = result.pointer("/state/detail").and_then(|v| v.as_str()).unwrap_or("none");
+    let qr_seen = result.pointer("/state/qr_seen").and_then(|v| v.as_bool()).unwrap_or(false);
+    let events = result.get("events").and_then(|v| v.as_array()).map_or(0, Vec::len);
+    let overflow = result.get("event_overflow").and_then(|v| v.as_bool()).unwrap_or(true);
+    let thread_observer = result.get("thread_observer").and_then(|v| v.as_bool()).unwrap_or(false);
+    let method_count = result
+        .pointer("/surface/instance_methods")
+        .and_then(|v| v.as_object())
+        .map_or(0, |methods| methods.len());
+    let raw_safe = result.get("raw_qr_written").and_then(|v| v.as_bool()) == Some(false)
+        && result.get("raw_identity_written").and_then(|v| v.as_bool()) == Some(false)
+        && result.get("raw_chat_text_written").and_then(|v| v.as_bool()) == Some(false);
+    let pid_matches = result.get("pid").and_then(|v| v.as_u64()) == Some(u64::from(expected_pid));
+    println!(
+        "[login-probe] status={status} listener_start={listener_start} phase={phase} detail={detail} qr_seen={qr_seen} events={events} overflow={overflow} methods={method_count} thread_observer={thread_observer} stop_ok={stop_ok} stop_result={stop_result} pid_matches={pid_matches} raw_safe={raw_safe}"
+    );
+    println!("[login-probe] bounded report kept local at {}", path.display());
+    matches!(listener_start, "armed" | "already_armed")
+        && stop_ok
+        && raw_safe
+        && pid_matches
+        && result.get("schema").and_then(|v| v.as_u64()) == Some(1)
+}
+
 fn verify_managed_bridge(bridge: &Path) -> Result<(), String> {
     if !bridge.file_name().is_some_and(|name| name.eq_ignore_ascii_case("caligo_bridge.dll")) {
         return Err("正式接入需要发布包中的 caligo_bridge.dll".into());
@@ -621,7 +729,11 @@ pub fn cmd_qq_entry(args: &[String]) -> ExitCode {
         Err(c) => return c,
     };
     #[cfg(feature = "research")]
-    if extra.uid_map_profile_service || extra.current_login || extra.refresh_current_profile {
+    if extra.uid_map_profile_service
+        || extra.current_login
+        || extra.refresh_current_profile
+        || extra.login_probe
+    {
         let manifest = extra
             .manifest
             .as_deref()
@@ -633,28 +745,48 @@ pub fn cmd_qq_entry(args: &[String]) -> ExitCode {
         println!("[uid-map-profile] exact loaded-module hashes verified");
     }
     #[cfg(feature = "research")]
-    let uid_map = match (
-        extra.uid_map_uin,
-        extra.uid_map_surface_only,
-        extra.uid_map_result.as_deref(),
-    ) {
-        (Some(uin), false, Some(path)) => match prepare_uid_map_result(path) {
-            Ok(output) => Some(UidMapRequest::RoundTrip { uin, output }),
+    let uid_map = if extra.login_probe {
+        let path = extra
+            .uid_map_result
+            .as_deref()
+            .expect("login-probe result path checked by gates");
+        match prepare_uid_map_result(path) {
+            Ok(output) => Some(UidMapRequest::LoginProbe {
+                output,
+                    expected_account: extra.login_probe_account,
+                    request_qr: extra.login_probe_request_qr,
+                    call: extra.login_probe_call.clone(),
+                    logout_test: extra.login_probe_logout_test,
+                }),
             Err(e) => {
-                eprintln!("[uid-map] {e}");
+                eprintln!("[login-probe] {e}");
                 return ExitCode::FAILURE;
             }
-        },
-        (None, _, Some(path)) => match prepare_uid_map_result(path) {
-            Ok(output) if extra.current_login || extra.refresh_current_profile =>
-                Some(UidMapRequest::CurrentLogin { output, refresh: extra.refresh_current_profile }),
-            Ok(output) => Some(UidMapRequest::SurfaceOnly { output }),
-            Err(e) => {
-                eprintln!("[uid-map-surface] {e}");
-                return ExitCode::FAILURE;
-            }
-        },
-        _ => None,
+        }
+    } else {
+        match (
+            extra.uid_map_uin,
+            extra.uid_map_surface_only,
+            extra.uid_map_result.as_deref(),
+        ) {
+            (Some(uin), false, Some(path)) => match prepare_uid_map_result(path) {
+                Ok(output) => Some(UidMapRequest::RoundTrip { uin, output }),
+                Err(e) => {
+                    eprintln!("[uid-map] {e}");
+                    return ExitCode::FAILURE;
+                }
+            },
+            (None, _, Some(path)) => match prepare_uid_map_result(path) {
+                Ok(output) if extra.current_login || extra.refresh_current_profile =>
+                    Some(UidMapRequest::CurrentLogin { output, refresh: extra.refresh_current_profile }),
+                Ok(output) => Some(UidMapRequest::SurfaceOnly { output }),
+                Err(e) => {
+                    eprintln!("[uid-map-surface] {e}");
+                    return ExitCode::FAILURE;
+                }
+            },
+            _ => None,
+        }
     };
     println!("[qq-entry] QQNT 基址解析 …");
     let module_bases = match winutil::module_bases_in(pid) {
@@ -756,6 +888,19 @@ pub fn cmd_qq_entry(args: &[String]) -> ExitCode {
             }
             UidMapRequest::SurfaceOnly { output } => (0, 1, output),
             UidMapRequest::CurrentLogin { output, refresh } => (0, if refresh { 4 } else { 3 }, output),
+            UidMapRequest::LoginProbe { output, expected_account, request_qr, call, logout_test } => {
+                let mode = if logout_test { 12 } else { match call.as_deref() {
+                    Some("connect") => 7,
+                    Some("cancel") => 8,
+                    Some("abort-polling") => 9,
+                    Some("msf-status") => 10,
+                    Some("destroy") => 11,
+                    None if request_qr => 6,
+                    None => 5,
+                    Some(_) => return ExitCode::from(2),
+                } };
+                (expected_account.unwrap_or(0), mode, output)
+            }
         };
         let query = unsafe {
             remote_uid_map_probe(
@@ -782,9 +927,15 @@ pub fn cmd_qq_entry(args: &[String]) -> ExitCode {
             match mode {
                 1 => print_uid_map_surface_summary(&output, pid),
                 3 | 4 => print_current_login_summary(&output, pid, mode == 4),
+                5..=12 => print_login_probe_summary(&output, pid),
                 _ => print_uid_map_summary(&output),
             }
         } else {
+            if (5..=12).contains(&mode) {
+                // A failed probe still writes its bounded local result before
+                // returning; print the summary so the failure label is visible.
+                let _ = print_login_probe_summary(&output, pid);
+            }
             false
         };
         let shutdown = unsafe { remote_shutdown(pid, remote_base, 10_000, extra.created_filetime, None) };

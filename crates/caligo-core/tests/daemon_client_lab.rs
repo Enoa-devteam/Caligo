@@ -365,6 +365,80 @@ fn reconnect_then_hello_then_clean_stop_without_bootstrap() {
 }
 
 #[test]
+fn worker_pushes_ephemeral_login_state_revisions() {
+    use caligo_model::login::{LoginDetail, LoginPhase, LoginStateSnapshot};
+
+    const QR: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMQVDL+DwACFAFmBODefwAAAABJRU5ErkJggg==";
+    let _g = TEST_SERIAL.lock().unwrap();
+    let prefix = unique_prefix("login-state");
+    let (daemon, make_runner) = start_daemon(&prefix);
+    let auth = daemon.auth_token().to_string();
+    let runner = make_runner();
+    let resident = Arc::new(Resident::new(LabHost, ResidentLimits::default()));
+    resident.publish_login_state(LoginStateSnapshot {
+        revision: 2,
+        phase: LoginPhase::WaitingQr,
+        detail: None,
+        qr_png_base64: Some(QR.into()),
+    });
+    let stop = Arc::new(AtomicBool::new(false));
+    let cfg = worker_config(&prefix, &auth);
+    let worker_resident = resident.clone();
+    let worker_stop = stop.clone();
+    let worker = std::thread::spawn(move || {
+        run_worker(cfg, worker_resident, &wake_false, _rx_placeholder(), _ev_placeholder(), worker_stop)
+    });
+    let wait_state = |expected: u64, phase: LoginPhase, qr: bool| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some((state, _)) = daemon.login_state() {
+                if state.revision == expected
+                    && state.phase == phase
+                    && state.qr_png_base64.is_some() == qr
+                {
+                    return state;
+                }
+            }
+            assert!(Instant::now() < deadline, "login state revision {expected} not observed");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let waiting = wait_state(2, LoginPhase::WaitingQr, true);
+    assert_eq!(waiting.qr_png_base64.as_deref(), Some(QR));
+    daemon.request_login_refresh().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !resident.take_login_refresh_request() {
+        assert!(Instant::now() < deadline, "login refresh was not forwarded to resident");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    resident.publish_login_state(LoginStateSnapshot {
+        revision: 3,
+        phase: LoginPhase::Expired,
+        detail: Some(LoginDetail::QrExpired),
+        qr_png_base64: None,
+    });
+    wait_state(3, LoginPhase::Expired, false);
+    let control_name = pipe_names_from_prefix(&prefix).1;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut control = loop {
+        match ControlClient::connect(&control_name, &auth, "login-state-lab") {
+            Ok(control) => break control,
+            Err(_) => {
+                assert!(Instant::now() < deadline, "control did not connect");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    };
+    assert!(matches!(
+        control.request(caligo_core::ipc::ControlMsg::Stop {}).unwrap(),
+        CoreToControlMsg::Stopped { .. }
+    ));
+    let (_, exit) = worker.join().unwrap();
+    assert_eq!(exit, WorkerExit::CoreStopped);
+    runner.join().unwrap().unwrap();
+}
+
+#[test]
 fn dispatch_roundtrip_through_real_worker() {
     let _g = TEST_SERIAL.lock().unwrap();
     let prefix = unique_prefix("dispatch");
