@@ -130,6 +130,12 @@ pub enum CoreToBridgeMsg {
         timeout_ms: u64,
         query: HostQuery,
     },
+    /// Explicit user-triggered QR refresh after the observer was field-verified
+    /// safe on the exact build. `getQRCodePicture()` runs on the bridge owner
+    /// pump; the new QR still arrives only through `onQRCodeGetPicture`.
+    LoginRefresh {
+        scope: QueryScope,
+    },
     HealthAck {},
     EventAck {
         event_seq: u64,
@@ -175,6 +181,11 @@ pub enum BridgeMsg {
     /// 接收事件上报(core 持久化成功 = EventAck 依据)。
     Event {
         event: EventPayload,
+    },
+    /// Ephemeral native login state (QR/status). Never journaled or persisted.
+    LoginState {
+        scope: QueryScope,
+        state: crate::login::LoginStateSnapshot,
     },
     /// bridge 确认已进入 native 调用(执行侧受理后才可发送 —— C5)。
     NativeStarted {
@@ -305,6 +316,29 @@ mod tests {
     }
 
     /// v3 Hello 完整字段可解码。
+    #[test]
+    fn login_state_roundtrips_with_fixed_scope() {
+        let state = crate::login::LoginStateSnapshot {
+            revision: 3,
+            phase: crate::login::LoginPhase::WaitingQr,
+            detail: None,
+            qr_png_base64: Some(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMQVDL+DwACFAFmBODefwAAAABJRU5ErkJggg=="
+                    .into(),
+            ),
+        };
+        let scope = QueryScope {
+            account: "10001".into(),
+            host_nonce: 7,
+            session_generation: 1,
+            connection_epoch: 2,
+        };
+        let msg = BridgeMsg::LoginState { scope: scope.clone(), state: state.clone() };
+        let bytes = serde_json::to_vec(&msg).unwrap();
+        let decoded: BridgeMsg = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(decoded, msg);
+    }
+
     #[test]
     fn v3_hello_with_host_identity_decodes() {
         let v3 = r#"{"t":"hello","d":{

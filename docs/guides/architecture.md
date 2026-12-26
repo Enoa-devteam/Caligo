@@ -43,6 +43,21 @@
 `QqOwnerAdapter` 与 `Resident` 之间的缝是共用部分，但两条路线的原生对象、回调与未知合同不同，证据不可互换；
 适用关系见 [feat-005 路线适用性](../acceptance/2026-11-21-feat-005-scope.md)。
 
+## 原生登录观察（observer）
+
+预登录或登录窗口阶段，bridge owner pump 通过 [login_observer.rs](../../crates/caligo-bridge/src/login_observer.rs)
+在 `NodeIKernelLoginService` 上注册 Proxy listener，状态机由 `login_observer.js` 维护；
+默认只观察，不调用 `initConfig`/`connect`/`getQRCodePicture`。现场验证显式刷新无冲突后，
+管理端点可经 core -> `CoreToBridgeMsg::LoginRefresh` -> worker/resident -> owner pump 请求一次
+`getQRCodePicture()`；新二维码仍只通过 `onQRCodeGetPicture` 回调进入内存，不自动刷新或快速登录。
+状态经 [resident](../../crates/caligo-bridge/src/resident.rs) 与 worker 以新增的
+`BridgeMsg::LoginState` 上行，[daemon](../../crates/caligo-core/src/daemon.rs) 仅在内存保存并
+在连接断开时清除，不写 journal/日志/配置。二维码只在「等待/已扫描」阶段存在，
+通过已鉴权的管理端点返回；登录确认后按现有 `LoginInfo` 核验流程绑定。
+`onQRCodeLoginSucceed` 的账号核对失败不绑定；已确认登录后的断开/失败按既有撤权边界输入，
+未知回调只记有界审计，不自动重连或重发。2026-12-26 现场观察到正常扫码登录后官方 shell 也会发出
+`onLogoutSucceed`（主窗口仍保持登录），因此该回调只做固定审计，不转换为离线或撤权输入。
+
 现场验收范围查 progress 和对应台账。
 `Queued`、`NativeStarted`、`BusinessAccepted` 与带稳定身份的业务成功是不同证据。
 consumer、会话、core 状态和 OneBot 输出都要分别核对，不能凭某个类型名推断端到端语义。

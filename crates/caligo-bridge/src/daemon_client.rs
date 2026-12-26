@@ -1026,12 +1026,40 @@ fn session_loop<A: crate::host_adapter::HostAdapter>(
             return SessionEnd::Broken;
         }
     }
+    // Initial owner tick: arm the native login observer without waiting for
+    // the first 5s heartbeat. LAB/fake adapters keep the old wake schedule.
+    if resident.login_observer_capable() {
+        wake();
+    }
 
+    let mut sent_login_revision: Option<u64> = None;
+    let mut last_login_wake = Instant::now();
     loop {
         if stop.load(Ordering::Relaxed) {
             return SessionEnd::LocalStop;
         }
         c.publish(); // 实时计数(导出侧快照取证)
+        // Native login state is ephemeral: send on revision change and resend
+        // the current snapshot on each new connection (replay-safe).
+        if let Some(state) = resident.login_snapshot() {
+            if sent_login_revision != Some(state.revision) {
+                if send_json(
+                    conn,
+                    &BridgeMsg::LoginState { scope: query_scope.clone(), state: state.clone() },
+                )
+                .is_err()
+                {
+                    return SessionEnd::Broken;
+                }
+                sent_login_revision = Some(state.revision);
+            }
+        }
+        if resident.login_fast_poll_needed()
+            && last_login_wake.elapsed() >= Duration::from_millis(300)
+        {
+            wake();
+            last_login_wake = Instant::now();
+        }
         // 0) 待提交补交(resident 就绪后)。
         let plen = pending.len();
         for _ in 0..plen {
@@ -1449,6 +1477,13 @@ fn session_loop<A: crate::host_adapter::HostAdapter>(
             }) => {
                 if let Some(notice) = take_acked_result(result_outbox, &request_id, terminal, connection_epoch, notice_id) {
                     resident.ack_retained_notice(&crate::resident::RetainedNotice { notice_id, notice });
+                }
+                heartbeat_misses = 0;
+            }
+            Ok(CoreToBridgeMsg::LoginRefresh { scope }) => {
+                if scope == query_scope && scope.connection_epoch == connection_epoch {
+                    resident.request_login_refresh();
+                    wake();
                 }
                 heartbeat_misses = 0;
             }

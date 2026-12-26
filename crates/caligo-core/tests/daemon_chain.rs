@@ -285,7 +285,8 @@ fn spawn_bridge_agent(
                     | CoreToBridgeMsg::HelloAck { .. }
                     | CoreToBridgeMsg::EventAck { .. }
                     | CoreToBridgeMsg::NativeStartedAck { .. }
-                    | CoreToBridgeMsg::SendResultAck { .. },
+                    | CoreToBridgeMsg::SendResultAck { .. }
+                    | CoreToBridgeMsg::LoginRefresh { .. },
                 ) => {}
                 Err(caligo_core::daemon::SessionError::Transport(
                     caligo_core::transport::TransportError::TimedOut,

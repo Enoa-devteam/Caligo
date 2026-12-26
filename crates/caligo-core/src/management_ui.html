@@ -65,6 +65,10 @@ label { display: block; margin-bottom: 6px; font-weight: 600; }
 #feedback { margin-bottom: 14px; color: #fca9a4; }
 #feedback.good { color: #a6dfc2; }
 #log-status { min-height: 1.6em; overflow-wrap: anywhere; }
+.login-panel { margin-bottom: 18px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+.login-panel .hint { margin-top: 4px; overflow-wrap: anywhere; }
+.login-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.login-qr { display: block; width: min(240px, 100%); height: auto; margin-top: 10px; padding: 8px; border-radius: 12px; background: #fff; image-rendering: pixelated; }
 details { margin-top: 18px; grid-column: 1 / -1; }
 summary { padding: 14px 20px; cursor: pointer; color: var(--muted); }
 details .body { padding-top: 0; }
@@ -121,6 +125,14 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
       </div>
     </div>
     <div class="body">
+      <div id="login-panel" class="login-panel" hidden>
+        <div class="login-head">
+          <p id="login-state" class="state"></p>
+          <button id="login-refresh" type="button" hidden>刷新二维码</button>
+        </div>
+        <p id="login-detail" class="hint"></p>
+        <img id="login-qr" class="login-qr" alt="QQ 登录二维码" hidden>
+      </div>
       <p id="log-status" class="hint" role="status">选择一个 QQ 账号以开始。</p>
       <ol id="messages" aria-label="最近的消息"></ol>
     </div>
@@ -153,6 +165,20 @@ let viewRevision = 0;
 let refreshing = false;
 let renderedAccounts = '';
 let renderedMessages = '';
+let loginView;
+let qrSource = '';
+let loginVerifyKey = '';
+let loginVerifyError = '';
+let loginVerifyAttempts = 0;
+let loginVerifyNextAt = 0;
+let loginAutoVerifying = false;
+const loginPhases = {connecting: '连接中', waiting_qr: '等待二维码', scanned: '已扫描',
+  confirmed: '已确认', expired: '过期', failed: '失败', offline: '离线'};
+const loginDetails = {connected: '登录服务已连接', disconnected: '登录服务已断开',
+  qr_expired: '二维码已过期，请在官方 QQ 登录窗口刷新', qr_session_failed: '二维码会话失败',
+  login_failed: '登录失败', account_mismatch: '登录账号与所选账号不一致，未绑定',
+  invalid_qr_picture: '二维码数据无效', invalid_identity: '登录身份无效',
+  logout: '已退出登录', listener_unavailable: '原生登录监听不可用'};
 const logStatus = message => {
   if (byId('log-status').textContent !== message) byId('log-status').textContent = message;
 };
@@ -177,6 +203,90 @@ async function api(path, method = 'GET', body, raw = false) {
 
 const selectedAccount = () => accounts.find(account => account.account === selected);
 const accountPath = (operation, account = selected) => '/v1/accounts/' + encodeURIComponent(account) + '/' + operation;
+
+function clearLogin() {
+  loginView = undefined;
+  qrSource = '';
+  loginVerifyKey = '';
+  loginVerifyError = '';
+  loginVerifyAttempts = 0;
+  loginVerifyNextAt = 0;
+  loginAutoVerifying = false;
+  byId('login-panel').hidden = true;
+  byId('login-state').textContent = '';
+  byId('login-detail').textContent = '';
+  byId('login-refresh').hidden = true;
+  const image = byId('login-qr');
+  image.hidden = true;
+  image.removeAttribute('src');
+}
+
+function renderLogin(view) {
+  const login = view?.login;
+  if (!login) {
+    clearLogin();
+    return;
+  }
+  byId('login-panel').hidden = false;
+  byId('login-state').textContent = 'QQ 登录：' + (loginPhases[login.phase] || '未知状态') +
+    (login.revision ? ' · #' + login.revision : '');
+  let detail = login.detail ? (loginDetails[login.detail] || login.detail) : '';
+  const confirmedKey = view.connection_id + ':' + login.revision;
+  if (login.phase === 'confirmed') {
+    if (verification?.account === view.account && verification.connection_id === view.connection_id) {
+      detail = '登录已核验 · ' + verification.nickname;
+    } else if (loginVerifyKey === confirmedKey && loginVerifyAttempts >= 3 && loginVerifyError) {
+      detail = '登录已确认 · 核验失败：' + loginVerifyError;
+    } else {
+      detail = '登录已确认 · 正在核验 QQ 登录…';
+    }
+  }
+  byId('login-detail').textContent = detail;
+  byId('login-refresh').hidden = !!login.qr_png_base64 ||
+    !['connecting', 'expired', 'failed', 'offline'].includes(login.phase);
+  const image = byId('login-qr');
+  if (login.qr_png_base64) {
+    if (qrSource !== login.qr_png_base64) {
+      qrSource = login.qr_png_base64;
+      image.src = 'data:image/png;base64,' + login.qr_png_base64;
+    }
+    image.hidden = false;
+  } else {
+    qrSource = '';
+    image.hidden = true;
+    image.removeAttribute('src');
+  }
+}
+
+async function maybeAutoVerify(view) {
+  const login = view?.login;
+  if (!login || login.phase !== 'confirmed' || !view.connection_id) return;
+  if (verification?.account === view.account && verification.connection_id === view.connection_id) return;
+  const key = view.connection_id + ':' + login.revision;
+  if (loginVerifyKey !== key) {
+    loginVerifyKey = key;
+    loginVerifyError = '';
+    loginVerifyAttempts = 0;
+    loginVerifyNextAt = 0;
+  }
+  if (loginAutoVerifying || loginVerifyAttempts >= 3 || Date.now() < loginVerifyNextAt) return;
+  loginAutoVerifying = true;
+  try {
+    const result = await api(accountPath('verify-login', view.account), 'POST', '{}');
+    if (result.account === view.account && result.connection_id === view.connection_id) {
+      verification = result;
+      loginVerifyError = '';
+    }
+  } catch (error) {
+    loginVerifyAttempts++;
+    loginVerifyError = error.message;
+    loginVerifyNextAt = Date.now() + 1500;
+  } finally {
+    loginAutoVerifying = false;
+  }
+  if (loginView?.login) renderLogin(loginView);
+  renderAccounts();
+}
 
 function accountState(account) {
   if (!account.running) return '已停止';
@@ -236,6 +346,7 @@ function select(account) {
   byId('capabilities').textContent = '';
   feedback('');
   clearMessages();
+  clearLogin();
   logStatus('正在读取消息日志…');
 }
 
@@ -277,9 +388,22 @@ async function refresh() {
         account.connection_id === verification.connection_id)) verification = undefined;
     if (selected && !selectedAccount()) select('');
     renderAccounts();
-    if (!selectedAccount()?.running) return;
+    if (!selectedAccount()?.running) {
+      clearLogin();
+      return;
+    }
     const logs = await api(accountPath('messages'));
     if (revision === viewRevision && logs.account === selected) renderMessages(logs.messages);
+    try {
+      const login = await api(accountPath('login'));
+      if (revision === viewRevision && login.account === selected) {
+        loginView = login;
+        renderLogin(login);
+        void maybeAutoVerify(login);
+      }
+    } catch {
+      if (revision === viewRevision) clearLogin();
+    }
   } catch (error) {
     if (revision === viewRevision) {
       verification = undefined;
@@ -300,6 +424,7 @@ function showWorkspace(connected) {
 function lockPage() {
   token = '';
   select('');
+  clearLogin();
   verification = undefined;
   accounts = [];
   byId('credential').value = '';
@@ -356,9 +481,15 @@ byId('start').onclick = () => run(async () => {
 byId('stop').onclick = () => run(async () => {
   await api(accountPath('stop'), 'POST', '{}');
   clearMessages();
+  clearLogin();
   if (verification?.account === selected) verification = undefined;
   accounts = (await api('/v1/accounts')).accounts;
   feedback('账号服务已停止。', true);
+});
+byId('login-refresh').onclick = () => run(async () => {
+  if (!selected) throw new Error('请先选择一个账号。');
+  await api(accountPath('login-refresh'), 'POST', '{}');
+  feedback('已请求刷新 QQ 登录二维码，请稍候。', true);
 });
 byId('verify').onclick = () => run(async () => {
   verification = undefined;

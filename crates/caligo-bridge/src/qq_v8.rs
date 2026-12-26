@@ -2592,10 +2592,42 @@ pub fn listener_session() -> Option<String> {
     D8_SESSION.lock().ok()?.clone()
 }
 
+/// Research-only: install the exact-build TID getter used by login callback
+/// observations. Failure is a fixed observability fallback, never an admission.
+#[cfg(feature = "research")]
+pub(crate) fn install_login_thread_observer() -> bool {
+    let Some(syms) = symbols() else { return false; };
+    // SAFETY: owner-thread call; callback_threads installs only into the
+    // exact admitted V8 runtime and pins the already-loaded bridge module.
+    unsafe { callback_threads::install(&syms, isolate_addr()) }
+}
+
 /// 注册监听器(D8_START_JS)。返回 "ARMED sid=.. lidRet=N" / "ALREADY .." / "ERR:.."。
 pub fn start_listener() -> Result<String, V8Error> {
     start_listener_with_voice(None, None)
 }
+
+const D8_SESSION_CHECK_JS: &str = r"
+(function () {
+  try {
+    var q = process._linkedBinding('QQNT');
+    var S = q.NodeIQQNTWrapperSession;
+    for (var i = 0; i < 10; i++) {
+      try {
+        var ls = S.getNTWrapperSession('nt_' + i);
+        if (ls && typeof ls === 'object') {
+          var sid = ls.getSessionId();
+          if (sid && String(sid) !== '0') {
+            var ms = ls.getMsgService();
+            if (ms && ms.sendMsg) return 'LIVE';
+          }
+        }
+      } catch (e) {}
+    }
+    return 'NO_LIVE';
+  } catch (e) { return 'ERR'; }
+})()
+";
 
 pub(crate) fn start_listener_with_voice(
     account: Option<&str>,
@@ -2604,6 +2636,16 @@ pub(crate) fn start_listener_with_voice(
     let Some(syms) = symbols() else {
         return Err(V8Error::NoCurrentContext);
     };
+    if account.is_some() {
+        // Pre-login connections intentionally retry D8. Probe the cheap live
+        // session predicate first so callback_threads::install and its pinned
+        // V8 functions are only created once a real session exists.
+        match unsafe { exec_script(&syms, isolate_addr(), D8_SESSION_CHECK_JS) }? {
+            value if value == "LIVE" => {}
+            value if value == "NO_LIVE" => return Ok("ERR:no live session".into()),
+            _ => return Ok("ERR:no live session".into()),
+        }
+    }
     #[cfg(feature = "research")]
     let observers_ready = account.is_some() && unsafe { callback_threads::install(&syms, isolate_addr()) };
     #[cfg(not(feature = "research"))]

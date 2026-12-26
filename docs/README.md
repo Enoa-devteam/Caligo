@@ -62,6 +62,7 @@
 - 事故收尾与恢复：[recovery-notes](research/recovery-notes.md)、[K4 incident-register](research/k4-incident-register.md)。
 - 身份失效：[identity-invalidation-observations](research/identity-invalidation-observations.md)。
 - 当前换号/重连边界：[登录会话撤权验收合同](acceptance/2026-11-14-session-revocation.md)。
+- 原生登录 observer 与 issue #40：[监听、二维码与管理页](acceptance/2026-12-26-issue40-native-login-observer.md)；2026-12-26 现场已验证监听、显式刷新、二维码过期/刷新、手机取消失败 `(1,5)`、`abortPolling` 失败 `(7,4)`、`connect()` 触发 `onLoginConnected`、扫码确认、自动 `LoginInfo` 核验与停止移除；`onLoginFailed`/`onLoginDisConnected`/`onLoginConnecting` 真实回调仍待独立现场样本。
 
 ## 入口、线程与寿命研究
 
