@@ -68,12 +68,16 @@ impl Lab {
         }
     }
     fn raw(&self, request: &str) -> (u16, String) {
+        let (code, _, body) = self.raw_parts(request);
+        (code, body)
+    }
+    fn raw_parts(&self, request: &str) -> (u16, String, String) {
         let mut stream = TcpStream::connect(self.server.local_addr()).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(20)))
             .unwrap();
         stream.write_all(request.as_bytes()).unwrap();
-        response(&mut stream)
+        response_parts(&mut stream)
     }
     fn request(&self, method: &str, path: &str, body: Option<&str>) -> (u16, String) {
         let payload = body.unwrap_or("");
@@ -93,6 +97,10 @@ impl Drop for Lab {
     }
 }
 fn response(stream: &mut TcpStream) -> (u16, String) {
+    let (code, _, body) = response_parts(stream);
+    (code, body)
+}
+fn response_parts(stream: &mut TcpStream) -> (u16, String, String) {
     let mut bytes = Vec::new();
     loop {
         if let Some(index) = bytes.windows(4).position(|part| part == b"\r\n\r\n") {
@@ -119,7 +127,7 @@ fn response(stream: &mut TcpStream) -> (u16, String) {
     assert!(headers.contains("frame-ancestors 'none'"));
     assert!(headers.contains("img-src data:"));
     let code = headers.split_whitespace().nth(1).unwrap().parse().unwrap();
-    (code, body.into())
+    (code, headers.into(), body.into())
 }
 
 #[test]
@@ -204,12 +212,20 @@ fn selected_account_logs_follow_durable_messages_and_login_verifies_actual_resul
     assert_eq!(code, 200);
     assert_eq!(verified["nickname"], "合成 QQ");
     assert_eq!(verified["connection_id"], lab.api("GET", accounts, None).1["accounts"][0]["connection_id"]);
+    let verified_view = lab.api("GET", accounts, None).1;
+    assert_eq!(verified_view["accounts"][0]["verified"], true);
+    assert_eq!(verified_view["accounts"][0]["verified_nickname"], "合成 QQ");
     drop(host.join().unwrap());
     assert_eq!(lab.api("POST", &stop, Some(&eq)).0, 200);
+    let stopped_view = lab.api("GET", accounts, None).1;
+    assert_eq!(stopped_view["accounts"][0]["verified"], false);
+    assert!(stopped_view["accounts"][0]["verified_nickname"].is_null());
     assert_eq!(lab.api("GET", &messages, None).0, 409);
     assert_eq!(lab.api("POST", &start, Some(&eq)).0, 200);
     assert_eq!(lab.api("GET", &messages, None).1, snapshot, "the log replays the account ledger");
-    assert!(lab.api("GET", accounts, None).1["accounts"][0]["connection_id"].is_null());
+    let restarted_view = lab.api("GET", accounts, None).1;
+    assert!(restarted_view["accounts"][0]["connection_id"].is_null());
+    assert_eq!(restarted_view["accounts"][0]["verified"], false);
 }
 
 #[test]
@@ -266,6 +282,9 @@ fn login_state_endpoint_keeps_qr_ephemeral_and_feeds_revocation_boundary() {
     let waiting = wait_login(2);
     assert_eq!(waiting["login"]["phase"], "waiting_qr");
     assert_eq!(waiting["login"]["qr_png_base64"], QR);
+    let (_, listed) = lab.api("GET", "/v1/accounts", None);
+    assert_eq!(listed["accounts"][0]["login"]["phase"], "waiting_qr");
+    assert!(listed["accounts"][0]["login"].get("qr_png_base64").is_none());
     // Manual refresh is forwarded only to the exact bound bridge scope.
     assert_eq!(
         lab.api("POST", "/v1/accounts/10001/login-refresh", Some(&empty)).0,
@@ -856,35 +875,74 @@ fn auth_origin_host_query_and_write_contracts_are_enforced() {
 #[test]
 fn static_ui_uses_real_routes_and_memory_only_credentials() {
     let lab = Lab::new();
-    let (code, ui) = lab.raw(&format!(
-        "GET / HTTP/1.1\r\nHost: {}\r\n\r\n",
-        lab.server.local_addr()
-    ));
+    let address = lab.server.local_addr();
+    let (code, headers, html) = lab.raw_parts(&format!("GET / HTTP/1.1\r\nHost: {address}\r\n\r\n"));
     assert_eq!(code, 200);
+    assert!(headers.to_ascii_lowercase().contains("content-type: text/html"));
+    assert!(headers.contains("script-src 'self'"));
+    assert!(headers.contains("style-src 'self'"));
     for expected in [
-        "fetch(path, options)",
-        "/v1/accounts",
+        "<title>Caligo 控制台</title>",
+        "/assets/app.css",
+        "/assets/js/app.js",
+        "id=\"auth-form\"",
+        "id=\"credential\"",
+        "id=\"shell\"",
+        "id=\"view-root\"",
+    ] {
+        assert!(html.contains(expected), "missing page anchor: {expected}");
+    }
+    let assets = [
+        ("/assets/app.css", "text/css"),
+        ("/assets/js/api.js", "text/javascript"),
+        ("/assets/js/ui.js", "text/javascript"),
+        ("/assets/js/store.js", "text/javascript"),
+        ("/assets/js/app.js", "text/javascript"),
+        ("/assets/js/views/overview.js", "text/javascript"),
+        ("/assets/js/views/accounts.js", "text/javascript"),
+        ("/assets/js/views/messages.js", "text/javascript"),
+        ("/assets/js/views/capabilities.js", "text/javascript"),
+        ("/assets/js/views/settings.js", "text/javascript"),
+        ("/assets/js/views/system.js", "text/javascript"),
+    ];
+    let mut combined = html;
+    for (path, mime) in assets {
+        let (code, headers, body) = lab.raw_parts(&format!(
+            "GET {path} HTTP/1.1\r\nHost: {address}\r\n\r\n"
+        ));
+        assert_eq!(code, 200, "asset failed: {path}");
+        assert!(
+            headers.to_ascii_lowercase().contains(&format!("content-type: {mime}")),
+            "unexpected content type for {path}: {headers}"
+        );
+        assert!(!body.is_empty(), "empty asset: {path}");
+        combined.push_str(&body);
+    }
+    for expected in [
+        "fetch(path, requestOptions)",
+        "Authorization: 'Bearer '+token",
+        "/v1/overview",
         "/v1/config",
         "/v1/shutdown",
-        "accountPath('start')",
-        "accountPath('stop')",
-        "accountPath('capabilities')",
-        "accountPath('messages')",
-        "accountPath('verify-login')",
-        "accountPath('login')",
-        "id=\"save\"",
-        "id=\"config\"",
-        "id=\"login-panel\"",
-        "id=\"login-qr\"",
-        "id=\"login-refresh\"",
-        "accountPath('login-refresh')",
-        "Authorization: 'Bearer '+token",
+        "accountPath('start'",
+        "accountPath('stop'",
+        "accountPath('capabilities'",
+        "accountPath('messages'",
+        "accountPath('verify-login'",
+        "accountPath('login'",
+        "accountPath('login-refresh'",
+        "accountPath('actions'",
         "textContent",
-        "setInterval(() => void refresh()",
+        "setInterval(() =>",
+        "login-panel",
+        "login-qr",
+        "login-refresh",
+        "id: 'config'",
+        "id: 'save'",
     ] {
         assert!(
-            ui.contains(expected),
-            "missing UI control or fetch route: {expected}"
+            combined.contains(expected),
+            "missing UI control, route, or safety primitive: {expected}"
         );
     }
     for forbidden in [
@@ -897,11 +955,25 @@ fn static_ui_uses_real_routes_and_memory_only_credentials() {
         "__NONCE__",
     ] {
         assert!(
-            !ui.contains(forbidden),
+            !combined.contains(forbidden),
             "unexpected UI content: {forbidden}"
         );
     }
-    assert!(!ui.contains(&lab.root.to_string_lossy().to_string()));
+    assert!(!combined.contains(&lab.root.to_string_lossy().to_string()));
+    // Only allowlisted GET assets are public; unknown asset names still require auth.
+    assert_eq!(
+        lab.raw(&format!("GET /assets/js/missing.js HTTP/1.1\r\nHost: {address}\r\n\r\n")).0,
+        401
+    );
+    assert_eq!(lab.request("GET", "/assets/js/missing.js", None).0, 404);
+    // Cross-origin and wrong-host asset reads are still rejected before serving static files.
+    assert_eq!(
+        lab.raw(&format!(
+            "GET /assets/app.css HTTP/1.1\r\nHost: {address}\r\nOrigin: https://evil.example\r\n\r\n"
+        ))
+        .0,
+        403
+    );
 }
 
 #[test]
@@ -953,4 +1025,216 @@ fn authenticated_shutdown_joins_accounts_and_signals_binary_owner() {
     assert!(lab.server.stop_flag().load(Ordering::Acquire));
     lab.server.shutdown().unwrap();
     assert!(lab.manager.lock().unwrap().running_accounts().is_empty());
+}
+
+fn send_projected_event(
+    bridge: &mut BridgeClient,
+    seq: u64,
+    kind: &str,
+    peer: &str,
+    sender: &str,
+    native_id: &str,
+    real_id: i32,
+    text: &str,
+    time: i64,
+    nickname: &str,
+) {
+    let peer_id: u64 = peer.parse().unwrap();
+    let sender_id: u64 = sender.parse().unwrap();
+    bridge
+        .send(&BridgeMsg::Event {
+            event: EventPayload {
+                event_seq: seq,
+                session_generation: 1,
+                session: json!({"account":"10001","kind":kind,"peer":peer}),
+                direction: "incoming".into(),
+                sender: sender.into(),
+                native_id: native_id.into(),
+                text: text.into(),
+                platform_time: Some(time as u64),
+                wrapper_message: None,
+                onebot_projection: Some(caligo_model::OneBotMessageProjection {
+                    peer_id,
+                    sender_user_id: sender_id,
+                    real_id,
+                    time: time as i32,
+                    sender_nickname: Some(nickname.into()),
+                    sub_type: Some(if kind == "group" { "normal" } else { "friend" }.into()),
+                    font: Some(0),
+                }),
+                observed_at_unix_ms: (time as u64) * 1000,
+                source: "recv".into(),
+            },
+        })
+        .unwrap();
+    assert!(matches!(
+        bridge.recv().unwrap(),
+        CoreToBridgeMsg::EventAck { suppressed: false, .. }
+    ));
+}
+
+#[test]
+fn overview_and_message_query_follow_the_durable_ledger() {
+    let lab = Lab::new();
+    let empty = json!({});
+    assert_eq!(lab.api("POST", "/v1/accounts/10001/start", Some(&empty)).0, 200);
+    let (overview_code, overview_raw) = lab.request("GET", "/v1/overview", None);
+    assert_eq!(overview_code, 200);
+    assert!(!overview_raw.contains(TOKEN));
+    assert!(!overview_raw.contains(&lab.root.to_string_lossy().to_string()));
+    assert!(!overview_raw.contains("auth.token"));
+    let overview: Value = serde_json::from_str(&overview_raw).unwrap();
+    assert_eq!(overview["server"]["name"], "Caligo");
+    assert_eq!(overview["server"]["api_version"], 1);
+    assert_eq!(overview["server"]["loopback_only"], true);
+    assert_eq!(overview["server"]["account_limit"], 128);
+    assert_eq!(overview["summary"], json!({"accounts":2,"running":1,"connected":0,"verified":0}));
+    assert_eq!(overview["recent_messages"], json!([]));
+
+    let daemon = lab.manager.lock().unwrap().daemon(10001).unwrap();
+    let mut bridge = BridgeClient::connect(
+        &daemon.pipe_names().0, &daemon.auth_token(), "management-overview-lab", 1,
+        "10001", "offline-http-lab", 48, "2026-11-15T00:00:00Z",
+    ).unwrap();
+    send_projected_event(&mut bridge, 1, "group", "20001", "9007199254740993", "m1", 1, "alpha hello", 1700000001, "甲");
+    send_projected_event(&mut bridge, 2, "group", "20001", "9007199254740993", "m2", 2, "beta world", 1700000002, "甲");
+    send_projected_event(&mut bridge, 3, "private", "20002", "20002", "m3", 3, "gamma alpha", 1700000003, "乙");
+
+    let (code, raw) = lab.request("GET", "/v1/overview", None);
+    assert_eq!(code, 200);
+    assert!(!raw.contains(TOKEN));
+    assert!(!raw.contains(&lab.root.to_string_lossy().to_string()));
+    assert!(!raw.contains("qr_png_base64"));
+    let overview: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(overview["summary"], json!({"accounts":2,"running":1,"connected":1,"verified":0}));
+    let recent = overview["recent_messages"].as_array().unwrap();
+    assert_eq!(recent.len(), 3);
+    assert_eq!(recent[0]["message_id"], 3);
+    assert_eq!(recent[0]["preview"], "gamma alpha");
+    assert_eq!(recent[0]["account"], "10001");
+    assert_eq!(recent[1]["message_id"], 2);
+    assert_eq!(recent[2]["message_id"], 1);
+    assert_eq!(overview["accounts"][0]["account"], "10001");
+    assert_eq!(overview["accounts"][0]["running"], true);
+    assert_eq!(overview["accounts"][0]["session_active"], true);
+    assert_eq!(overview["accounts"][0]["verified"], false);
+
+    let detail = lab.api("GET", "/v1/accounts/10001", None);
+    assert_eq!(detail.0, 200);
+    assert_eq!(detail.1["spec"]["account"], 10001);
+    assert_eq!(detail.1["spec"]["data_dir"], "account-10001");
+    assert!(detail.1["account"].get("connection_id").unwrap().is_string());
+    assert_eq!(lab.api("GET", "/v1/accounts/10002", None).0, 200);
+
+    let query = "/v1/accounts/10001/messages/query";
+    let (code, page) = lab.api("POST", query, Some(&json!({})));
+    assert_eq!(code, 200, "{page}");
+    assert_eq!(page["total"], 3);
+    assert_eq!(page["matched"], 3);
+    assert_eq!(page["has_more"], false);
+    assert!(page["next_before_id"].is_null());
+    let rows = page["messages"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["message_id"], 3);
+    assert_eq!(rows[0]["chat_type"], "private");
+    assert_eq!(rows[0]["kind"], "text");
+    assert_eq!(rows[0]["outgoing"], false);
+    assert_eq!(rows[0]["nickname"], "乙");
+    assert_eq!(rows[1]["message_id"], 2);
+    assert_eq!(rows[2]["message_id"], 1);
+
+    let groups = lab.api("POST", query, Some(&json!({"chat_type":"group"})));
+    assert_eq!(groups.0, 200);
+    assert_eq!(groups.1["matched"], 2);
+    assert_eq!(groups.1["messages"][0]["message_id"], 2);
+    let searched = lab.api("POST", query, Some(&json!({"query":"ALPHA"})));
+    assert_eq!(searched.0, 200);
+    assert_eq!(searched.1["matched"], 2);
+    assert_eq!(searched.1["messages"][0]["message_id"], 3);
+    assert_eq!(searched.1["messages"][1]["message_id"], 1);
+    let first = lab.api("POST", query, Some(&json!({"kind":"text","peer":"20001","limit":1})));
+    assert_eq!(first.0, 200);
+    assert_eq!(first.1["matched"], 2);
+    assert_eq!(first.1["has_more"], true);
+    assert_eq!(first.1["next_before_id"], 2);
+    assert_eq!(first.1["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(first.1["messages"][0]["message_id"], 2);
+    let next_filtered = lab.api("POST", query, Some(&json!({"kind":"text","peer":"20001","limit":1,"before_id":2})));
+    assert_eq!(next_filtered.0, 200);
+    assert_eq!(next_filtered.1["matched"], 2, "matched/总匹配数不应随游标分页缩小");
+    assert_eq!(next_filtered.1["has_more"], false);
+    assert!(next_filtered.1["next_before_id"].is_null());
+    assert_eq!(next_filtered.1["messages"][0]["message_id"], 1);
+    let older = lab.api("POST", query, Some(&json!({"before_id":2})));
+    assert_eq!(older.0, 200);
+    assert_eq!(older.1["matched"], 3);
+    assert_eq!(older.1["has_more"], false);
+    assert_eq!(older.1["messages"][0]["message_id"], 1);
+
+    assert_eq!(lab.api("POST", query, Some(&json!({"limit":101}))).0, 400);
+    assert_eq!(lab.api("POST", query, Some(&json!({"limit":0}))).0, 400);
+    assert_eq!(lab.api("POST", query, Some(&json!({"before_id":0}))).0, 400);
+    assert_eq!(lab.api("POST", query, Some(&json!({"chat_type":"channel"}))).0, 400);
+    assert_eq!(lab.api("POST", query, Some(&json!({"kind":"video_unknown"}))).0, 400);
+    assert_eq!(lab.api("POST", query, Some(&json!({"unknown":true}))).0, 400);
+
+    drop(bridge);
+    assert_eq!(lab.api("POST", "/v1/accounts/10001/stop", Some(&empty)).0, 200);
+    assert_eq!(lab.api("POST", query, Some(&json!({}))).0, 409);
+    let after = lab.api("GET", "/v1/overview", None).1;
+    assert_eq!(after["summary"]["running"], 0);
+    assert_eq!(after["summary"]["connected"], 0);
+}
+
+#[test]
+fn actions_require_explicit_confirmation_and_removal_keeps_private_files() {
+    let lab = Lab::new();
+    let empty = json!({});
+    let action = "/v1/accounts/10001/actions/get_version_info";
+    assert_eq!(lab.api("POST", action, Some(&empty)).0, 409);
+    assert_eq!(lab.api("POST", "/v1/accounts/10001/start", Some(&empty)).0, 200);
+
+    let (code, version) = lab.api("POST", action, Some(&empty));
+    assert_eq!(code, 200, "{version}");
+    assert_eq!(version["account"], "10001");
+    assert_eq!(version["action"], "get_version_info");
+    assert_eq!(version["permission"], "read");
+    assert_eq!(version["response"]["status"], "ok");
+    assert_eq!(version["response"]["retcode"], 0);
+    assert_eq!(version["response"]["data"]["protocol_version"], "v11");
+    assert!(version["response"]["wording"].is_null() || version["response"].get("wording").is_none());
+    assert_eq!(lab.api("POST", "/v1/accounts/10001/actions/not_an_action", Some(&empty)).0, 404);
+    assert_eq!(lab.api("POST", action, Some(&json!({"params":[]}))).0, 400);
+    assert_eq!(lab.api("POST", action, Some(&json!({"extra":true}))).0, 400);
+
+    let send = "/v1/accounts/10001/actions/send_private_msg";
+    let params = json!({"params":{"user_id":20002,"message":"must not send"}});
+    let missing_confirm = lab.api("POST", send, Some(&params));
+    assert_eq!(missing_confirm.0, 400);
+    assert!(missing_confirm.1["error"].as_str().unwrap().contains("confirm"));
+    let mut confirmed = params.clone();
+    confirmed["confirm"] = json!(true);
+    let (code, result) = lab.api("POST", send, Some(&confirmed));
+    assert_eq!(code, 200, "{result}");
+    assert_eq!(result["permission"], "write");
+    assert_eq!(result["response"]["status"], "failed");
+    assert_ne!(result["response"]["retcode"], 0);
+    assert_eq!(lab.api("GET", "/v1/accounts/10001/messages", None).1["messages"], json!([]));
+
+    assert_eq!(lab.api("DELETE", "/v1/accounts/10001", None).0, 409);
+    assert_eq!(lab.api("POST", "/v1/accounts/10001/stop", Some(&empty)).0, 200);
+    let private_dir = lab.root.join("account-10001");
+    assert!(private_dir.exists());
+    let (code, removed) = lab.api("DELETE", "/v1/accounts/10001", None);
+    assert_eq!(code, 200, "{removed}");
+    assert_eq!(removed, json!({"account":"10001","removed":true}));
+    assert!(private_dir.exists(), "removal must not delete private account files");
+    let config = lab.api("GET", "/v1/config", None).1;
+    assert_eq!(config["accounts"].as_array().unwrap().len(), 1);
+    assert_eq!(config["accounts"][0]["account"], 10002);
+    assert_eq!(lab.api("GET", "/v1/accounts/10001", None).0, 404);
+    assert_eq!(lab.api("GET", "/v1/overview", None).1["summary"]["accounts"], 1);
+    let last = lab.api("DELETE", "/v1/accounts/10002", None);
+    assert_eq!(last.0, 409);
+    assert!(last.1["error"].as_str().unwrap().contains("至少保留"));
 }

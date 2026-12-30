@@ -1031,6 +1031,21 @@ fn session_loop<A: crate::host_adapter::HostAdapter>(
     if resident.login_observer_capable() {
         wake();
     }
+    // Replay unacked events from a previous connection exactly once, before
+    // reading new traffic. New events are sent once when ingested; replaying
+    // the whole unacked window on every loop iteration caused an O(n²) replay
+    // storm that starved host queries and deadlocked core shutdown.
+    let replay: Vec<EventPayload> = unacked
+        .iter()
+        .filter(|(s, _)| *s > *acked_high)
+        .map(|(_, e)| e.clone())
+        .collect();
+    for e in replay {
+        if send_json(conn, &BridgeMsg::Event { event: e }).is_err() {
+            return SessionEnd::Broken;
+        }
+        c.events_sent += 1;
+    }
 
     let mut sent_login_revision: Option<u64> = None;
     let mut last_login_wake = Instant::now();
@@ -1128,7 +1143,7 @@ fn session_loop<A: crate::host_adapter::HostAdapter>(
                 c.results_sent += 1;
             }
         }
-        // 2) 事件上行:泵钩子经通道转交的 owned 事件(D8)+ 窗口重放。
+        // 2) 事件上行:泵钩子经通道转交的 owned 事件(D8)。
         while let Ok(ev) = events_rx.try_recv() {
             let wire_seq = *next_local_seq;
             *next_local_seq += 1;
@@ -1157,19 +1172,6 @@ fn session_loop<A: crate::host_adapter::HostAdapter>(
             unacked.push_back((seq, payload.clone()));
             *unacked_bytes += bytes;
             if send_json(conn, &BridgeMsg::Event { event: payload }).is_err() {
-                return SessionEnd::Broken;
-            }
-            c.events_sent += 1;
-        }
-        // 2b) 重放未确认事件(新连接对账;窗口满 → 记 Gap 丢最旧)。
-        // 恰一处重放(此前重复的两处会每轮双发同一窗口)。
-        let replay: Vec<EventPayload> = unacked
-            .iter()
-            .filter(|(s, _)| *s > *acked_high)
-            .map(|(_, e)| e.clone())
-            .collect();
-        for e in replay {
-            if send_json(conn, &BridgeMsg::Event { event: e }).is_err() {
                 return SessionEnd::Broken;
             }
             c.events_sent += 1;

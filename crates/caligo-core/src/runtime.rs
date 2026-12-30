@@ -956,6 +956,10 @@ impl AccountActor {
         self.message_store.as_ref()?.projection_for_event(event)
     }
 
+    pub(crate) fn message_store(&self) -> Option<&MessageStore> {
+        self.message_store.as_ref()
+    }
+
     /// QueryRequest 的完整摘要(状态 + 代次 + 目标 + 等待策略)。
     pub fn request_summary(&self, request_id: &str) -> Option<RequestSummary> {
         self.requests.get(request_id).map(|e| RequestSummary {

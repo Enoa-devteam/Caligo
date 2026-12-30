@@ -226,6 +226,27 @@ impl AccountManager {
         Ok(())
     }
 
+    /// Remove one stopped account from the persisted configuration. Private
+    /// directories, journals, and credentials are never deleted here.
+    pub(crate) fn remove_account(&mut self, account: u64) -> Result<()> {
+        if self.running.contains_key(&account) || self.failed_stops.contains(&account) {
+            return Err(invalid("account must be stopped cleanly before removal"));
+        }
+        let index = self
+            .config
+            .accounts
+            .iter()
+            .position(|spec| spec.account == account)
+            .ok_or_else(|| invalid("unknown account"))?;
+        if self.config.accounts.len() <= 1 {
+            return Err(invalid("at least one configured account is required"));
+        }
+        let mut config = self.config.clone();
+        config.accounts.remove(index);
+        self.config = config.save_atomic(&self.root)?;
+        Ok(())
+    }
+
     pub fn new(root: impl AsRef<Path>, config: ManagerConfig) -> Result<Self> {
         config.validate()?;
         let root = prepare_root(root.as_ref())?;
