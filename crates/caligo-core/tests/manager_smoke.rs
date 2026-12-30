@@ -44,8 +44,14 @@ impl Drop for Guard {
 }
 
 fn evidence_dir() -> PathBuf {
-    // Cargo runs this binary from the package directory. Keep retained failure
-    // artifacts under the workspace's ignored evidence root as well.
+    // Sandboxed runners can redirect smoke-test fixtures to a writable ignored
+    // directory without changing the default retained-evidence location.
+    if let Some(path) = std::env::var_os("CALIGO_TEST_EVIDENCE_DIR") {
+        let path = PathBuf::from(path);
+        if path.is_absolute() {
+            return path;
+        }
+    }
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent().unwrap().parent().unwrap().join("local-evidence")
 }

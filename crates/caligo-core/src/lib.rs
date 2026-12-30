@@ -14,6 +14,7 @@ pub mod image_upload;
 pub mod ipc;
 pub mod journal;
 pub mod management_http;
+mod management_ui;
 pub mod media_tool;
 pub mod message_store;
 pub mod onebot;

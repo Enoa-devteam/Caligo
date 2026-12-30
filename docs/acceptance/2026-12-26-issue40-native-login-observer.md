@@ -53,7 +53,7 @@
 | research 探针 | [login_probe.rs](../../crates/caligo-bridge/src/login_probe.rs)、[run.ps1](../../scripts/login-probe/run.ps1) | 一次 owner pump 会话窗口；记录事件/线程/顺序/方法表；只写有界局部结果，不写 QR/身份原文 |
 | 上行/停止/刷新 | [resident.rs](../../crates/caligo-bridge/src/resident.rs)、[daemon_client.rs](../../crates/caligo-bridge/src/daemon_client.rs)、[qq_entry.rs](../../crates/caligo-bridge/src/qq_entry.rs)、[lib.rs](../../crates/caligo-bridge/src/lib.rs) | resident 内存快照与快速轮询；worker 修订推送/重连重放；刷新请求经 worker → resident → owner pump；owner 停止时先移除 login listener，失败隔离保留根 |
 | core | [daemon.rs](../../crates/caligo-core/src/daemon.rs) | 仅内存缓存；scope/revision 校验；bridge 断连/停止清理；已确认后状态变化映射现有撤权；刷新请求仅接受当前 Active bridge |
-| 管理面 | [management_http.rs](../../crates/caligo-core/src/management_http.rs)、[management_ui.html](../../crates/caligo-core/src/management_ui.html)、[manager.rs](../../crates/caligo-core/src/commands/manager.rs) | `GET /v1/accounts/{id}/login`、`POST /v1/accounts/{id}/login-refresh`（Bearer/Host/Origin/CSP/no-store）；登录面板/刷新按钮与终端状态行；确认后自动 `verify-login`（页面最多重试 3 次等待 QQ 会话就绪） |
+| 管理面 | [management_http.rs](../../crates/caligo-core/src/management_http.rs)、[management_ui/](../../crates/caligo-core/src/management_ui/mod.rs)、[manager.rs](../../crates/caligo-core/src/commands/manager.rs) | `GET /v1/accounts/{id}/login`、`POST /v1/accounts/{id}/login-refresh`（Bearer/Host/Origin/CSP/no-store）；登录面板/刷新按钮与终端状态行；确认后自动 `verify-login`（页面最多重试 3 次等待 QQ 会话就绪） |
 
 ## 回调与状态映射（含现场结果）
 

@@ -56,6 +56,8 @@ root/account 路径链拒绝 reparse point；目录名合同同时排除路径�
   账号 stop 后返回明确失败，不能继续使用停止实例发送。
 - `stop(account)` 设置该账号停止标志，等待 daemon 的两条 pipe owner
   线程退出及 actor 收尾，释放独占目录句柄，不影响其他账号。
+- `remove_account(account)` 仅移除已干净停止账号的配置并原子保存；至少保留一个账号，
+  不删除私有目录中的账本、凭据或媒体配置。`DELETE /v1/accounts/{id}` 复用该合同。
 - `shutdown()` 对全部运行项执行 stop/join；`Drop` 也执行相同清理。
   未知账号报错；重复 stop 已配置但未运行的账号是幂等成功。
 

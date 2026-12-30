@@ -1393,6 +1393,93 @@ fn t07_unacked_event_replays_after_break_before_consume() {
     assert!(counters.reconnects >= 1, "故障断开必须经历重连");
 }
 
+/// 同一连接上的新事件必须只发送一次；只有断线重连才重放未确认窗口。
+/// 此前每个循环都重放整个窗口（新事件当轮还会被重复发送），突发入站会
+/// 形成 O(n²) 重放风暴并拖死宿主查询/停机。
+#[test]
+fn live_events_send_once_without_replay_storm() {
+    let _g = TEST_SERIAL.lock().unwrap();
+    let prefix = unique_prefix("events-once");
+    let (daemon, make_runner) = start_daemon(&prefix);
+    let auth = daemon.auth_token().to_string();
+    let runner = make_runner();
+    let resident = Arc::new(Resident::new(LabHost, ResidentLimits::default()));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (ev_tx, ev_rx) = mpsc::channel::<caligo_bridge::resident::OwnedEvent>();
+    let (w_tx, w_rx) = mpsc::channel();
+    {
+        let cfg = worker_config(&prefix, &auth);
+        let resident = resident.clone();
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let r = run_worker(cfg, resident, &wake_false, _rx_placeholder(), ev_rx, stop);
+            w_tx.send(r).unwrap();
+        });
+    }
+    const EVENT_COUNT: usize = 8;
+    for n in 0..EVENT_COUNT {
+        ev_tx
+            .send(caligo_bridge::resident::OwnedEvent {
+                source: caligo_bridge::resident::EventSourceKind::Recv,
+                chat_type: 1,
+                peer_uid: "123456".into(),
+                peer_uin: "123456".into(),
+                sender_uin: "friend-a".into(),
+                native_id: format!("EVT-ONCE-{n}"),
+                text: format!("EVT-ONCE-TEXT-{n}"),
+                msg_time: None,
+                wrapper_message: None,
+            })
+            .unwrap();
+    }
+
+    let control_name = pipe_names_from_prefix(&prefix).1;
+    let mut control = None;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if let Ok(c) = ControlClient::connect(&control_name, &auth, "events-once-lab") {
+            control = Some(c);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let mut control = control.expect("control connected(worker 已接入)");
+    let mut seen = std::collections::BTreeSet::new();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < deadline && seen.len() < EVENT_COUNT {
+        if let CoreToControlMsg::EventsBatch { events } = control
+            .request(caligo_core::ipc::ControlMsg::DrainEvents { max: 16 })
+            .unwrap()
+        {
+            for event in events {
+                seen.insert(event.native_id);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(seen.len(), EVENT_COUNT, "live events must persist; seen={seen:?}");
+    // Let the worker consume the final EventAcks before stopping. The old
+    // per-iteration replay already double-sent during the same iteration.
+    std::thread::sleep(Duration::from_millis(200));
+    control
+        .request(caligo_core::ipc::ControlMsg::Stop {})
+        .unwrap();
+    let (counters, exit) = match w_rx.recv_timeout(Duration::from_secs(5)) {
+        Ok(v) => v,
+        Err(_) => panic!(
+            "worker exit timeout; snapshot={:?}",
+            caligo_bridge::daemon_client::counters_snapshot()
+        ),
+    };
+    runner.join().unwrap().unwrap();
+    assert_eq!(exit, WorkerExit::CoreStopped);
+    assert_eq!(
+        counters.events_sent as usize, EVENT_COUNT,
+        "live events must be sent once per connection, not replayed every loop; counters={counters:?}"
+    );
+    assert_eq!(counters.events_gap_dropped, 0, "no event window loss expected");
+}
+
 // ---- C5:Dispatch 不得在执行侧受理前上报 NativeStarted ----
 
 /// worker 未 bootstrap(resident 未就绪)时,Dispatch 只能挂 pending,

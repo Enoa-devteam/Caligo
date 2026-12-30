@@ -10,7 +10,7 @@
 |---|---|
 | caligo-model | 共享身份/事件模型、IPC v2/v3、帧与文本 wire；[lib.rs](../../crates/caligo-model/src/lib.rs)、[qq_wire/send.rs](../../crates/caligo-model/src/qq_wire/send.rs) |
 | caligo-bridge | QQ 进程内 ABI、owner pump、resident 与诊断入口；[lib.rs](../../crates/caligo-bridge/src/lib.rs)、[qq_entry.rs](../../crates/caligo-bridge/src/qq_entry.rs) |
-| caligo-core | 进程外 actor、journal、IPC、消息索引与 OneBot；[runtime.rs](../../crates/caligo-core/src/runtime.rs)、[daemon.rs](../../crates/caligo-core/src/daemon.rs) |
+| caligo-core | 进程外 actor、journal、IPC、消息索引、OneBot 与本机管理 WebUI；[runtime.rs](../../crates/caligo-core/src/runtime.rs)、[daemon.rs](../../crates/caligo-core/src/daemon.rs)、[management_http.rs](../../crates/caligo-core/src/management_http.rs)、[management_ui/mod.rs](../../crates/caligo-core/src/management_ui/mod.rs) |
 | caligo-cli | 只读 PE/进程工具、正式 bridge 接入与受门控诊断；[lib.rs](../../crates/caligo-cli/src/lib.rs)、[qqentry.rs](../../crates/caligo-cli/src/qqentry.rs) |
 
 [Cargo.toml](../../Cargo.toml) 是依赖权威；bridge 同时生成 rlib/cdylib。

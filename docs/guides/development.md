@@ -128,6 +128,9 @@ cargo test -p caligo-bridge --test native_adapter_contract --features research -
 ## 结果与失败
 
 在 [progress](../../progress.md) 记录命令、HEAD、日期、结果和验证层级。
+受沙箱 ACL 限制时，可为 `manager_smoke` 设置绝对路径环境变量
+`CALIGO_TEST_EVIDENCE_DIR` 重定向测试夹具目录（默认仍为 ignored `local-evidence/`）；
+该开关不改变产品行为或权限。
 代码任务检查相应基线，报告新增失败与已有失败；先定位原因再扩大改动。
 台账曾记录一次 `STATUS_ACCESS_VIOLATION` 后未复现；若再次发生保留原始结果，
 按同一二进制/并发条件缩小复现范围，不能用重跑成功覆盖失败。

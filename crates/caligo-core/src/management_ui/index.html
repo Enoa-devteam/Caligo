@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>Caligo 控制台</title>
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+<section id="auth-view" class="auth-view" aria-labelledby="auth-title">
+  <div class="auth-backdrop" aria-hidden="true"></div>
+  <div class="auth-card panel">
+    <div class="brand-lockup">
+      <span class="brand-mark" aria-hidden="true">C</span>
+      <div>
+        <p class="eyebrow">CALIGO CONTROL</p>
+        <h1 id="auth-title">本机管理控制台</h1>
+      </div>
+    </div>
+    <p class="auth-lead">统一管理 QQ 账号、桥接状态、登录二维码、消息账本、OneBot 能力与动作调试。</p>
+    <ul class="auth-points">
+      <li><span class="point-dot"></span>仅监听本机回环地址，管理凭据只保留在页面内存</li>
+      <li><span class="point-dot"></span>无外部脚本、样式、字体或遥测请求</li>
+      <li><span class="point-dot"></span>所有状态来自真实 core / 桥接观察，不伪造在线或成功</li>
+    </ul>
+    <form id="auth-form" class="auth-form" novalidate>
+      <div class="field">
+        <label for="credential">管理凭据</label>
+        <div class="entry">
+          <input id="credential" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴 management.token 文件内容" required>
+          <button id="connect" class="btn primary" type="submit">连接管理器</button>
+        </div>
+        <p class="field-hint">来自管理器私有目录中的 <code>management.token</code>，共 64 位十六进制字符。</p>
+      </div>
+      <p id="auth-message" class="form-message" role="alert" hidden></p>
+    </form>
+    <div class="auth-meta">
+      <span class="status-dot" aria-hidden="true"></span>
+      <span class="muted">当前管理地址</span>
+      <code id="auth-origin"></code>
+    </div>
+  </div>
+</section>
+
+<div id="shell" class="app-shell" hidden>
+  <aside id="sidebar" class="sidebar" aria-label="主导航">
+    <div class="sidebar-brand">
+      <span class="brand-mark" aria-hidden="true">C</span>
+      <div>
+        <strong>Caligo</strong>
+        <small>QQ · OneBot 控制台</small>
+      </div>
+    </div>
+    <nav class="nav">
+      <p class="nav-label">工作区</p>
+      <a class="nav-link" href="#/overview" data-route="overview"><span class="nav-icon" aria-hidden="true">▦</span><span>运行总览</span></a>
+      <a class="nav-link" href="#/accounts" data-route="accounts"><span class="nav-icon" aria-hidden="true">◎</span><span>账号与登录</span></a>
+      <a class="nav-link" href="#/messages" data-route="messages"><span class="nav-icon" aria-hidden="true">✉</span><span>消息记录</span></a>
+      <p class="nav-label">开发与控制</p>
+      <a class="nav-link" href="#/capabilities" data-route="capabilities"><span class="nav-icon" aria-hidden="true">⌘</span><span>能力与调试</span></a>
+      <a class="nav-link" href="#/settings" data-route="settings"><span class="nav-icon" aria-hidden="true">⚙</span><span>配置管理</span></a>
+      <a class="nav-link" href="#/system" data-route="system"><span class="nav-icon" aria-hidden="true">▤</span><span>系统信息</span></a>
+    </nav>
+    <div class="sidebar-footer">
+      <div class="side-status panel-soft">
+        <div class="side-status-head">
+          <span id="side-dot" class="status-dot"></span>
+          <strong id="side-state">正在连接</strong>
+        </div>
+        <p id="side-uptime" class="muted small">等待管理器状态</p>
+      </div>
+      <div class="side-actions">
+        <button id="lock-button" class="btn ghost small" type="button">锁定页面</button>
+        <button id="side-shutdown" class="btn ghost small danger-text" type="button">关闭管理器</button>
+      </div>
+    </div>
+  </aside>
+  <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
+  <div class="main-column">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="menu-button" class="icon-button" type="button" aria-label="打开导航菜单">☰</button>
+        <div>
+          <h1 id="top-title">运行总览</h1>
+          <p id="top-subtitle" class="muted small">正在读取管理器状态</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span id="top-status" class="status-pill" title="页面每 2 秒读取一次本机管理器状态">
+          <span class="status-dot"></span><span id="top-status-text">连接中</span>
+        </span>
+        <button id="refresh-button" class="icon-button" type="button" aria-label="立即刷新" title="立即刷新">↻</button>
+        <button id="theme-button" class="btn ghost small" type="button">切换主题</button>
+      </div>
+    </header>
+    <main id="view-root" class="view-root" tabindex="-1">
+      <div class="loading-state panel">正在加载控制台…</div>
+    </main>
+  </div>
+</div>
+
+<div id="toast-host" class="toast-host" aria-live="polite" aria-atomic="false"></div>
+<div id="dialog-host" class="dialog-host" hidden></div>
+<script type="module" src="/assets/js/app.js"></script>
+</body>
+</html>
