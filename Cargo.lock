@@ -74,6 +74,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "caligo-linux"
+version = "0.4.0"
+dependencies = [
+ "caligo-model",
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "caligo-model"
 version = "0.4.0"
 dependencies = [

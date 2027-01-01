@@ -5,6 +5,7 @@ members = [
     "crates/caligo-bridge",
     "crates/caligo-core",
     "crates/caligo-cli",
+    "crates/caligo-linux",
 ]
 
 [workspace.package]

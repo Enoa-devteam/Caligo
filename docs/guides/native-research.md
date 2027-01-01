@@ -60,3 +60,4 @@ core 中 `ConfirmedSuccess` 的命名不能单独证明业务关联或对端显�
   [提及与回复验收](../acceptance/2026-11-29-feat-008-n6a-shape-probe.md)。
 - 生产支持提升：按 N 计划 T01–T22 和 feature 的 done criteria 逐项验收。
 - Linux 有头登录探针（issue #41）：[固定 3.2.36-55723 构建、loader/agent 与现场边界](../acceptance/2027-01-01-issue41-linux-headed-login-probe.md)。
+- Linux 有头登录 Docker 控制面（issue #42，P2）：[镜像/卷/端口/安全与准入](linux-login-docker.md)、[验收记录](../acceptance/2027-01-01-issue42-linux-login-docker.md)。
