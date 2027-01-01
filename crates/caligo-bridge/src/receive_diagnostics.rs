@@ -413,6 +413,7 @@ pub(crate) fn sanitize_segment_shapes(input: &str) -> Option<String> {
                         "missing",
                         "null",
                         "empty",
+                        "zero",
                         "decimal",
                         "string",
                         "number",

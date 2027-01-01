@@ -1586,9 +1586,12 @@ impl Daemon {
         if event.direction != Direction::Incoming || event.source != EventSource::Recv {
             return;
         }
-        let message_id = {
+        let Some(self_id) = self.config.account.parse::<u64>().ok() else {
+            return;
+        };
+        let Some(json) = ({
             let actor = self.actor.lock().unwrap();
-            if event.wrapper_message.is_some() {
+            let message_id = if event.wrapper_message.is_some() {
                 let Some(projection) = actor.wrapper_message_projection(&event) else {
                     return;
                 };
@@ -1601,10 +1604,8 @@ impl Daemon {
                     return;
                 };
                 message_id
-            }
-        };
-        let Some(json) = self.config.account.parse::<u64>().ok().and_then(|self_id| {
-            crate::onebot_events::message_event_json(self_id, message_id, &event)
+            };
+            crate::onebot_events::message_event_json(self_id, message_id, &event, actor.message_store())
         }) else {
             return;
         };

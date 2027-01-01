@@ -46,18 +46,22 @@ fn wrapper_segments_value(
                     out.push(serde_json::json!({"type":"text","data":{"text":rest}}));
                 }
             }
-            WrapperSegment::Reply { replay_msg_id, .. } => {
-                let identity = MessageIdentity {
-                    account_id: store.account_id,
-                    chat_type: chat_type.clone(),
-                    peer_id: peer_id.to_owned(),
-                    native_id: replay_msg_id.clone(),
-                };
-                let id = match store.by_identity.get(&identity) {
-                    Some(local) => Value::from(*local),
-                    None => Value::String(replay_msg_id.clone()),
-                };
-                out.push(serde_json::json!({"type":"reply","data":{"id":id}}));
+            WrapperSegment::Reply {
+                replay_msg_id,
+                replay_msg_seq,
+                source_msg_id_in_records,
+                ..
+            } => {
+                let _ = source_msg_id_in_records;
+                if let Some(id) = reply_id_value(
+                    Some(store),
+                    chat_type,
+                    peer_id,
+                    replay_msg_id,
+                    replay_msg_seq,
+                ) {
+                    out.push(serde_json::json!({"type":"reply","data":{"id":id}}));
+                }
             }
             WrapperSegment::Face { face_index, .. } => {
                 out.push(serde_json::json!({"type":"face","data":{"id":face_index.to_string()}}));
@@ -84,6 +88,41 @@ pub(crate) fn mention_remainder(content: &str) -> &str {
         Some((index, _)) => &rest[index..],
         None => "",
     }
+}
+
+fn numeric_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value.bytes().all(|b| b.is_ascii_digit())
+        && value.bytes().any(|b| b != b'0')
+}
+
+/// Resolve an inbound reply target to the durable local OneBot message ID.
+/// Real inbound QQ replies on the pinned wrapper carry a zero `replayMsgId`
+/// placeholder; `replayMsgSeq` is the target message's native sequence and
+/// resolves to the local ID in the same conversation. `sourceMsgIdInRecords`
+/// is not the target identity on this build (field samples showed a
+/// non-target record id), so it is preserved for diagnostics only. Unknown
+/// targets keep a positive native `replayMsgId` when present; unresolved
+/// placeholders omit the segment instead of forwarding a misleading `0`.
+pub(crate) fn reply_id_value(
+    store: Option<&MessageStore>,
+    chat_type: &ChatType,
+    peer_id: &str,
+    replay_msg_id: &str,
+    replay_msg_seq: &str,
+) -> Option<Value> {
+    if let Some(store) = store {
+        if let Some(local) = store.resolve_reply_local_id(
+            chat_type,
+            peer_id,
+            replay_msg_id,
+            replay_msg_seq,
+        ) {
+            return Some(Value::from(local));
+        }
+    }
+    numeric_id(replay_msg_id).then(|| Value::String(replay_msg_id.to_owned()))
 }
 
 fn reply_reference_valid(reference: &caligo_model::onebot_traits::ReplyReference) -> bool {
@@ -668,6 +707,41 @@ impl MessageStore {
         self.by_identity.get(identity).copied()
     }
 
+    fn resolve_reply_local_id(
+        &self,
+        chat_type: &ChatType,
+        peer_id: &str,
+        replay_msg_id: &str,
+        replay_msg_seq: &str,
+    ) -> Option<i32> {
+        let by_native = |native_id: &str| -> Option<i32> {
+            if !numeric_id(native_id) {
+                return None;
+            }
+            self.by_identity
+                .get(&MessageIdentity {
+                    account_id: self.account_id,
+                    chat_type: chat_type.clone(),
+                    peer_id: peer_id.to_owned(),
+                    native_id: native_id.to_owned(),
+                })
+                .copied()
+        };
+        if let Some(id) = by_native(replay_msg_id) {
+            return Some(id);
+        }
+        let seq = replay_msg_seq.parse::<u64>().ok().filter(|seq| *seq > 0)?;
+        self.by_id
+            .values()
+            .rev()
+            .find(|message| {
+                message.identity.chat_type == *chat_type
+                    && message.identity.peer_id == peer_id
+                    && message.native_seq == Some(seq)
+            })
+            .map(|message| message.message_id)
+    }
+
     /// Build compatibility fields from a durable wrapper-backed local message ID.
     /// The pinned SnowCat contract maps C2C to friend and group to normal, with font 14.
     pub fn projection_for_event(&self, event: &MsgEvent) -> Option<caligo_model::OneBotMessageProjection> {
@@ -1118,6 +1192,7 @@ mod tests {
                 reply: Some(WrapperReply {
                     replay_msg_id: "9007199254740993".into(),
                     replay_msg_seq: "7".into(),
+                    source_msg_id_in_records: None,
                     source_msg_text: String::new(),
                 }),
                 face: None,
@@ -1422,6 +1497,7 @@ mod tests {
                         reply: Some(WrapperReply {
                             replay_msg_id: "9007199254740993".into(),
                             replay_msg_seq: "7".into(),
+                            source_msg_id_in_records: None,
                             source_msg_text: String::new(),
                         }),
                         face: None,
@@ -1454,6 +1530,151 @@ mod tests {
                 {"type":"reply","data":{"id":1}},
                 {"type":"text","data":{"text":"quoted"}}
             ])
+        );
+    }
+
+    #[test]
+    fn reply_placeholder_zero_resolves_by_native_seq_and_ignores_source_record() {
+        use caligo_model::wrapper_message::{
+            WrapperBinding, WrapperElement, WrapperMessage, WrapperMessageEnvelope, WrapperReply,
+            WrapperSource, WrapperText,
+        };
+        let mut store = MessageStore::in_memory(10001, None, None, 1);
+        let binding = WrapperBinding {
+            account: "10001".into(),
+            session_generation: 1,
+            host_nonce: 9,
+            wrapper_session: "nt_fixture".into(),
+        };
+        let text = |content: &str| WrapperText {
+            content: content.into(),
+            at_type: 0,
+            at_uid: String::new(),
+            at_nt_uid: String::new(),
+            at_tiny_id: String::new(),
+        };
+        let element = |element_type: u32, text_element: Option<WrapperText>, reply: Option<WrapperReply>| {
+            WrapperElement {
+                element_type,
+                text_element,
+                voice: None,
+                image: None,
+                video: None,
+                file: None,
+                reply,
+                face: None,
+                ark: None,
+                markdown: None,
+                multi_forward: None,
+            }
+        };
+        let event = |native_id: &str, seq: &str, elements: Vec<WrapperElement>, body: &str| {
+            let envelope = WrapperMessageEnvelope {
+                binding: binding.clone(),
+                wrapper_session: "nt_fixture".into(),
+                source: WrapperSource::Recv,
+                observed_at_unix_ms: 10,
+                record: WrapperMessage {
+                    msg_id: native_id.into(),
+                    msg_seq: seq.into(),
+                    msg_random: "9".into(),
+                    msg_time: "1794567891".into(),
+                    client_seq: None,
+                    guild_id: String::new(),
+                    chat_type: 2,
+                    msg_type: 2,
+                    sub_msg_type: 0,
+                    peer_uid: "30003".into(),
+                    peer_uin: "30003".into(),
+                    sender_uid: "u_member".into(),
+                    sender_uin: "20002".into(),
+                    send_status: None,
+                    elements,
+                },
+            };
+            MsgEvent {
+                event_seq: 0,
+                session_generation: 1,
+                session: caligo_model::SessionKey::new("10001", SessionKind::Group, "30003"),
+                direction: caligo_model::Direction::Incoming,
+                sender: "20002".into(),
+                native_id: caligo_model::NativeMessageId(native_id.into()),
+                text: body.into(),
+                platform_time: Some(1_794_567_891),
+                wrapper_message: Some(envelope),
+                onebot_projection: None,
+                observed_at_unix_ms: 10,
+                source: EventSource::Recv,
+            }
+        };
+        let target = store
+            .insert_event(&event(
+                "9007199254777999901",
+                "7",
+                vec![element(1, Some(text("target")), None)],
+                "target",
+            ))
+            .unwrap()
+            .unwrap();
+        assert_eq!(target, 1);
+        let reply = |replay_id: &str, seq: &str, source: Option<&str>| {
+            Some(WrapperReply {
+                replay_msg_id: replay_id.into(),
+                replay_msg_seq: seq.into(),
+                source_msg_id_in_records: source.map(str::to_owned),
+                source_msg_text: String::new(),
+            })
+        };
+        let by_seq = store
+            .insert_event(&event(
+                "9007199254777999902",
+                "8",
+                vec![
+                    element(7, None, reply("0", "7", None)),
+                    element(1, Some(text("by-seq")), None),
+                ],
+                "by-seq",
+            ))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            store.get(by_seq).unwrap().message,
+            serde_json::json!([
+                {"type":"reply","data":{"id":1}},
+                {"type":"text","data":{"text":"by-seq"}}
+            ])
+        );
+        let source_ignored = store
+            .insert_event(&event(
+                "9007199254777999903",
+                "9",
+                vec![
+                    element(7, None, reply("0", "0", Some("9007199254777999901"))),
+                    element(1, Some(text("source-ignored")), None),
+                ],
+                "source-ignored",
+            ))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            store.get(source_ignored).unwrap().message,
+            serde_json::json!([{"type":"text","data":{"text":"source-ignored"}}])
+        );
+        let unresolved = store
+            .insert_event(&event(
+                "9007199254777999904",
+                "10",
+                vec![
+                    element(7, None, reply("0", "999", None)),
+                    element(1, Some(text("no-target")), None),
+                ],
+                "no-target",
+            ))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            store.get(unresolved).unwrap().message,
+            serde_json::json!([{"type":"text","data":{"text":"no-target"}}])
         );
     }
 

@@ -704,7 +704,7 @@ pub const D8_START_JS: &str = r"
             var value = reply[names[k]];
             fields[names[k]] = value === undefined ? 'missing' : value === null ? 'null' :
               typeof value === 'string' ? (value === '' ? 'empty' :
-                (/^[0-9]{1,128}$/.test(value) ? 'decimal' : 'string')) :
+                (/^[0-9]{1,128}$/.test(value) ? (/^0+$/.test(value) ? 'zero' : 'decimal') : 'string')) :
               typeof value === 'number' ? 'number' : typeof value === 'boolean' ? 'boolean' : 'other';
           }
           var replyType = m.elements[replyIndex].elementType;
@@ -881,23 +881,47 @@ pub const D8_START_JS: &str = r"
           }
           if (e && e.elementType === 7) {
             var reply = e.replyElement;
-            var replyAtType = t && t.atType !== undefined ? t.atType : 0;
             if (e.voice || e.image || !reply || typeof reply.replayMsgId !== 'string' ||
-                !/^[1-9][0-9]{0,127}$/.test(reply.replayMsgId) ||
+                !/^[0-9]{1,128}$/.test(reply.replayMsgId) ||
                 typeof reply.replayMsgSeq !== 'string' ||
-                !/^[1-9][0-9]{0,127}$/.test(reply.replayMsgSeq) ||
+                !/^[0-9]{1,128}$/.test(reply.replayMsgSeq) ||
                 (reply.sourceMsgText !== undefined && typeof reply.sourceMsgText !== 'string') ||
-                (typeof reply.sourceMsgText === 'string' && utf8Bytes(reply.sourceMsgText) > 4096) ||
-                (t && (typeof t.content !== 'string' || replyAtType !== 0 ||
-                  !emptyNumericMention(t.atUid) || !emptyNtMention(t.atNtUid) ||
-                  !emptyNumericMention(t.atTinyId)))) {
+                (typeof reply.sourceMsgText === 'string' && utf8Bytes(reply.sourceMsgText) > 4096)) {
               R.rejected++; return;
             }
             var replyElement = {elementType:7, reply:{replayMsgId:reply.replayMsgId,
               replayMsgSeq:reply.replayMsgSeq, sourceMsgText:reply.sourceMsgText || ''}};
-            if (t && typeof t.content === 'string' && t.content.length > 0) {
-              replyElement.textElement = {content:t.content, atType:0,
-                atUid:'', atNtUid:'', atTinyId:''};
+            if (typeof reply.sourceMsgIdInRecords === 'string' &&
+                /^[0-9]{1,128}$/.test(reply.sourceMsgIdInRecords)) {
+              replyElement.reply.sourceMsgIdInRecords = reply.sourceMsgIdInRecords;
+            }
+            if (t) {
+              if (typeof t.content !== 'string') { R.rejected++; return; }
+              var replyAtType = t.atType === undefined ? 0 : t.atType;
+              if (!Number.isInteger(replyAtType) || replyAtType < 0 || replyAtType > 2) {
+                R.rejected++; return;
+              }
+              var replyAtUid = typeof t.atUid === 'string' ? t.atUid : '';
+              var replyAtNtUid = typeof t.atNtUid === 'string' ? t.atNtUid : '';
+              var replyAtTinyId = typeof t.atTinyId === 'string' ? t.atTinyId : '';
+              if (replyAtType === 0) {
+                if (!emptyNumericMention(t.atUid) || !emptyNtMention(t.atNtUid) ||
+                    !emptyNumericMention(t.atTinyId)) { R.rejected++; return; }
+                replyAtUid = ''; replyAtNtUid = ''; replyAtTinyId = '';
+              } else if (replyAtType === 1) {
+                replyAtUid = 'all'; replyAtNtUid = 'all'; replyAtTinyId = '';
+              } else if (!/^[1-9][0-9]{0,19}$/.test(replyAtUid) ||
+                  !/^u_[A-Za-z0-9_-]{1,128}$/.test(replyAtNtUid) ||
+                  !(replyAtTinyId === '' || replyAtTinyId === '0' ||
+                    /^[1-9][0-9]{0,19}$/.test(replyAtTinyId))) {
+                R.rejected++; return;
+              }
+              textBytes += utf8Bytes(t.content);
+              if (textBytes > 49152) { R.overflow++; return; }
+              if (t.content.length > 0 || replyAtType !== 0) {
+                replyElement.textElement = {content:t.content, atType:replyAtType,
+                  atUid:replyAtUid, atNtUid:replyAtNtUid, atTinyId:replyAtTinyId};
+              }
             }
             elements.push(replyElement);
             continue;
@@ -3760,7 +3784,7 @@ mod uid_map_script_tests {
     }
 
     #[test]
-    fn d8_accepts_reply_element_with_text_and_rejects_bad_reply_text() {
+    fn d8_accepts_reply_element_text_and_placeholders_rejects_bad_reply_text() {
         use std::io::Write;
         let scripts = serde_json::json!({
             "pilot": listener_script_with_account("10001"),
@@ -3794,8 +3818,20 @@ batch = JSON.parse(vm.runInContext(scripts.poll, sandbox));
 assert.equal(batch.items.length, 1);assert.equal(batch.rejected, 0);
 assert.equal(batch.items[0].record.elements[0].textElement, undefined);
 listener.onRecvMsg([{...row('x'),elements:[{elementType:7,textElement:{
-  content:'x',atType:2,atUid:'20002',atNtUid:'u_other',atTinyId:'0'},
-  replyElement:{replayMsgId:'123456',replayMsgSeq:'7',sourceMsgText:''}}]}]);
+  content:'@Stella',atType:2,atUid:'20002',atNtUid:'u_other',atTinyId:'0'},
+  replyElement:{replayMsgId:'0',replayMsgSeq:'7',
+    sourceMsgIdInRecords:'9007199254740993',sourceMsgText:''}}]}]);
+batch = JSON.parse(vm.runInContext(scripts.poll, sandbox));
+assert.equal(batch.items.length, 1);assert.equal(batch.rejected, 0);
+const replyElement = batch.items[0].record.elements[0];
+assert.equal(replyElement.reply.replayMsgId, '0');
+assert.equal(replyElement.reply.replayMsgSeq, '7');
+assert.equal(replyElement.reply.sourceMsgIdInRecords, '9007199254740993');
+assert.equal(replyElement.textElement.atType, 2);
+assert.equal(replyElement.textElement.atUid, '20002');
+listener.onRecvMsg([{...row('x'),elements:[{elementType:7,textElement:{
+  content:'@x',atType:2,atUid:'not-a-uin',atNtUid:'u_other',atTinyId:'0'},
+  replyElement:{replayMsgId:'0',replayMsgSeq:'7',sourceMsgText:''}}]}]);
 batch = JSON.parse(vm.runInContext(scripts.poll, sandbox));
 assert.equal(batch.items.length, 0);assert.equal(batch.rejected, 1);
 "#;
