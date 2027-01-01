@@ -59,3 +59,4 @@ core 中 `ConfirmedSuccess` 的命名不能单独证明业务关联或对端显�
 - @：N 台账（三十九）保留历史路线的静默拒绝观察。正式路线的范围见
   [提及与回复验收](../acceptance/2026-11-29-feat-008-n6a-shape-probe.md)。
 - 生产支持提升：按 N 计划 T01–T22 和 feature 的 done criteria 逐项验收。
+- Linux 有头登录探针（issue #41）：[固定 3.2.36-55723 构建、loader/agent 与现场边界](../acceptance/2027-01-01-issue41-linux-headed-login-probe.md)。
