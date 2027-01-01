@@ -776,7 +776,7 @@ pub unsafe extern "system" fn caligo_qq_uid_map_probe(ctx: *mut QqUidMapProbeCtx
     }
     // SAFETY: loader supplies this fixed repr(C) context in target process memory.
     let view = unsafe { &*ctx };
-    if !matches!((view.mode, view.uin), (1 | 3 | 4, 0) | (0 | 2, 1..) | (5..=12, _)) {
+    if !matches!((view.mode, view.uin), (1 | 3 | 4, 0) | (0 | 2, 1..) | (5..=34, _)) {
         return uid_map_probe::code::ERR_BAD_MODE;
     }
     if view.output_path == 0 {
@@ -792,7 +792,7 @@ pub unsafe extern "system" fn caligo_qq_uid_map_probe(ctx: *mut QqUidMapProbeCtx
         2 => uid_map_probe::run_profile(view.uin, output, view.timeout_ms),
         3 => uid_map_probe::run_current_login(output, view.timeout_ms),
         4 => uid_map_probe::run_current_profile_refresh(output, view.timeout_ms),
-        5..=12 => login_probe::run(
+        5..=34 => login_probe::run(
             (view.uin != 0).then_some(view.uin),
             view.mode != 5,
             match view.mode {
@@ -801,6 +801,28 @@ pub unsafe extern "system" fn caligo_qq_uid_map_probe(ctx: *mut QqUidMapProbeCtx
                 9 => Some("abort-polling"),
                 10 => Some("msf-status"),
                 11 => Some("destroy"),
+                13 => Some("session-offline-sync-true"),
+                14 => Some("session-offline-sync-false"),
+                15 => Some("session-offline"),
+                16 => Some("session-online"),
+                17 => Some("session-offline-sync-true,connect"),
+                18 => Some("session-offline-sync-false,connect"),
+                19 => Some("session-offline,connect"),
+                20 => Some("session-offline,session-online"),
+                21 => Some("destroy,connect"),
+                22 => Some("cancel,connect"),
+                23 => Some("msf-offline"),
+                24 => Some("msf-online"),
+                25 => Some("msf-offline,connect"),
+                26 => Some("msf-offline,online"),
+                27 => Some("quick-login"),
+                28 => Some("password-login-empty"),
+                29 => Some("init-config-empty"),
+                30 => Some("session-online,session-offline"),
+                31 => Some("session-online,session-offline-sync-true"),
+                32 => Some("session-online,session-offline-sync-false"),
+                33 => Some("session-online,msf-offline"),
+                34 => Some("session-online,msf-offline,msf-online"),
                 _ => None,
             },
             if view.mode == 12 { 30_000 } else { 1_000 },

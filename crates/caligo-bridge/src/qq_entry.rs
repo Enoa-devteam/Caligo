@@ -270,6 +270,7 @@ pub fn close_daemon_owner<A: crate::host_adapter::HostAdapter>(
 ) -> usize {
     resident.set_bridge_scope(None);
     resident.drain_queries();
+    resident.clear_login_state();
     if crate::login_observer::armed() {
         match crate::login_observer::stop() {
             Ok(output)

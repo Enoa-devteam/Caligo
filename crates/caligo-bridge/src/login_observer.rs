@@ -479,6 +479,28 @@ fn sanitize_probe_snapshot(raw: &Value) -> Option<Value> {
         .get("refresh_result")
         .and_then(sanitize_refresh_result)
         .unwrap_or(Value::Null);
+    let control_promise = obj
+        .get("control_promise")
+        .and_then(Value::as_object)
+        .and_then(|promise| {
+            let op = promise.get("op")?.as_str()?;
+            let status = promise.get("status")?.as_str()?;
+            if !safe_identifier(op) || !["pending", "resolved", "rejected"].contains(&status) {
+                return None;
+            }
+            let mut out = Map::new();
+            out.insert("op".into(), json!(op));
+            out.insert("status".into(), json!(status));
+            if let Some(error) = promise
+                .get("error")
+                .and_then(Value::as_str)
+                .filter(|error| error.len() <= 32 && error.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+            {
+                out.insert("error".into(), json!(error));
+            }
+            Some(Value::Object(out))
+        })
+        .unwrap_or(Value::Null);
     let refresh_requested = obj.get("refresh_requested").and_then(Value::as_bool).unwrap_or(false);
     let listener_id_shape = obj
         .get("listener_id_shape")
@@ -497,6 +519,7 @@ fn sanitize_probe_snapshot(raw: &Value) -> Option<Value> {
         "callback_counts": sanitize_callback_counts(obj.get("callback_counts").unwrap_or(&Value::Null)),
         "refresh_requested": refresh_requested,
         "refresh_result": refresh_result,
+        "control_promise": control_promise,
         "listener_id_shape": listener_id_shape,
         "surface": surface,
     }))
@@ -536,6 +559,7 @@ mod tests {
             ],
             "callback_counts": {"onQRCodeGetPicture": 1, "PRIVATE": 9},
             "refresh_result": {"type": "boolean", "value": true},
+            "control_promise": {"op": "session-offline", "status": "rejected", "error": "Error"},
             "listener_id_shape": {"type": "string", "kind": "decimal", "length": 2},
             "surface": {
                 "class_available": true,
@@ -553,6 +577,10 @@ mod tests {
         assert_eq!(clean["events"].as_array().unwrap().len(), 2);
         assert_eq!(clean["events"][1]["kind"], "onQRCodeLoginSucceed");
         assert_eq!(clean["callback_counts"], json!({"onQRCodeGetPicture": 1}));
+        assert_eq!(
+            clean["control_promise"],
+            json!({"op": "session-offline", "status": "rejected", "error": "Error"})
+        );
         assert_eq!(clean["surface"]["class_keys"], json!(["get"]));
         assert_eq!(clean["surface"]["instance_methods"]["addKernelLoginListener"]["arity"], 1);
     }

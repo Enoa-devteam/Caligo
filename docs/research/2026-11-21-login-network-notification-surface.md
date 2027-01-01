@@ -434,3 +434,45 @@ ProfileService 轮询，未知码只审计、不自动恢复），用 Node VM �
 - 探针新增研究专用能力：`--login-probe-call`（`connect|cancel|abort-polling|msf-status|destroy`）
   与 `--login-probe-logout-test`（确认后 30s linger + 增量落盘）；仅在 research 构建/显式参数下启用，
   产品默认路径不调用。
+  2027-01-01 离线补丁：observer 未确认阶段 `onLogoutSucceed` 清空二维码并映射 `offline(logout)`，
+  `confirmed` 与 probe 模式保持上文审计-only；owner 停止同时清除 resident 登录快照。未新增现场样本。
+
+### 6.25 Issue #40 预登录控制补证与 `onLoginState` 保守映射（2027-01-01，固定 9.9.36-53644）
+
+- 准入与构建：以全新 `--user-data-dir` 启动一次性预登录 QQ 主根；每个实例核对固定 manifest
+  `a40f7746…242ea8c`、已加载 `QQNT.dll`/`major.node`/`wrapper.node` 精确 hash、PE/backend 审计
+  `PASS_KNOWN_BACKEND_AND_TEMP_MODULE_GATE` 与唯一零失败 envscan；probe 结束 `stop_probe=pass` 后
+  由 runner 终止该一次性进程。research CLI/bridge SHA-256 为
+  `b390c24d…1e75175` / `dde58cf0…61246f4`；证据包 `local-evidence/issue40-boundary-20270101-gen*`。
+  Low 完整性 `target-harness` 中的首次运行 `gen1` 因 `OpenProcess` 被拒未 attach（未注入），
+  改用 `local-evidence` 中普通完整性副本后重跑 `gen1b`。
+- 新探针控制（`login_probe.rs` mode 13..34 + `login_observer.js`）以 `--login-probe-call` 单方法或
+  逗号序列（最多 3 项、间隔 3 秒、最后一项后 8 秒停止）执行，结果新增 `control_results` 数组与
+  `control_promise`（仅 `op/status/error` 标签）及各控制前后的登录服务/MSF status 形状。
+- 现场结果（均为 `control_observed`、`stop_probe=pass`、零发送）：
+  - `session.offLineSync(true/false)`（gen1b/gen3）：返回 `false`，`getMsfStatus` 与
+    `session.getMSFService().getMsfStatus()` 均 `1→1`，无回调；
+  - `session.offLine({deviceInfo})`（gen2/gen16/在线后 gen14）：返回 `Promise` 且 `resolved`，
+    status `1→1`，无 `onLoginDisConnected`；随后 `connect()` 只产生 `onLoginConnected`（gen6/gen13）；
+  - `session.onLine({userTrigger:true, deviceInfo, onLineBusinessInfo:{}})`（gen12/gen13/gen14/gen18）：
+    返回 `undefined` 并捕获真实 `onLoginConnected`；其后 `session.offLine` 或 MSF `offline`/`online`
+    均无断开/重连回调；
+  - `session.getMSFService().offline()/online()`（gen7/gen10/gen18）：均返回 `false`，双 status `1→1`，
+    无回调；
+  - `destroy,connect`（gen4）：仅 `onLogoutSucceed` + `onLoginConnected`；`cancel,connect`（gen5）：
+    仅 `onLoginConnected`；
+  - `quickLoginWithUin('1')`（gen8/gen17）：返回 `Promise` 并 `resolved`，无回调；
+  - `passwordLogin({})`（gen9，返回 `Promise`）与 `initConfig({})`（gen11，返回 `undefined`）：
+    窗口内均无回调。
+- 边界：固定 53644 的新鲜预登录实例上，上述公开服务/会话/MSF 控制均未触发
+  `onLoginFailed`/`onLoginDisConnected`/`onLoginConnecting`；`session.onLine` 可触发
+  `onLoginConnected`，但 `offLine`/`offLineSync`/`msf.offline` 不产生对应断开事件。三者现场触发
+  仍需已登录会话或真实网络故障；系统级断网未执行。另有一次 `session-online-offline-sync-true`
+  启动样本（PID 13616）在 attach 前退出，未形成 probe pack，不作为回调样本。
+- `onLoginState` 语义与映射：固定 53644 `major.node` 含五个 WTLogin 标签
+  `kWTLoginStateNotLoggedIn/LoggingIn/LoginAbort/LoginSucceeded/OneClickVerify` 及对应处理日志；
+  52230 V8 字节码枚举函数给出 `0..4` 顺序，现场 53644 观察到 `0/1/3`（扫码阶段 `0→1`，确认后 `3`）。
+  observer 采用保守映射：`0` 仅已确认时 -> `offline(logout)`；`1` 仅离线/失败/过期时 ->
+  `connecting(null)`；`2` -> 清 QR + `failed(login_failed)`；`3`/`4`/未知码只审计，不凭状态绑定身份；
+  等待/扫描中的 `0/1` 不清 QR、不改阶段。`onLoginConnecting` 在非等待/扫描/确认阶段 ->
+  `connecting(null)`，不清已确认绑定。对应 VM 断言已加入 `crates/caligo-bridge/tests/login_observer.rs`。

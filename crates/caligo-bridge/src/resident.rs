@@ -519,6 +519,15 @@ impl<A: HostAdapter> Resident<A> {
         self.login.lock().ok()?.snapshot.clone()
     }
 
+    /// Drop the observer snapshot and any pending refresh request when the
+    /// owner pump stops or removes the native login listener. QR bytes are a
+    /// short-lived credential and must not remain retained in the bridge.
+    pub fn clear_login_state(&self) {
+        if let Ok(mut state) = self.login.lock() {
+            *state = LoginBridgeState::default();
+        }
+    }
+
     pub fn set_login_observer_active(&self, active: bool) {
         if let Ok(mut state) = self.login.lock() {
             state.observer_active = active;
@@ -1943,6 +1952,25 @@ mod retained_sequence_tests {
                 _ => panic!("unexpected op"),
             }
         }
+    }
+    #[test]
+    fn clear_login_state_drops_qr_snapshot_and_refresh_request() {
+        let qr = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMQVDL+DwACFAFmBODefwAAAABJRU5ErkJggg==";
+        let r = Resident::new(Host, ResidentLimits::default());
+        r.set_login_observer_active(true);
+        r.publish_login_state(caligo_model::login::LoginStateSnapshot {
+            revision: 2,
+            phase: caligo_model::login::LoginPhase::WaitingQr,
+            detail: None,
+            qr_png_base64: Some(qr.into()),
+        });
+        r.request_login_refresh();
+        assert!(r.login_snapshot().is_some());
+        assert!(r.login_fast_poll_needed());
+        r.clear_login_state();
+        assert!(r.login_snapshot().is_none());
+        assert!(!r.take_login_refresh_request());
+        assert!(!r.login_fast_poll_needed());
     }
     #[test]
     fn exhausted_resident_sequence_retains_unassigned_suffix() {

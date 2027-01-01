@@ -56,7 +56,9 @@
 通过已鉴权的管理端点返回；登录确认后按现有 `LoginInfo` 核验流程绑定。
 `onQRCodeLoginSucceed` 的账号核对失败不绑定；已确认登录后的断开/失败按既有撤权边界输入，
 未知回调只记有界审计，不自动重连或重发。2026-12-26 现场观察到正常扫码登录后官方 shell 也会发出
-`onLogoutSucceed`（主窗口仍保持登录），因此该回调只做固定审计，不转换为离线或撤权输入。
+`onLogoutSucceed`（主窗口仍保持登录），因此 `confirmed` 阶段该回调只做固定审计，不转换为离线或
+撤权输入；未确认阶段 observer 清除待扫二维码并进入 `offline(logout)`。owner 停止在移除 listener
+的同时清除 bridge resident 登录快照与刷新请求，避免短暂保留二维码。
 
 现场验收范围查 progress 和对应台账。
 `Queued`、`NativeStarted`、`BusinessAccepted` 与带稳定身份的业务成功是不同证据。

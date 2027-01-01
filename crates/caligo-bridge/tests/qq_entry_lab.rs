@@ -127,6 +127,14 @@ fn formal_close_case(fail_remove: bool) {
     let removes = Arc::new(AtomicUsize::new(0));
     let resident = Arc::new(Resident::new(CloseHost { fail: fail_remove, removes: removes.clone() }, ResidentLimits::default()));
     resident.bootstrap().unwrap();
+    let qr = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMQVDL+DwACFAFmBODefwAAAABJRU5ErkJggg==";
+    resident.publish_login_state(caligo_model::login::LoginStateSnapshot {
+        revision: 1,
+        phase: caligo_model::login::LoginPhase::WaitingQr,
+        detail: None,
+        qr_png_base64: Some(qr.into()),
+    });
+    assert!(resident.login_snapshot().is_some());
     let weak = Arc::downgrade(&resident);
     caligo_bridge::qq_entry::retain_daemon_until_settled(resident.clone(), Arc::new(AtomicBool::new(true)));
     handle.set_drain_hook(Box::new(move || caligo_bridge::qq_entry::close_daemon_owner(&resident)));
@@ -144,7 +152,9 @@ fn formal_close_case(fail_remove: bool) {
     if fail_remove {
         assert_eq!(code, 0x24, "formal close error must never report clean");
         assert!(handle.quarantine());
-        assert!(weak.upgrade().unwrap().quarantine_reason());
+        let retained = weak.upgrade().unwrap();
+        assert!(retained.quarantine_reason());
+        assert!(retained.login_snapshot().is_none(), "owner stop must clear pending QR credentials");
         let sends = FAKE_SEND_CALLS.load(Ordering::Relaxed);
         for _ in 0..3 {
             pump_once();
