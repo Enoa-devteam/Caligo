@@ -35,6 +35,7 @@
 | OneBot 群/好友查询动作 | [查询动作](guides/onebot-queries.md) |
 | OneBot/SSE/MCP 应用接入 | [协议入口](guides/onebot-app-entries.md) |
 | 多账号与管理页面 | [账号管理](guides/account-management.md)、[管理 UI](guides/management-ui.md) |
+| Linux 有头登录 Docker（P2） | [镜像/卷/端口/安全与准入](guides/linux-login-docker.md)、[issue #42 验收](acceptance/2027-01-01-issue42-linux-login-docker.md) |
 | 外部媒体工具 | [媒体工具](guides/media-tools.md) |
 | FFI、适配、现场准入 | [原生研究](guides/native-research.md) |
 | 新规则、状态、文档维护 | [文档规范](guides/documentation.md) |

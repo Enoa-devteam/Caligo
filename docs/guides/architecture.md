@@ -62,6 +62,16 @@
 `Queued`、`NativeStarted`、`BusinessAccepted` 与带稳定身份的业务成功是不同证据。
 consumer、会话、core 状态和 OneBot 输出都要分别核对，不能凭某个类型名推断端到端语义。
 
+## Linux P2 登录控制面
+
+[caligo-linux](../../crates/caligo-linux/src/lib.rs) 是独立的最小 Linux 登录控制面，不编译或修改 Windows
+命名管道/daemon 合同：复用 `caligo-model::login` 状态模型与共享
+`login_observer.js`（由 [scripts/linux-login/](../../scripts/linux-login/README.md) 的 loader 注入官方
+Linux QQ 进程），通过私有 Unix domain socket + 每轮 token 的 NDJSON 协议交换内存登录状态/二维码与显式
+`refresh`/`verify`/`rebind`/`stop` 命令。管理 HTTP 只监听容器回环（Bearer、Host/Origin、CSP、no-store、
+无外网资源/浏览器存储），Docker 浏览器访问经受审计反向代理且只接受回环 `public-authority`。
+二维码只在内存并由鉴权登录端点返回，生命周期账本只记固定标签；消息桥接/发送/未确认请求规则仍属 P3。
+
 ## 接收与 OneBot
 
 - 原生捕获/规范化入口：[native_receive](../../crates/caligo-bridge/src/native_receive.rs)、

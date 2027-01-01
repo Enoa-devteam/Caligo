@@ -103,6 +103,14 @@ cargo test --workspace --features caligo-core/research,caligo-cli/research --loc
 cargo build --release --workspace --locked --offline --target-dir target-harness
 ```
 
+Linux P2 登录控制面（issue #42）：
+
+```powershell
+cargo test -p caligo-linux --locked --offline --target-dir target-harness
+node --test scripts/linux-login/login-agent.test.mjs
+bash scripts/linux-login/run.sh build <official-qq.deb>   # Git Bash；镜像与现场命令见 [Linux 登录 Docker](linux-login-docker.md)
+```
+
 release 构建在发布/构建问题相关任务中执行，不作为纯文档修改必跑项。
 测试已编译对应目标；无需为获取更大检查数量重复运行相同套件。
 研究构建启用代码供离线合同测试，不改变现场准入。
@@ -134,6 +142,8 @@ cargo test -p caligo-bridge --test native_adapter_contract --features research -
 代码任务检查相应基线，报告新增失败与已有失败；先定位原因再扩大改动。
 台账曾记录一次 `STATUS_ACCESS_VIOLATION` 后未复现；若再次发生保留原始结果，
 按同一二进制/并发条件缩小复现范围，不能用重跑成功覆盖失败。
+Linux P2 登录控制面与 Docker 现场不属于上述 Windows 命名管道测试；Unix socket IPC 测试需 Linux
+目标运行（镜像构建或 `rust:1.97.1-bookworm` 容器），Windows 宿主运行 16 项跨平台用例与 Node agent 测试。
 
 LAB、fake 和合成身份测试证明其合同范围；真实 QQ 接收、发送、停止、
 长期存活与 OneBot 应用互通另由现场证据验收。

@@ -1,0 +1,21 @@
+# Example orchestration for the Caligo Linux P2 headed-login unit.
+# Build the image with scripts/linux-login/run.sh build <QQ deb> first.
+# Set CALIGO_ACCOUNT to a designated test account; credentials are not stored
+# in this file. The published browser port is host loopback only.
+services:
+  caligo-linux-login:
+    image: caligo-linux-login:3.2.36-55723
+    hostname: caligo-qq-login
+    environment:
+      CALIGO_ACCOUNT: "${CALIGO_ACCOUNT:?set designated test QQ uin}"
+      CALIGO_PUBLIC_AUTHORITY: "127.0.0.1:57600"
+    ports:
+      - "127.0.0.1:57600:57600"
+    volumes:
+      - caligo-qq-home:/home/qq
+      - caligo-linux-data:/var/lib/caligo
+    shm_size: 1g
+    restart: unless-stopped
+volumes:
+  caligo-qq-home:
+  caligo-linux-data:
