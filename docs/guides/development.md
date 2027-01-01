@@ -107,7 +107,7 @@ Linux P2/P3 登录控制面与桥接平台（issue #42/#43）：
 
 ```powershell
 cargo test -p caligo-linux --locked --offline --target-dir target-harness
-node --test scripts/linux-login/login-agent.test.mjs scripts/linux-login/bridge-agent.test.mjs
+node --test scripts/linux-login/login-agent.test.mjs scripts/linux-login/bridge-agent.test.mjs scripts/linux-login/bridge-agent-media.test.mjs
 bash scripts/linux-login/run.sh build <official-qq.deb>   # Git Bash；镜像与现场命令见 [Linux 登录 Docker](linux-login-docker.md)
 # Linux 目标（容器/镜像）：cargo test -p caligo-core --lib -p caligo-linux --locked --target-dir /tmp/target
 ```

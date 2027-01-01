@@ -179,7 +179,8 @@ function makeHarness(options = {}) {
       calls.lastMsgListenerId = id;
     },
     generateMsgUniqueId(chat, serverTime) {
-      return 'cookie-' + chat + '-' + serverTime;
+      calls.cookies = (calls.cookies || 0) + 1;
+      return 'cookie-' + chat + '-' + serverTime + (calls.cookies > 1 ? '-' + calls.cookies : '');
     },
   };
 
@@ -285,6 +286,7 @@ function makeHarness(options = {}) {
   };
   const customRequire = (id) => {
     if (id === 'fs') return fs;
+    if (id === 'os') return os;
     if (id === 'net') return net;
     if (id === 'crypto') return crypto;
     if (id === 'path') return path;
@@ -385,11 +387,43 @@ test('bridge agent handshakes v3, advertises capabilities and performs login/fri
     assert.ok(hello.host_process_created_utc.endsWith('Z'));
 
     const caps = await waitFor(() => h.sentFrames.find((row) => row.message.t === 'query_capabilities'), 'query caps');
-    assert.deepEqual(caps.message.d.capabilities, ['login_info', 'self_profile', 'friend_list', 'group_list']);
+    assert.deepEqual(caps.message.d.capabilities, [
+      'login_info', 'self_profile', 'friend_list', 'group_list',
+      'group_info', 'group_members', 'group_member_uid',
+      'uin_to_uid', 'uid_to_uin', 'messages_by_id',
+      'voice_info', 'voice_download', 'exact_voice_download',
+      'image_info', 'image_download', 'forward_messages',
+    ]);
     assert.deepEqual(caps.message.d.scope, scope);
     const sendCaps = await waitFor(() => h.sentFrames.find((row) => row.message.t === 'send_capabilities'), 'send caps');
     assert.equal(sendCaps.message.d.private_text, true);
     assert.equal(sendCaps.message.d.group_text, true);
+    assert.equal(sendCaps.message.d.private_voice, true);
+    assert.equal(sendCaps.message.d.group_voice, true);
+    assert.equal(sendCaps.message.d.private_image, true);
+    assert.equal(sendCaps.message.d.group_image, true);
+    assert.equal(sendCaps.message.d.private_reply, true);
+    assert.equal(sendCaps.message.d.group_reply, true);
+    assert.equal(sendCaps.message.d.group_mention, true);
+    assert.equal(sendCaps.message.d.private_face, true);
+    assert.equal(sendCaps.message.d.group_face, true);
+    assert.equal(sendCaps.message.d.private_json, true);
+    assert.equal(sendCaps.message.d.group_json, true);
+    assert.equal(sendCaps.message.d.private_markdown, false);
+    assert.equal(sendCaps.message.d.group_markdown, false);
+    assert.equal(sendCaps.message.d.private_forward, true);
+    assert.equal(sendCaps.message.d.group_forward, true);
+    assert.equal(sendCaps.message.d.private_video, true);
+    assert.equal(sendCaps.message.d.group_video, true);
+    assert.equal(sendCaps.message.d.private_file, true);
+    assert.equal(sendCaps.message.d.group_file, true);
+    const imageCaps = await waitFor(() => h.sentFrames.find((row) => row.message.t === 'image_capabilities'), 'image caps');
+    assert.deepEqual(imageCaps.message.d.capabilities, {
+      private_inbound: ['png', 'jpeg', 'gif', 'webp'],
+      group_inbound: ['png', 'jpeg', 'gif', 'webp'],
+      private_outbound: ['png', 'jpeg', 'gif', 'webp'],
+      group_outbound: ['png', 'jpeg', 'gif', 'webp'],
+    });
     const loginState = await waitFor(() => h.sentFrames.find((row) => row.message.t === 'login_state'), 'login state');
     assert.equal(loginState.message.d.state.phase, 'confirmed');
     assert.equal(loginState.message.d.state.qr_png_base64, undefined);
@@ -422,7 +456,7 @@ test('bridge agent handshakes v3, advertises capabilities and performs login/fri
     assert.ok(h.calls.groupRemoves >= 1);
     assert.equal(h.calls.msgListenerAdds, 1, 'fresh service wrappers must not re-register the listener');
 
-    h.sendCore({ t: 'query', d: { request_id: 'q-unsupported', scope, timeout_ms: 2000, query: { kind: 'uin_to_uid', params: { uin: '10002' } } } }, sock);
+    h.sendCore({ t: 'query', d: { request_id: 'q-unsupported', scope, timeout_ms: 2000, query: { kind: 'uid_to_uin', params: { uid: 'u_peer' } } } }, sock);
     result = await waitFor(() => h.sentFrames.find((row) => row.message.t === 'query_result' && row.message.d.request_id === 'q-unsupported'), 'unsupported result');
     assert.deepEqual(result.message.d.outcome, { status: 'unsupported' });
 
@@ -507,7 +541,7 @@ test('bridge agent sends private/group text through native call, exact readback 
     assert.equal(richResult.message.d.outcome.t, 'success');
     assert.equal(h.calls.sendMsg[h.calls.sendMsg.length - 1].elements[0].textElement.content, 'rich text');
 
-    h.sendCore({ t: 'dispatch_rich', d: { request_id: 's-bad', wire_seq: 4, timeout_ms: 2000, scope, chat_type: 2, peer_uin: '30003', segments: [{ type: 'face', id: 1 }] } }, sock);
+    h.sendCore({ t: 'dispatch_rich', d: { request_id: 's-bad', wire_seq: 4, timeout_ms: 2000, scope, chat_type: 2, peer_uin: '30003', segments: [{ type: 'markdown', content: 'blocked' }] } }, sock);
     const badResult = await waitFor(() => h.sentFrames.find((row) => row.message.t === 'send_result' && row.message.d.request_id === 's-bad'), 'unsupported result');
     assert.equal(badResult.message.d.outcome.t, 'failure');
     assert.equal(h.sentFrames.some((row) => row.message.t === 'native_started' && row.message.d.request_id === 's-bad'), false);

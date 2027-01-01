@@ -1,10 +1,9 @@
 # Linux 有头登录 Docker 控制面（P2/P3）
 
-适用：固定 Linux x86_64 QQNT 有头运行、登录控制面（P2）与共享 Rust core/OneBot 桥接平台
-（P3）。固定构建文本/只读查询范围的登录后现场已通过，未支持媒体/扩展显式拒绝；边界见
-[issue #43 P3 验收](../acceptance/2027-01-01-issue43-linux-p3-bridge.md)。命令见
-[scripts/linux-login/README.md](../../scripts/linux-login/README.md)。Windows 命名管道与
-管理页合同不变，见 [管理 UI](management-ui.md) 与 [账号管理](account-management.md)。
+适用：固定 Linux x86_64 QQNT 有头运行、登录控制面（P2）与共享 Rust core/OneBot 桥接平台（P3）；
+固定构建文本/查询与富文本/媒体/文件/视频/转发、SILK 编解码转码现场已通过（边界见验收记录）。
+边界见 [issue #43 P3 验收](../acceptance/2027-01-01-issue43-linux-p3-bridge.md) 与
+[媒体/SILK 移植与现场记录](../acceptance/2027-01-01-issue43-linux-media-rich-port.md)；Windows 命名管道与管理页合同不变，见 [管理 UI](management-ui.md) 与 [账号管理](account-management.md)；命令见 [scripts/linux-login/README.md](../../scripts/linux-login/README.md)。
 
 ## 固定构建与镜像
 - 官方 Linux QQNT `3.2.36-55723`（`QQ_3.2.36_261216_amd64_01.deb`，SHA-256
@@ -42,20 +41,21 @@
   认证 v3 bridge Hello；core 用 `/var/lib/caligo/core/`（0700）保存 journal/message store，
   并在回环端口启动 OneBot HTTP/WS/SSE/MCP。Windows named pipe/`caligod` 合同不变。
 - `bridge-agent.js` 与登录 agent 共用准入结果；仅在 P2 observer `confirmed` 后注册
-  `NodeIKernelMsgListener` 并连接 core。实现 `LoginInfo`/`SelfProfile`/`FriendList`/
-  `GroupList` 只读查询与文本私聊/群聊收发：`sendMsg` + add/update 关联 +
-  `getMsgsByMsgId` 精确回读后上报 self-sent wrapper 事件与 `SendResult`；入站文本按
-  wrapper 记录上报；未确认结果归 `Unknown` 且不自动重发；core 重连保留 listener，
-  显式停止才移除。
+  `NodeIKernelMsgListener` 并连接 core。声明全部查询与会话发送 capability（登录/资料/好友/群/
+  成员/映射/消息/语音/图片/转发查询；文本/语音/图片/回复/提及/表情/JSON/转发/视频/文件及图片格式）；
+  `sendMsg`/`multiForwardMsgWithComment` + add/update + `getMsgsByMsgId`/`getMultiMsg` 精确回读后
+  上报 self-sent wrapper 事件与 `SendResult`；入站富文本/图片/语音归一化、入站视频/文件拒绝；未确认归
+  `Unknown` 不自动重发，markdown 出站保持关闭；core 重连保留 listener，显式停止才移除。
 - 容器内部 OneBot 只监听回环 5710/6710/6711/6712；entrypoint 启动公开中继绑定容器
   `0.0.0.0:5700/6700/6701/6702`，`run.sh --onebot-{http,ws,sse,mcp}-port <端口>` 仅发布
   宿主 `127.0.0.1`。OneBot 使用持久 `management.token` 作为 Bearer；中继不改协议字节，
   鉴权与大小/格式边界仍在 OneBot 组件。
-- 管理 overview 报告 `linux_p3`/`message_bridge`/`onebot_actions`/`send_path`；P2 凭据、
-  二维码、账本边界不变。登录离开 `confirmed` 时 bridge 先发送 offline 登录状态（core
-  撤权/降级）再优雅断开，不自动重放未知请求。最终镜像现场已通过登录后 `LoginInfo`/
-  好友群查询、文本私聊/群聊收发、HTTP/SSE/WS/MCP 与干净停止；范围/未闭合边界见
-  [issue #43 P3 验收](../acceptance/2027-01-01-issue43-linux-p3-bridge.md)。
+- 管理 overview 报告 `linux_p3`/`message_bridge`/`onebot_actions`/`send_path`；P2 凭据/二维码/账本边界不变。
+  登录离开 `confirmed` 时 bridge 先发送 offline 登录状态（core 撤权/降级）再优雅断开，不自动重放未知请求。
+  镜像含 vendored rust-silk（`7d4fd9e`，`silk-sdk 1.0.9.6`）、`caligo-media` 与 `ffmpeg`/`ffprobe`，构建时生成
+`/opt/caligo/voice-media.json`（0444，`CALIGO_MEDIA_CONFIG`），P3 runtime 加载 voice/video media tool 与 SILK
+编解码器（`/var/lib/caligo/media-jobs`）。最终镜像现场已通过查询/文本/富文本/图片/语音/文件/视频/转发与停止；
+边界（@all 管理员现场通过/非管理员原生 121、含媒体转发 1404、markdown 关闭、128KiB 下载上限）见 [媒体/SILK 现场记录](../acceptance/2027-01-01-issue43-linux-media-rich-port.md)。
 
 ## 容器进程、启动与停止
 1. 显示栈：`Xvfb :99` → session DBus → Openbox；可选 noVNC/x11vnc 默认关闭，`--vnc` 时
@@ -143,7 +143,6 @@ no-referrer、同源 COOP/CORP；无 CORS/外网资源/`localStorage`/`sessionSt
    健康状态到 ignored `local-evidence/`，不复制凭据/配置，不把二维码/身份原文写入仓库文档。
 6. `run.sh stop <run-dir>` 验证停止顺序与卷保留；同卷重建后核对凭据持久、登录列表摘要与
    明确重登流程。
-7. P3 现场（需指定登录与测试对端）：`run.sh start ... --onebot-http-port <宿主回环端口>` 等
-   可选映射；扫码确认后经宿主回环 OneBot 或 `docker exec` 调用 `get_login_info`（及
-   `no_cache`）、好友/群列表，并用登记测试账号与对端完成私聊/群聊文本收发、SSE/WS/MCP
-   与 `get_msg`/账本核对；记录精确模块哈希、镜像/容器 ID、样本与未确认边界。
+7. P3 现场（需指定登录与测试对端）：`run.sh start ... --onebot-http-port <宿主回环端口>` 等可选映射；
+   扫码确认后经宿主回环 OneBot 或 `docker exec` 调用查询/上传/发送动作，与对端核对文本/富文本/
+   图片/语音/文件/视频/转发、SSE/WS/MCP、`get_msg`/账本并记录哈希/镜像/容器 ID/样本与边界。

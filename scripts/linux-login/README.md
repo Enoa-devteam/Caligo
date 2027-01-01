@@ -9,9 +9,15 @@ Electron 主进程。登录 agent 复用共享
 状态机，通过私有 Unix domain socket 把内存登录状态/二维码交给
 [`caligo-linux`](../../crates/caligo-linux) 控制面；登录确认且准入通过后，
 bridge agent 使用二进制 v3 CLG1 帧连接同容器共享 `caligo-core` 的 Unix socket，
-提供 `LoginInfo`/好友/群查询与文本私聊/群聊收发，core 同时装配 OneBot V11
-HTTP/WS/SSE/MCP。**固定构建文本/只读查询范围的登录后现场已通过**，未支持媒体/扩展
-与长期运行边界见 [issue #43 P3 验收](../../docs/acceptance/2027-01-01-issue43-linux-p3-bridge.md)。
+提供登录/资料、好友/群/群成员、精确消息/语音/图片、转发查询，以及文本/富文本
+（回复、提及、表情、JSON；markdown 出站保持关闭）/语音/图片/文件/视频/合并转发
+的私聊与群聊收发；core 同时装配 OneBot V11 HTTP/WS/SSE/MCP。镜像内置 vendored rust-silk
+（固定提交 `7d4fd9eb265ac44b6d76bda4002d327651a022c0`，`silk-sdk 1.0.9.6`）与 `caligo-media`，
+WAV/OGG→Tencent SILK 编码及 SILK→WAV/OGG 解码可用。**固定构建真实登录态现场已通过**文本/
+查询、富文本、四格式图片、SILK/WAV/OGG 语音、文件、视频与合并转发展开（边界见记录）；
+证据与原始材料仅在本机 ignored 目录。边界见
+[issue #43 P3 验收](../../docs/acceptance/2027-01-01-issue43-linux-p3-bridge.md) 与
+[媒体/SILK 移植与现场记录](../../docs/acceptance/2027-01-01-issue43-linux-media-rich-port.md)。
 
 文档：[使用与安全指南](../../docs/guides/linux-login-docker.md)、
 [P2 验收记录](../../docs/acceptance/2027-01-01-issue42-linux-login-docker.md)。
@@ -26,8 +32,9 @@ CALIGO_APT_MIRROR=mirrors.ustc.edu.cn bash scripts/linux-login/run.sh build <off
 ```
 
 构建上下文在 ignored `local-evidence/linux-login-image-context` 临时组装并在构建
-完成后删除。基础镜像/构建镜像按 digest 固定；`/opt/QQ` 只读，固定模块哈希写入卷内
-`logs/qq-sha256.txt`。
+完成后删除；其中包含仓库内 vendored `scripts/linux-login/rust-silk`（独立 cargo stage
+`--locked` 构建后复制 `/opt/caligo/rust-silk`）。基础镜像/构建镜像按 digest 固定；
+`/opt/QQ` 只读，固定模块哈希写入卷内 `logs/qq-sha256.txt`。
 
 ## 启动与操作
 
@@ -65,13 +72,21 @@ bash scripts/linux-login/run.sh rm local-evidence/linux-login-issue42/gen1
   调用 native binding（Node 测试计数）。仅在登录 observer `confirmed` 后注册消息 listener
   并连接 `/run/caligo/core-bridge` v3 IPC；Hello 携带账号、host_nonce、进程创建 UTC、
   `session_generation`、固定 `qq-linux-3.2.36-55723` 基线与业务 revision 4。
-- 查询：`login_info`（`get_login_info` 缺省）、`self_profile`（`no_cache=true`）、
-  `friend_list`、`group_list`；查询按连接 epoch/session scope 校验，profile 临时 listener
-  按返回原值移除；不支持/未就绪/超时分别返回固定失败，不返回占位数据。
-- 文本收发：入站 `onRecvMsg` 文本归一化为 wrapper 事件上报；出站 `Dispatch`/纯文本
-  `DispatchRich` 构造 `sendMsg`，关联 `onAddSendMsg`/`onMsgInfoListUpdate` 后按
-  `getMsgsByMsgId` 精确回读，回读一致才上报 self-sent wrapper 事件与 `Success`；歧义、
-  回读缺失、超时归 `Unknown`，不自动重发；未支持段在 native 调用前拒绝。
+- 查询（全量 capability）：`login_info`（缺省）、`self_profile`（`no_cache=true`）、
+  `friend_list`、`group_list`、`group_info`、`group_members`、`group_member_uid`、
+  `uin_to_uid`/`uid_to_uin`、`messages_by_id`、`voice_info`/`voice_download`/
+  `exact_voice_download`、`image_info`/`image_download`、`forward_messages`。查询按连接
+  epoch/session scope 校验，临时/下载 listener 按返回原值移除或超时清理；不支持/未就绪/
+  超时分别返回固定失败，不返回占位数据。
+- 收发：入站 `onRecvMsg` 归一化为 wrapper 事件（文本/提及/回复/表情/Ark/markdown/
+  转发卡/图片/语音；入站视频与文件显式拒绝不上报）；出站 `Dispatch`/`DispatchRich`/
+  `DispatchPrivateVoice`/`DispatchGroupVoice`/`DispatchImage`/`DispatchVideo`/
+  `DispatchFile` 构造 `sendMsg` 或 `multiForwardMsgWithComment`，关联
+  `onAddSendMsg`/`onMsgInfoListUpdate` 后按 `getMsgsByMsgId` 精确回读（转发再经
+  `getMultiMsg` 逐节点校验），回读一致才上报 self-sent wrapper 事件与 `Success`；
+  歧义、回读缺失、超时归 `Unknown`，不自动重发；未支持段（如 markdown）在 native
+  调用前拒绝。`send_capabilities` 声明文本/语音/图片/回复/提及/表情/JSON/转发/视频/文件
+  与四种图片格式的 `image_capabilities`（inbound/outbound × private/group）。
 - 断连/停止：core 重连保留已注册 QQ listener 并重放未 ACK 事件/结果（不重新调用
   `sendMsg`）；登录离开 `confirmed` 时先上报 `offline` login_state 再优雅断开；显式
   stop/退出时移除 listener。core 账本/消息索引位于 `/var/lib/caligo/core/`（0700，
@@ -79,6 +94,11 @@ bash scripts/linux-login/run.sh rm local-evidence/linux-login-issue42/gen1
 - OneBot：HTTP/WS/SSE/MCP 由共享 core 组件提供，默认回环 5710/6710/6711/6712；
   `scripts/linux-login/entrypoint.sh` 启动可选中继对外绑定 5700/6700/6701/6702，宿主仅
   回环端口映射。OneBot Bearer 与管理凭据相同（`management.token`），不写入日志/输出。
+- 媒体工具：镜像安装 `ffmpeg`/`ffprobe` 并包含 vendored rust-silk（`/opt/caligo/rust-silk`，
+  `silk-sdk 1.0.9.6`）与 `/opt/caligo/caligo-media`；构建时按实际二进制 SHA-256 与版本生成
+  `/opt/caligo/voice-media.json`（0444，`CALIGO_MEDIA_CONFIG`），`P3Runtime` 启动时校验
+  并加载 voice/video media tool 及 `silk_decoder`/`silk_encoder`，工作目录固定
+  `/var/lib/caligo/media-jobs`（0700）；`upload_video`、本地视频探测与 WAV/OGG↔SILK 转码可用。
 
 ## 精确版本准入与只读核对（issue #43 P3 起步）
 
@@ -108,7 +128,7 @@ cargo test -p caligo-linux --locked --offline --target-dir target-harness
 # 容器（Linux 目标含 Unix socket IPC）示例：
 docker run --rm -v "$PWD:/src" -w /src rust:1.97.1-bookworm \
   cargo test -p caligo-linux --target-dir /tmp/target
-node --test scripts/linux-login/login-agent.test.mjs scripts/linux-login/bridge-agent.test.mjs
+node --test scripts/linux-login/login-agent.test.mjs scripts/linux-login/bridge-agent.test.mjs scripts/linux-login/bridge-agent-media.test.mjs
 node --check scripts/linux-login/login-loader.js
 node --check scripts/linux-login/login-agent.js
 node --check scripts/linux-login/bridge-agent.js
@@ -128,6 +148,9 @@ docker run --rm -v "$PWD:/src" -w /src rust:1.97.1-bookworm \
 - 显式刷新有 2s 冷却和单飞限制；确认后拒绝刷新；`rebind` 是显式撤权/重新登录入口。
  - LoginInfo 核验以只读 profile 服务尝试；不可用时如实显示不可用，不伪装成功；
    绑定核对由共享 observer 对 `onQRCodeLoginSucceed` 的 `uin/uid` 执行。
- - 生命周期账本只记录固定标签与 revision；P3 core 消息账本/发送/未确认请求规则与
-  OneBot 动作已装配；最终镜像现场已验证登录后 `LoginInfo`/好友群查询、文本私聊/群聊
-  收发、HTTP/SSE/WS/MCP 与干净停止；媒体/扩展/长期运行仍明确不支持或未验收。
+- 生命周期账本只记录固定标签与 revision；P3 core 消息账本/发送/未确认请求规则与
+  OneBot 动作已装配；最终镜像现场已验证登录后查询、文本/富文本、四格式图片、SILK/WAV/OGG
+  语音、文件、视频、合并转发、SSE 入站与干净停止。边界：`@all` 在非管理员测试群返回原生
+  `sendMsg result=121`（提升为群管理员后 `@all` 现场通过）；自定义转发节点昵称由原生归一为账号昵称；含图片/媒体
+  的入站转发展开显式 1404；markdown 出站关闭；入站视频/文件拒绝；图片下载上限 128 KiB；
+  长期 soak、真实掉线/换号矩阵与 Debian apt 时间点快照仍未闭合。

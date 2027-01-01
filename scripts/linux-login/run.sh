@@ -94,7 +94,8 @@ cmd_build() {
   rm -rf "$IMAGE_CONTEXT"
   mkdir -p "$IMAGE_CONTEXT"
   cp "$SCRIPT_DIR/Dockerfile" "$SCRIPT_DIR/caligo_loader.c" "$SCRIPT_DIR/login-loader.js" \
-     "$SCRIPT_DIR/login-agent.js" "$SCRIPT_DIR/bridge-agent.js" "$SCRIPT_DIR/entrypoint.sh" "$IMAGE_CONTEXT/"
+      "$SCRIPT_DIR/login-agent.js" "$SCRIPT_DIR/bridge-agent.js" "$SCRIPT_DIR/entrypoint.sh" "$IMAGE_CONTEXT/"
+  cp -R "$SCRIPT_DIR/rust-silk" "$IMAGE_CONTEXT/rust-silk"
   cp "$ROOT_RAW/crates/caligo-bridge/src/login_observer.js" "$IMAGE_CONTEXT/login_observer.js"
   cp "$ROOT_RAW/docs/contracts/linux-qq-3.2.36-55723.manifest.json" "$IMAGE_CONTEXT/linux-qq-manifest.json"
   mkdir -p "$IMAGE_CONTEXT/docs/contracts"
