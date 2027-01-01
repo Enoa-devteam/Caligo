@@ -6,6 +6,7 @@ FROM rust:1.97.1-bookworm@sha256:0e2bcaef56d041a486784e54104a81aebe0da44bd03019b
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
+COPY docs/contracts/linux-qq-3.2.36-55723.manifest.json ./docs/contracts/linux-qq-3.2.36-55723.manifest.json
 RUN cargo build --release --locked -p caligo-linux --bin caligo-linux
 
 FROM debian:bookworm@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6 AS shim-builder
@@ -20,6 +21,7 @@ RUN gcc -shared -fPIC -O2 -o /build/caligo_loader.so /build/caligo_loader.c -ldl
     && strip /build/caligo_loader.so || true
 
 FROM debian:bookworm@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6
+ARG APT_MIRROR=deb.debian.org
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
     LC_ALL=C.UTF-8 \
@@ -30,14 +32,21 @@ ENV DEBIAN_FRONTEND=noninteractive \
     CALIGO_ROOT=/var/lib/caligo \
     CALIGO_LOADER_MAIN=/opt/caligo/login-loader.js \
     CALIGO_LOGIN_AGENT=/opt/caligo/login-agent.js \
+    CALIGO_BRIDGE_AGENT=/opt/caligo/bridge-agent.js \
     CALIGO_LOGIN_OBSERVER_JS=/opt/caligo/login_observer.js \
+    CALIGO_BRIDGE_SOCKET=/run/caligo/core-bridge \
     CALIGO_AGENT_SOCKET=/run/caligo/login.sock \
     CALIGO_AGENT_TOKEN_FILE=/var/lib/caligo/agent.token \
     CALIGO_AGENT_MARKER_DIR=/run/caligo \
+    CALIGO_QQ_ROOT=/opt/QQ \
+    CALIGO_QQ_MANIFEST=/opt/caligo/linux-qq-manifest.json \
     CALIGO_QQ_WRAPPER_PATH=/opt/QQ/resources/app/wrapper.node \
     CALIGO_PUBLIC_AUTHORITY=127.0.0.1:57600
 
-RUN apt-get -o Acquire::Retries=8 -o Acquire::http::Timeout=30 update \
+RUN if [ "$APT_MIRROR" != "deb.debian.org" ]; then \
+      sed -i "s|deb.debian.org|$APT_MIRROR|g" /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true; \
+    fi \
+    && apt-get -o Acquire::Retries=8 -o Acquire::http::Timeout=30 update \
     && apt-get -o Acquire::Retries=8 -o Acquire::http::Timeout=30 install -y --no-install-recommends \
     libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 xdg-utils libatspi2.0-0 \
     libuuid1 libsecret-1-0 libgbm1 libasound2 libcups2 libdrm2 libxkbcommon0 \
@@ -64,9 +73,10 @@ RUN useradd -m -u 1000 -s /bin/bash qq \
 
 COPY --from=caligo-builder /src/target/release/caligo-linux /opt/caligo/caligo-linux
 COPY --from=shim-builder /build/caligo_loader.so /opt/caligo/caligo_loader.so
-COPY login-loader.js login-agent.js login_observer.js entrypoint.sh /opt/caligo/
+COPY login-loader.js login-agent.js bridge-agent.js login_observer.js entrypoint.sh /opt/caligo/
+COPY linux-qq-manifest.json /opt/caligo/linux-qq-manifest.json
 RUN chmod 0755 /opt/caligo/caligo-linux /opt/caligo/caligo_loader.so /opt/caligo/entrypoint.sh \
-    && chmod 0444 /opt/caligo/login-loader.js /opt/caligo/login-agent.js /opt/caligo/login_observer.js
+    && chmod 0444 /opt/caligo/login-loader.js /opt/caligo/login-agent.js /opt/caligo/bridge-agent.js /opt/caligo/login_observer.js /opt/caligo/linux-qq-manifest.json
 
 USER qq
 VOLUME ["/home/qq", "/var/lib/caligo"]

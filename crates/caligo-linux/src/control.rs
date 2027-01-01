@@ -7,9 +7,11 @@
 
 use crate::config::{self, LinuxConfig};
 use crate::journal::{unix_ms_now, Journal};
+use crate::manifest::{pinned, AgentAdmission};
 use caligo_model::login::{LoginDetail, LoginPhase, LoginStateSnapshot};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -45,6 +47,7 @@ pub trait AgentControl: Send + Sync {
 pub struct AgentHello {
     pub pid: u32,
     pub qq_version: Option<String>,
+    pub admission: Option<AgentAdmission>,
 }
 
 struct AgentLink {
@@ -74,6 +77,7 @@ struct Inner {
     machine_guid_sha256: Option<String>,
     qq_version: Option<String>,
     agent_pid: Option<u32>,
+    admission: Option<AgentAdmission>,
     last_refresh_at: Option<Instant>,
     last_refresh_unix_ms: Option<u64>,
     refresh_in_flight: bool,
@@ -90,6 +94,7 @@ pub struct ControlPlane {
     inner: Mutex<Inner>,
     started: Instant,
     started_unix_ms: u64,
+    message_bridge: AtomicBool,
 }
 
 impl ControlPlane {
@@ -119,6 +124,7 @@ impl ControlPlane {
             inner: Mutex::new(Inner::default()),
             started: Instant::now(),
             started_unix_ms: unix_ms_now(),
+            message_bridge: AtomicBool::new(false),
         });
         control
             .log_event("manager_start")
@@ -128,6 +134,14 @@ impl ControlPlane {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    pub fn enable_message_bridge(&self) {
+        self.message_bridge.store(true, Ordering::Release);
+    }
+
+    pub fn message_bridge_enabled(&self) -> bool {
+        self.message_bridge.load(Ordering::Acquire)
     }
 
     pub fn account(&self) -> &str {
@@ -193,6 +207,7 @@ impl ControlPlane {
             inner.machine_guid_sha256 = None;
             inner.qq_version = hello.qq_version;
             inner.agent_pid = Some(hello.pid);
+            inner.admission = hello.admission;
             inner.last_refresh_at = None;
             inner.last_refresh_unix_ms = None;
             inner.refresh_in_flight = false;
@@ -201,6 +216,13 @@ impl ControlPlane {
         };
         if let Some(old) = old {
             old.close();
+        }
+        if let Some(admission) = self.admission_value() {
+            let _ = self.log_event(if admission {
+                "admission_verified"
+            } else {
+                "admission_rejected"
+            });
         }
         let _ = self.log_phase("agent_connected", LoginPhase::Connecting, None, Some(1));
         generation
@@ -214,6 +236,7 @@ impl ControlPlane {
         inner.agent = None;
         inner.refresh_in_flight = false;
         inner.verify_in_flight = false;
+        inner.admission = None;
         let previous_phase = inner.login.as_ref().map(|snapshot| snapshot.phase);
         let revision = inner
             .login
@@ -387,9 +410,27 @@ impl ControlPlane {
         Ok(())
     }
 
+    fn admission_value(&self) -> Option<bool> {
+        let inner = self.inner.lock().ok()?;
+        inner
+            .admission
+            .as_ref()
+            .map(|admission| admission.trusted_for_pinned())
+    }
+
+    fn admission_gate(&self, inner: &Inner) -> Result<(), &'static str> {
+        match &inner.admission {
+            Some(admission) if !admission.trusted_for_pinned() => {
+                Err("QQ 版本未通过精确 hash 准入")
+            }
+            _ => Ok(()),
+        }
+    }
+
     pub fn refresh_qr(&self) -> Result<Value, &'static str> {
         let (generation, control) = {
             let mut inner = self.inner.lock().map_err(|_| "登录状态不可用")?;
+            self.admission_gate(&inner)?;
             let link = inner.agent.as_ref().ok_or("登录 agent 尚未连接")?;
             let generation = link.generation;
             let control = Arc::clone(&link.control);
@@ -435,6 +476,7 @@ impl ControlPlane {
     pub fn verify_login(&self) -> Result<Value, &'static str> {
         let (generation, control) = {
             let mut inner = self.inner.lock().map_err(|_| "登录状态不可用")?;
+            self.admission_gate(&inner)?;
             let link = inner.agent.as_ref().ok_or("登录 agent 尚未连接")?;
             let generation = link.generation;
             let control = Arc::clone(&link.control);
@@ -533,6 +575,7 @@ impl ControlPlane {
     pub fn rebind(&self) -> Result<Value, &'static str> {
         let (generation, control) = {
             let mut inner = self.inner.lock().map_err(|_| "登录状态不可用")?;
+            self.admission_gate(&inner)?;
             let link = inner.agent.as_ref().ok_or("登录 agent 尚未连接")?;
             let generation = link.generation;
             let control = Arc::clone(&link.control);
@@ -662,7 +705,11 @@ impl ControlPlane {
             "session_active": connected,
             "connection_id": connection_id,
             "online": null,
-            "online_reason": "Linux P2 observes login only; message bridge is P3",
+            "online_reason": if self.message_bridge_enabled() {
+                "Linux P3 bridge endpoints enabled; login confirmation and bridge connection required"
+            } else {
+                "Linux P2 observes login only; message bridge is P3"
+            },
             "status": if connected { "running" } else { "waiting_agent" },
             "phase": "linux_login_control",
             "verified": verified,
@@ -695,8 +742,9 @@ impl ControlPlane {
                 "loopback_only": true,
                 "account_limit": 1,
                 "linux_p2": true,
-                "message_bridge": false,
-                "send_path": false,
+                "linux_p3": self.message_bridge_enabled(),
+                "message_bridge": self.message_bridge_enabled(),
+                "send_path": self.message_bridge_enabled(),
             },
             "summary": summary,
             "accounts": [account],
@@ -704,8 +752,8 @@ impl ControlPlane {
             "capabilities": {
                 "login_control": true,
                 "login_info_verify": true,
-                "message_bridge": false,
-                "onebot_actions": false,
+                "message_bridge": self.message_bridge_enabled(),
+                "onebot_actions": self.message_bridge_enabled(),
             },
         })
     }
@@ -754,6 +802,15 @@ fn agent_summary_value(inner: &Inner) -> Value {
         "connected": inner.agent.is_some(),
         "pid": inner.agent_pid,
         "qq_version": inner.qq_version,
+        "admission": inner.admission.as_ref().map(|admission| json!({
+            "baseline_id": admission.baseline_id,
+            "ok": admission.ok,
+            "reason": admission.reason,
+            "files_checked": admission.files_checked,
+            "mismatch_roles": admission.mismatch_roles,
+            "trusted": admission.trusted_for_pinned(),
+            "pinned_baseline_id": pinned().baseline_id,
+        })),
         "machine_guid_sha256": inner.machine_guid_sha256,
         "saved_login": if inner.inventory_received {
             Some(json!({
@@ -791,6 +848,7 @@ pub fn detail_label(detail: LoginDetail) -> &'static str {
         LoginDetail::InvalidIdentity => "invalid_identity",
         LoginDetail::Logout => "logout",
         LoginDetail::ListenerUnavailable => "listener_unavailable",
+        LoginDetail::AdmissionRejected => "admission_rejected",
     }
 }
 
@@ -902,6 +960,7 @@ mod tests {
             AgentHello {
                 pid: 42,
                 qq_version: Some("3.2.36-55723".into()),
+                admission: None,
             },
             agent.clone(),
         );
@@ -988,6 +1047,7 @@ mod tests {
             AgentHello {
                 pid: 42,
                 qq_version: None,
+                admission: None,
             },
             fake(VerifyStatus::Unavailable),
         );
@@ -1034,6 +1094,7 @@ mod tests {
                 AgentHello {
                     pid: 7,
                     qq_version: None,
+                    admission: None,
                 },
                 fake(status),
             );
@@ -1056,6 +1117,7 @@ mod tests {
             AgentHello {
                 pid: 8,
                 qq_version: None,
+                admission: None,
             },
             agent.clone(),
         );
@@ -1102,6 +1164,7 @@ mod tests {
             AgentHello {
                 pid: 1,
                 qq_version: None,
+                admission: None,
             },
             fake(VerifyStatus::Verified),
         );
@@ -1109,6 +1172,7 @@ mod tests {
             AgentHello {
                 pid: 2,
                 qq_version: None,
+                admission: None,
             },
             fake(VerifyStatus::Verified),
         );
@@ -1128,5 +1192,70 @@ mod tests {
         let view = control.account_view_value();
         assert_eq!(view["agent"]["saved_login"]["count"], 1);
         assert_eq!(view["agent"]["saved_login"]["matches_expected"], true);
+    }
+
+    #[test]
+    fn admission_summary_is_reported_and_untrusted_build_is_rejected() {
+        let admitted = control("admission");
+        let agent = fake(VerifyStatus::Verified);
+        let generation = admitted.register_agent(
+            AgentHello {
+                pid: 9,
+                qq_version: Some("3.2.36-55723".into()),
+                admission: Some(AgentAdmission {
+                    baseline_id: "qq-linux-3.2.36-55723".into(),
+                    ok: true,
+                    reason: "ok".into(),
+                    files_checked: 7,
+                    mismatch_roles: vec![],
+                }),
+            },
+            agent.clone(),
+        );
+        let view = admitted.account_view_value();
+        assert_eq!(view["agent"]["admission"]["trusted"], true);
+        assert_eq!(view["agent"]["admission"]["files_checked"], 7);
+        assert_eq!(view["agent"]["admission"]["pinned_baseline_id"], "qq-linux-3.2.36-55723");
+        admitted
+            .apply_agent_state(generation, 1, snapshot(2, LoginPhase::WaitingQr, None, Some(QR)))
+            .unwrap();
+        assert!(admitted.refresh_qr().is_ok());
+
+        let rejected = control("admission-rejected");
+        let rejected_agent = fake(VerifyStatus::Verified);
+        let rejected_generation = rejected.register_agent(
+            AgentHello {
+                pid: 10,
+                qq_version: Some("3.2.36-55723".into()),
+                admission: Some(AgentAdmission {
+                    baseline_id: "qq-linux-3.2.36-55723".into(),
+                    ok: false,
+                    reason: "module_hash_mismatch".into(),
+                    files_checked: 7,
+                    mismatch_roles: vec!["session-shell-wrapper".into()],
+                }),
+            },
+            rejected_agent.clone(),
+        );
+        let view = rejected.account_view_value();
+        assert_eq!(view["running"], true);
+        assert_eq!(view["agent"]["admission"]["trusted"], false);
+        assert_eq!(view["agent"]["admission"]["ok"], false);
+        assert_eq!(view["agent"]["admission"]["reason"], "module_hash_mismatch");
+        let state = rejected.login_full_value();
+        assert_eq!(state["login"]["phase"], "connecting");
+        assert_eq!(rejected.refresh_qr().unwrap_err(), "QQ 版本未通过精确 hash 准入");
+        assert_eq!(rejected.verify_login().unwrap_err(), "QQ 版本未通过精确 hash 准入");
+        assert_eq!(rejected.rebind().unwrap_err(), "QQ 版本未通过精确 hash 准入");
+        assert!(rejected_agent.calls.lock().unwrap().is_empty());
+        let journal = std::fs::read_to_string(
+            rejected.root().join("journal").join("login-events.jsonl"),
+        )
+        .unwrap();
+        assert!(journal.contains("\"event\":\"admission_rejected\""));
+        assert!(!journal.contains("\"event\":\"admission_verified\""));
+        // Disconnect clears the admission summary for the next generation.
+        rejected.agent_disconnected(rejected_generation);
+        assert!(rejected.account_view_value()["agent"]["admission"].is_null());
     }
 }

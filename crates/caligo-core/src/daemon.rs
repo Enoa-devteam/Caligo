@@ -363,7 +363,16 @@ impl Daemon {
             *guard = Some(cache.clone());
         }
         if let Ok(bytes) = serde_json::to_vec(&cache) {
-            let _ = std::fs::write(&self.login_cache_path, bytes);
+            if std::fs::write(&self.login_cache_path, bytes).is_ok() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(
+                        &self.login_cache_path,
+                        std::fs::Permissions::from_mode(0o600),
+                    );
+                }
+            }
         }
     }
 
@@ -496,15 +505,34 @@ impl Daemon {
     /// (bridge, control) 管道名。前缀可以是短名(自动补 `\.\pipe\`)
     /// 或完整路径 —— 规避跨 shell 传参的反斜杠转换问题。
     pub fn pipe_names(&self) -> (String, String) {
-        // 前缀可以是短名(自动补 Win32 命名管道根)或完整路径;
-        // 规避跨 shell 传参的反斜杠转换问题。
-        const ROOT: &str = "\\\\.\\pipe\\";
         let raw = self.config.pipe_prefix.as_str();
-        let prefix = if raw.starts_with(ROOT) {
-            raw.to_string()
-        } else {
-            format!("{ROOT}{}", raw.trim_start_matches('\\'))
+        #[cfg(windows)]
+        let prefix = {
+            // 前缀可以是短名(自动补 Win32 命名管道根)或完整路径;
+            // 规避跨 shell 传参的反斜杠转换问题。
+            const ROOT: &str = "\\\\.\\pipe\\";
+            if raw.starts_with(ROOT) {
+                raw.to_string()
+            } else {
+                format!("{ROOT}{}", raw.trim_start_matches('\\'))
+            }
         };
+        #[cfg(unix)]
+        let prefix = {
+            // Unix-domain socket path. Absolute prefixes are used verbatim
+            // (e.g. /run/caligo/core); short names map under /tmp.
+            let name = raw
+                .strip_prefix("\\\\.\\pipe\\")
+                .unwrap_or(raw)
+                .trim_start_matches('\\');
+            if name.starts_with('/') {
+                name.to_string()
+            } else {
+                format!("/tmp/caligo-{name}")
+            }
+        };
+        #[cfg(not(any(windows, unix)))]
+        let prefix = raw.to_string();
         (format!("{prefix}-bridge"), format!("{prefix}-control"))
     }
 
@@ -1678,7 +1706,9 @@ impl Daemon {
             if let Err(e) = &serve_r {
                 eprintln!("[daemon] {role:?} session error: {e}");
             }
-            serve_r?;
+            // A malformed/unknown request or a disconnected client only ends
+            // this session; the listener must stay available for the next
+            // reconnect and for the other role.
             // 排水窗:最终应答(Stopped/拒绝 ack)需要客户端先读走;
             // DisconnectNamedPipe 会丢弃未读数据,立即断开会吞掉收尾应答。
             std::thread::sleep(std::time::Duration::from_millis(200));

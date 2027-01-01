@@ -1,0 +1,70 @@
+{
+  "$schema_note": "Caligo Linux QQNT 单版本适配清单（issue #43 P3）。识别策略：精确文件 SHA-256 与大小，不做偏移/地址猜测，不自动适配其他版本；未知或不匹配版本在任何 Caligo 原生调用前拒绝。",
+  "schema_version": 1,
+  "baseline_id": "qq-linux-3.2.36-55723",
+  "platform": "linux-x64",
+  "qq": {
+    "package_version": "3.2.36-55723",
+    "deb_name": "QQ_3.2.36_261216_amd64_01.deb",
+    "deb_sha256": "68da7d61a0798f79e65788fb8c07497e1800954c3b7110e510a576d21312f48c",
+    "root": "/opt/QQ"
+  },
+  "modules": [
+    {
+      "role": "launcher",
+      "path": "qq",
+      "sha256": "92f08900c72ec528122659f61bd91aa30774427a3a52e1686175eb9f369efc6f",
+      "size_bytes": 204344328,
+      "hash_checked": true
+    },
+    {
+      "role": "session-shell-wrapper",
+      "path": "resources/app/wrapper.node",
+      "sha256": "5a8a031ed53f591c7a4a9f5adc52f6cc5eff70f3d5dea83e94f30da9c8789513",
+      "size_bytes": 153615760,
+      "hash_checked": true
+    },
+    {
+      "role": "business-js-native",
+      "path": "resources/app/major.node",
+      "sha256": "9201193bc5d3f95e8e5a5edea145050616bff8bf2f2e28d764b5fe5736189c9a",
+      "size_bytes": 116792992,
+      "hash_checked": true
+    },
+    {
+      "role": "app-bundle",
+      "path": "resources/app/application.asar",
+      "sha256": "49614e9542759bd84d5d69239f42382e7aa45d47b05f906026a51b4cf8c6ccda",
+      "size_bytes": 31163228,
+      "hash_checked": true
+    },
+    {
+      "role": "app-package",
+      "path": "resources/app/package.json",
+      "sha256": "1b748f5b8acc1d496daf4abf390ee424cd66c67197be415bd2f517bf86e0ded4",
+      "size_bytes": 2156,
+      "hash_checked": true
+    },
+    {
+      "role": "app-launcher-entry",
+      "path": "resources/app/app_launcher/index.js",
+      "sha256": "1c3f92e9da772b2578803f0e2847d3667363165b7f8a77e4869c060ce21596ab",
+      "size_bytes": 56,
+      "hash_checked": true
+    },
+    {
+      "role": "app-launcher",
+      "path": "resources/app/app_launcher/launcher.js",
+      "sha256": "73fead6127b61333019a68c07a148b7760d1d26f4408512a740be38fd6934404",
+      "size_bytes": 59,
+      "hash_checked": true
+    }
+  ],
+  "policy": {
+    "on_mismatch": "reject_before_native_call",
+    "auto_multi_version": false,
+    "recognition": "exact-file-sha256",
+    "address_offsets_are_identity": false,
+    "notes": "任何模块缺失、非普通文件、大小或 SHA-256 不匹配时，Linux loader/agent 不获取 QQNT 绑定、不注册原生监听、不执行查询或发送；管理面记录固定拒绝标签。Windows 9.9.36-53644 与 Linux 3.2.36-55723 使用独立清单与证据，不互换偏移。"
+  }
+}

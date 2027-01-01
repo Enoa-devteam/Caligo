@@ -12,15 +12,20 @@ base64 = "0.22"
 caligo-model = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-caligo-bridge = { workspace = true }
-windows-sys = { workspace = true }
 sha2 = { workspace = true }
-iced-x86 = { version = "1.21.0", features = ["decoder"] }
 hmac = "=0.12.1"
 sha1 = "=0.10.6"
 tungstenite = { version = "=0.27.0", features = ["rustls-tls-native-roots", "url"] }
 ureq = { version = "=2.12.1", default-features = false, features = ["tls"] }
 url = "=2.5.8"
+
+[target.'cfg(windows)'.dependencies]
+caligo-bridge = { workspace = true }
+windows-sys = { workspace = true }
+iced-x86 = { version = "1.21.0", features = ["decoder"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.190"
 
 [[bin]]
 name = "onebotd"

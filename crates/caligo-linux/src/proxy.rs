@@ -370,7 +370,7 @@ mod tests {
             "b".repeat(64),
         )
         .unwrap();
-        control.register_agent(crate::control::AgentHello { pid: 1, qq_version: None }, Arc::new(Fake));
+        control.register_agent(crate::control::AgentHello { pid: 1, qq_version: None, admission: None }, Arc::new(Fake));
         let mut management = ManagementHttpServer::start(
             ManagementConfig { bind: "127.0.0.1:0".parse().unwrap(), bearer_token: token.clone() },
             Arc::clone(&control),

@@ -61,3 +61,5 @@ core 中 `ConfirmedSuccess` 的命名不能单独证明业务关联或对端显�
 - 生产支持提升：按 N 计划 T01–T22 和 feature 的 done criteria 逐项验收。
 - Linux 有头登录探针（issue #41）：[固定 3.2.36-55723 构建、loader/agent 与现场边界](../acceptance/2027-01-01-issue41-linux-headed-login-probe.md)。
 - Linux 有头登录 Docker 控制面（issue #42，P2）：[镜像/卷/端口/安全与准入](linux-login-docker.md)、[验收记录](../acceptance/2027-01-01-issue42-linux-login-docker.md)。
+- Linux 精确版本准入（issue #43 P3 起步）：[固定 3.2.36-55723 清单](../contracts/linux-qq-3.2.36-55723.manifest.json)、[只读核对与准入门验收](../acceptance/2027-01-01-issue43-linux-manifest-admission.md)。未知/不匹配 Linux 构建在 Caligo 原生调用前拒绝。
+- Linux P3 桥接平台（issue #43 续）：[Unix core IPC/OneBot/最终镜像真实登录现场与边界](../acceptance/2027-01-01-issue43-linux-p3-bridge.md)。固定构建文本/只读查询范围的离线、登录现场、文本收发与 HTTP/SSE/WS/MCP 通过；媒体/扩展与长期运行边界保持显式。

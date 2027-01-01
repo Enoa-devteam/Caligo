@@ -14,11 +14,20 @@
 //! 纪律:本进程不直接操作 QQ 内存;一切经 caligo-cli 门控命令。HTTP 仅绑
 //! 127.0.0.1;上报表文本截断同 bridge 纪律。
 
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("onebotd legacy research entry is Windows-only; use caligod on Unix");
+    std::process::exit(3);
+}
+
+#[cfg(windows)]
+mod legacy {
+use super::*;
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-fn main() {
+pub fn main() {
     // K4-D0 门控:旧轮询 runner(ARM→逐轮 CLI inject→poll→STOP)整体停用。
     // 不调用 cli_inject,不自动加"指定测试实例确认";K4 常驻链路由
     // caligod + 命名管道 + bridge resident 承接(计划 §7-D5)。
@@ -208,6 +217,12 @@ fn http_post(url: &str, body: &str) {
         let mut buf = [0u8; 512];
         let _ = stream.read(&mut buf);
     }
+}
+}
+
+#[cfg(windows)]
+fn main() {
+    legacy::main();
 }
 
 /// 发送指令:shell 调用 caligo-cli --send-*(由外部 HTTP 服务器调起;

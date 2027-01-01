@@ -7,9 +7,15 @@
 pub mod config;
 pub mod control;
 pub mod http;
+pub mod inspect;
 pub mod journal;
 pub mod management;
+pub mod manifest;
+#[cfg(unix)]
+pub mod p3;
 pub mod proxy;
+#[cfg(unix)]
+pub mod relay;
 pub mod ui;
 
 #[cfg(unix)]

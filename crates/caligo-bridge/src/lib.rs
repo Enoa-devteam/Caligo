@@ -1205,6 +1205,7 @@ pub unsafe extern "system" fn caligo_qq_daemon_client_start(cfg_json_ptr: *const
                                     Some(caligo_model::login::LoginDetail::InvalidQrPicture) => "invalid_qr_picture",
                                     Some(caligo_model::login::LoginDetail::InvalidIdentity) => "invalid_identity",
                                     Some(caligo_model::login::LoginDetail::ListenerUnavailable) => "listener_unavailable",
+                                    Some(caligo_model::login::LoginDetail::AdmissionRejected) => "admission_rejected",
                                     None => "none",
                                 };
                                 let phase = match snapshot.phase {

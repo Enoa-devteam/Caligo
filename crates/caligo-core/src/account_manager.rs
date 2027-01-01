@@ -511,10 +511,26 @@ fn portable_component(name: &str) -> bool {
             && (upper.starts_with("COM") || upper.starts_with("LPT"))
             && matches!(upper.as_bytes()[3], b'1'..=b'9'))
 }
-fn prepare_root(root: &Path) -> Result<PathBuf> {
-    if !root.is_absolute()
-        || !matches!(root.components().next(), Some(Component::Prefix(prefix))
+#[cfg(windows)]
+fn local_absolute_root(root: &Path) -> bool {
+    root.is_absolute()
+        && matches!(root.components().next(), Some(Component::Prefix(prefix))
             if matches!(prefix.kind(), std::path::Prefix::Disk(_)))
+}
+
+#[cfg(unix)]
+fn local_absolute_root(root: &Path) -> bool {
+    root.is_absolute()
+        && matches!(root.components().next(), Some(Component::RootDir))
+}
+
+#[cfg(not(any(windows, unix)))]
+fn local_absolute_root(_: &Path) -> bool {
+    false
+}
+
+fn prepare_root(root: &Path) -> Result<PathBuf> {
+    if !local_absolute_root(root)
         || root.as_os_str().to_string_lossy().contains('\0')
         || root
             .components()
@@ -586,10 +602,14 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let nonce = crate::transport::generate_token().map_err(|_| invalid("OS RNG failed"))?;
     let temp = parent.join(format!(".pending-{}", crate::transport::token_hex(&nonce)));
     let result = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)?;
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temp)?;
         check_private_file(&temp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
@@ -648,7 +668,15 @@ fn pipe_available(name: &str) -> bool {
         windows_sys::Win32::System::Pipes::WaitNamedPipeW(wide(Path::new(name)).as_ptr(), 1) != 0
     }
 }
-#[cfg(windows)]
+
+#[cfg(unix)]
+fn pipe_available(name: &str) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    std::fs::symlink_metadata(name)
+        .map(|metadata| metadata.file_type().is_socket())
+        .unwrap_or(false)
+}
+
 fn probe_control(daemon: &Arc<Daemon>, name: &str) -> Result<()> {
     use crate::ipc::{
         encode_frame, ControlMsg, CoreToControlMsg, FrameDecoder, Role, PROTOCOL_VERSION_V3,
@@ -715,6 +743,12 @@ fn probe_control(daemon: &Arc<Daemon>, name: &str) -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn atomic_replace(source: &Path, destination: &Path) -> Result<()> {
+    std::fs::rename(source, destination)?;
     Ok(())
 }
 
@@ -885,6 +919,85 @@ fn check_private(path: &Path) -> Result<()> {
     })
 }
 
+
+#[cfg(unix)]
+pub(crate) fn reject_reparse_chain(path: &Path) -> Result<()> {
+    for ancestor in path.ancestors() {
+        let metadata = fs::symlink_metadata(ancestor)?;
+        if metadata.file_type().is_symlink() {
+            return Err(invalid(
+                "symlinks are forbidden in private data paths",
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn lock_directory(dir: &Path) -> Result<File> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("manager.lock");
+    let existed = path.try_exists()?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(&path)?;
+    if !existed {
+        fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    check_private_file(&path)?;
+    let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if result != 0 {
+        return Err(invalid("account directory is already locked"));
+    }
+    Ok(file)
+}
+
+#[cfg(unix)]
+pub(crate) fn ensure_private_dir(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    if path.try_exists()? {
+        reject_reparse_chain(path)?;
+        if !fs::metadata(path)?.is_dir() {
+            return Err(invalid("private directory path is not a directory"));
+        }
+        return check_private(path);
+    }
+    if let Some(parent) = path.parent() {
+        reject_reparse_chain(parent)?;
+    }
+    fs::create_dir(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    check_private(path)
+}
+
+#[cfg(unix)]
+fn check_private(path: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = fs::symlink_metadata(path)?;
+    let uid = unsafe { libc::geteuid() };
+    if metadata.uid() != uid {
+        return Err(invalid("private path is not owned by the current user"));
+    }
+    let mode = metadata.mode() & 0o777;
+    if metadata.is_dir() {
+        if mode & 0o077 != 0 {
+            return Err(invalid("private directory must be owner-only (0700)"));
+        }
+    } else if metadata.is_file() {
+        if mode & 0o077 != 0 {
+            return Err(invalid("private file must be owner-only (0600/0400)"));
+        }
+    } else {
+        return Err(invalid("private path must be a regular file or directory"));
+    }
+    Ok(())
+}
 
 #[cfg(all(test, windows))]
 mod shutdown_failure_tests {

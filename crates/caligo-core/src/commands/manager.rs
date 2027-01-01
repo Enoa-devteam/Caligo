@@ -486,6 +486,7 @@ impl TerminalLog {
                     Some(caligo_model::login::LoginDetail::InvalidQrPicture) => "二维码数据无效",
                     Some(caligo_model::login::LoginDetail::InvalidIdentity) => "登录身份无效",
                     Some(caligo_model::login::LoginDetail::ListenerUnavailable) => "原生登录监听不可用",
+                    Some(caligo_model::login::LoginDetail::AdmissionRejected) => "QQ 版本未通过精确 hash 准入",
                     None => "",
                 };
                 let key = (snapshot.revision, phase.to_string(), snapshot.detail.map(|d| format!("{d:?}")));

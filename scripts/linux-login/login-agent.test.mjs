@@ -29,6 +29,311 @@ async function waitFor(predicate, page = 'condition') {
   throw new Error('timed out waiting for ' + page);
 }
 
+function sha256(bytes) {
+  return crypto.createHash('sha256').update(bytes).digest('hex');
+}
+
+function makeQqFixture(temp, tamperRel = null) {
+  const root = path.join(temp, 'qq-root');
+  const manifestPath = path.join(temp, 'linux-qq-manifest.json');
+  const roles = {
+    'qq': 'launcher',
+    'resources/app/wrapper.node': 'session-shell-wrapper',
+    'resources/app/major.node': 'business-js-native',
+    'resources/app/application.asar': 'app-bundle',
+  };
+  const modules = [];
+  for (const [rel, role] of Object.entries(roles)) {
+    const bytes = Buffer.from('synthetic-' + rel);
+    const full = path.join(root, rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, bytes);
+    modules.push({ role, path: rel, sha256: sha256(bytes), size_bytes: bytes.length, hash_checked: true });
+  }
+  if (tamperRel) {
+    const target = path.join(root, tamperRel);
+    const size = fs.statSync(target).size;
+    fs.writeFileSync(target, Buffer.alloc(size, 0x58));
+  }
+  const manifest = {
+    schema_version: 1,
+    baseline_id: 'qq-linux-3.2.36-55723',
+    platform: 'linux-x64',
+    qq: {
+      package_version: '3.2.36-55723',
+      deb_name: 'QQ_3.2.36_261216_amd64_01.deb',
+      deb_sha256: 'a'.repeat(64),
+      root: '/opt/QQ',
+    },
+    modules,
+    policy: {
+      on_mismatch: 'reject_before_native_call',
+      auto_multi_version: false,
+      recognition: 'exact-file-sha256',
+    },
+  };
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+  return { root, manifestPath };
+}
+
+function runAgent({ temp, tokenPath, markerDir, wrapperPath, env, binding, requireWrapperCount, fsModule = fs, originalFsModule = fs }) {
+  const sockets = [];
+  const logs = [];
+  class FakeSocket extends EventEmitter {
+    constructor() {
+      super();
+      this.destroyed = false;
+      this.written = [];
+    }
+    setEncoding() { return this; }
+    write(chunk) {
+      const line = String(chunk);
+      this.written.push(line);
+      const message = JSON.parse(line.trim());
+      if (message.type === 'hello') {
+        setImmediate(() => this.emit('data', JSON.stringify({ type: 'configure', account: ACCOUNT }) + '\n'));
+      }
+      return true;
+    }
+    destroy() {
+      if (this.destroyed) return;
+      this.destroyed = true;
+      setImmediate(() => this.emit('close'));
+    }
+    end() { this.destroy(); }
+    messages() { return this.written.map((line) => JSON.parse(line.trim())); }
+    lastMessage(type) {
+      const rows = this.messages().filter((message) => message.type === type);
+      return rows.length ? rows[rows.length - 1] : null;
+    }
+  }
+  const net = {
+    createConnection() {
+      const socket = new FakeSocket();
+      sockets.push(socket);
+      setImmediate(() => socket.emit('connect'));
+      return socket;
+    },
+  };
+  const customRequire = (id) => {
+    if (id === 'fs') return fsModule;
+    if (id === 'original-fs') return originalFsModule;
+    if (id === 'net') return net;
+    if (id === 'path') return path;
+    if (id === 'crypto') return crypto;
+    if (id === wrapperPath || id.endsWith('wrapper.node')) {
+      if (requireWrapperCount) requireWrapperCount.count += 1;
+      throw new Error('wrapper require must not run');
+    }
+    throw new Error('unexpected require ' + id);
+  };
+  const fakeProcess = {
+    pid: 4243,
+    env,
+    versions: process.versions,
+    _linkedBinding: binding,
+    stderr: { write: (chunk) => { logs.push(String(chunk)); } },
+    on() {},
+  };
+  const sandbox = {
+    require: customRequire,
+    process: fakeProcess,
+    Buffer,
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    setImmediate,
+    clearImmediate,
+    Promise,
+    Map,
+    Set,
+    Date,
+    JSON,
+    Math,
+    Proxy,
+    Reflect,
+    Error,
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(AGENT_SOURCE, sandbox, { filename: 'login-agent.js' });
+  return { sockets, logs };
+}
+
+test('linux login agent rejects tampered build before any native call', async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'caligo-agent-reject-'));
+  const requireWrapperCount = { count: 0 };
+  try {
+    const tokenPath = path.join(temp, 'agent.token');
+    fs.writeFileSync(tokenPath, TOKEN);
+    const markerDir = path.join(temp, 'run');
+    const wrapperPath = path.join(temp, 'wrapper.node');
+    const qq = makeQqFixture(temp, 'resources/app/wrapper.node');
+    let bindingCalls = 0;
+    const binding = () => {
+      bindingCalls += 1;
+      throw new Error('native binding must not be called');
+    };
+    const { sockets, logs } = runAgent({
+      temp,
+      tokenPath,
+      markerDir,
+      wrapperPath,
+      env: {
+        CALIGO_AGENT_SOCKET: path.join(temp, 'login.sock'),
+        CALIGO_AGENT_TOKEN_FILE: tokenPath,
+        CALIGO_LOGIN_OBSERVER_JS: OBSERVER_PATH,
+        CALIGO_AGENT_MARKER_DIR: markerDir,
+        CALIGO_QQ_WRAPPER_PATH: wrapperPath,
+        CALIGO_QQ_ROOT: qq.root,
+        CALIGO_QQ_MANIFEST: qq.manifestPath,
+      },
+      binding,
+      requireWrapperCount,
+    });
+    await waitFor(() => fs.existsSync(path.join(markerDir, 'agent-loaded')), 'agent marker');
+    const socket = await waitFor(() => sockets[0], 'socket connect');
+    const hello = await waitFor(() => socket.lastMessage('hello'), 'hello');
+    assert.equal(hello.admission.ok, false);
+    assert.equal(hello.admission.baseline_id, 'qq-linux-3.2.36-55723');
+    assert.equal(hello.admission.reason, 'module_hash_mismatch');
+    assert.equal(hello.admission.files_checked, 4);
+    assert.deepEqual(hello.admission.mismatch_roles, ['session-shell-wrapper']);
+
+    const failed = await waitFor(() => {
+      const message = socket.lastMessage('state');
+      return message && message.phase === 'failed' && message.detail === 'admission_rejected' ? message : null;
+    }, 'admission_rejected state');
+    assert.equal(failed.qr_png_base64, null);
+
+    for (const [id, op] of [[1, 'refresh'], [2, 'verify'], [3, 'rebind']]) {
+      socket.emit('data', JSON.stringify({ type: 'command', id, op }) + '\n');
+      const result = await waitFor(() => {
+        return socket.messages().find((message) => message.type === 'command_result' && message.id === id);
+      }, 'command ' + op);
+      assert.equal(result.ok, false);
+      assert.equal(result.reason, 'admission_rejected');
+    }
+    assert.equal(bindingCalls, 0);
+    assert.equal(requireWrapperCount.count, 0);
+    const logText = logs.join('');
+    assert.match(logText, /admission-rejected roles=session-shell-wrapper/);
+    assert.equal(logText.includes(TOKEN), false);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('linux login agent rejects missing manifest before any native call', async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'caligo-agent-manifest-missing-'));
+  try {
+    const tokenPath = path.join(temp, 'agent.token');
+    fs.writeFileSync(tokenPath, TOKEN);
+    const markerDir = path.join(temp, 'run');
+    const wrapperPath = path.join(temp, 'wrapper.node');
+    const qq = makeQqFixture(temp);
+    let bindingCalls = 0;
+    const { sockets, logs } = runAgent({
+      temp,
+      tokenPath,
+      markerDir,
+      wrapperPath,
+      env: {
+        CALIGO_AGENT_SOCKET: path.join(temp, 'login.sock'),
+        CALIGO_AGENT_TOKEN_FILE: tokenPath,
+        CALIGO_LOGIN_OBSERVER_JS: OBSERVER_PATH,
+        CALIGO_AGENT_MARKER_DIR: markerDir,
+        CALIGO_QQ_WRAPPER_PATH: wrapperPath,
+        CALIGO_QQ_ROOT: qq.root,
+        CALIGO_QQ_MANIFEST: path.join(temp, 'missing-manifest.json'),
+      },
+      binding: () => { bindingCalls += 1; throw new Error('must not bind'); },
+      requireWrapperCount: null,
+    });
+    await waitFor(() => fs.existsSync(path.join(markerDir, 'agent-loaded')), 'agent marker');
+    const socket = await waitFor(() => sockets[0], 'socket connect');
+    const hello = await waitFor(() => socket.lastMessage('hello'), 'hello');
+    assert.equal(hello.admission.ok, false);
+    assert.equal(hello.admission.baseline_id, 'unknown');
+    assert.equal(hello.admission.reason, 'manifest_missing');
+    assert.equal(hello.admission.files_checked, 0);
+    await waitFor(() => {
+      const message = socket.lastMessage('state');
+      return message && message.phase === 'failed' && message.detail === 'admission_rejected' ? message : null;
+    }, 'admission_rejected state');
+    assert.equal(bindingCalls, 0);
+    assert.equal(logs.join('').includes(TOKEN), false);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('linux login agent hashes raw files despite Electron asar and loader shim redirects', async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'caligo-agent-rawfs-'));
+  try {
+    const tokenPath = path.join(temp, 'agent.token');
+    fs.writeFileSync(tokenPath, TOKEN);
+    const markerDir = path.join(temp, 'run');
+    const wrapperPath = path.join(temp, 'wrapper.node');
+    const qq = makeQqFixture(temp);
+    const patch = (electronAsar) => new Proxy(fs, {
+      get(target, prop) {
+        if (prop === 'lstatSync' && electronAsar) {
+          return (p, ...args) => {
+            if (String(p).endsWith('/resources/app/application.asar')) {
+              return { isFile: () => false, isSymbolicLink: () => false, isDirectory: () => true, size: 0 };
+            }
+            return fs.lstatSync(p, ...args);
+          };
+        }
+        if (prop === 'openSync') {
+          return (p, ...args) => {
+            const text = String(p);
+            if (text.endsWith('/resources/app/package.json')) {
+              throw Object.assign(new Error('simulated loader redirect'), { code: 'ENOENT' });
+            }
+            return fs.openSync(p, ...args);
+          };
+        }
+        const value = target[prop];
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    let bindingCalls = 0;
+    const { sockets } = runAgent({
+      temp,
+      tokenPath,
+      markerDir,
+      wrapperPath,
+      env: {
+        CALIGO_AGENT_SOCKET: path.join(temp, 'login.sock'),
+        CALIGO_AGENT_TOKEN_FILE: tokenPath,
+        CALIGO_LOGIN_OBSERVER_JS: OBSERVER_PATH,
+        CALIGO_AGENT_MARKER_DIR: markerDir,
+        CALIGO_QQ_WRAPPER_PATH: wrapperPath,
+        CALIGO_QQ_ROOT: qq.root,
+        CALIGO_QQ_MANIFEST: qq.manifestPath,
+      },
+      binding: () => { bindingCalls += 1; throw new Error('must fail closed'); },
+      requireWrapperCount: null,
+      fsModule: patch(true),
+      originalFsModule: patch(false),
+    });
+    await waitFor(() => fs.existsSync(path.join(markerDir, 'agent-loaded')), 'agent marker');
+    const socket = await waitFor(() => sockets[0], 'socket connect');
+    const hello = await waitFor(() => socket.lastMessage('hello'), 'hello');
+    assert.equal(hello.admission.ok, true);
+    assert.equal(hello.admission.reason, 'ok');
+    assert.equal(hello.admission.files_checked, 4);
+    assert.deepEqual(hello.admission.mismatch_roles, []);
+    assert.ok(bindingCalls >= 1, 'admitted build may reach the native binding');
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test('linux login agent drives observer state, commands and non-leaking IPC', async () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'caligo-agent-test-'));
   try {
@@ -36,6 +341,7 @@ test('linux login agent drives observer state, commands and non-leaking IPC', as
     fs.writeFileSync(tokenPath, TOKEN);
     const markerDir = path.join(temp, 'run');
     const wrapperPath = path.join(temp, 'wrapper.node');
+    const qq = makeQqFixture(temp);
 
     let listener = null;
     let qrRequests = 0;
@@ -155,6 +461,7 @@ test('linux login agent drives observer state, commands and non-leaking IPC', as
     };
     const customRequire = (id) => {
       if (id === 'fs') return fs;
+      if (id === 'original-fs') return fs;
       if (id === 'net') return net;
       if (id === 'path') return path;
       if (id === 'crypto') return crypto;
@@ -169,6 +476,8 @@ test('linux login agent drives observer state, commands and non-leaking IPC', as
         CALIGO_LOGIN_OBSERVER_JS: OBSERVER_PATH,
         CALIGO_AGENT_MARKER_DIR: markerDir,
         CALIGO_QQ_WRAPPER_PATH: wrapperPath,
+        CALIGO_QQ_ROOT: qq.root,
+        CALIGO_QQ_MANIFEST: qq.manifestPath,
       },
       versions: process.versions,
       _linkedBinding: () => binding,
@@ -207,6 +516,11 @@ test('linux login agent drives observer state, commands and non-leaking IPC', as
     assert.equal(hello.token, TOKEN);
     assert.equal(hello.pid, 4242);
     assert.equal(hello.qq_version, null);
+    assert.equal(hello.admission.ok, true);
+    assert.equal(hello.admission.baseline_id, 'qq-linux-3.2.36-55723');
+    assert.equal(hello.admission.reason, 'ok');
+    assert.equal(hello.admission.files_checked, 4);
+    assert.deepEqual(hello.admission.mismatch_roles, []);
 
     const connecting = await waitFor(() => {
       const message = socket.lastMessage('state');

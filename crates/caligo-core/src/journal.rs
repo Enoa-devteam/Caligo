@@ -191,6 +191,12 @@ impl Journal {
             .truncate(false)
             .open(&path)
             .map_err(JournalError::Io)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                .map_err(JournalError::Io)?;
+        }
         let size_before = file.metadata().map_err(JournalError::Io)?.len();
         let mut buf = Vec::with_capacity(size_before.min(64 * 1024 * 1024) as usize);
         file.seek(SeekFrom::Start(0)).map_err(JournalError::Io)?;

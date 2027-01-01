@@ -6,11 +6,15 @@
 //!       [--bind 127.0.0.1:57601] [--agent-socket /run/caligo/login.sock]
 //!       [--proxy-listen 0.0.0.0:57600 --public-authority 127.0.0.1:57600]
 //!   caligo-linux healthcheck --root <abs> [--bind 127.0.0.1:57601] [--require-agent]
+//!   caligo-linux verify-qq [--root /opt/QQ]
+//!   caligo-linux inspect-qq --pid <pid> [--root /opt/QQ]
 
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 use caligo_linux::config;
 use caligo_linux::control::ControlPlane;
+use caligo_linux::inspect;
+use caligo_linux::manifest;
 use serde_json::json;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -21,18 +25,28 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
-Caligo Linux login control plane (P2)
+Caligo Linux login control plane (P2) and exact-version admission (P3)
 
 Usage
   caligo-linux init --root <absolute-private-root> --account <uin>
   caligo-linux manage --root <absolute-private-root> [--terminal]
       [--bind 127.0.0.1:57601] [--agent-socket /run/caligo/login.sock]
       [--proxy-listen 0.0.0.0:57600 --public-authority 127.0.0.1:57600]
+      [--core-pipe-prefix /run/caligo/core]
+      [--onebot-http-bind 127.0.0.1:5700] [--onebot-ws-bind 127.0.0.1:6700]
+      [--onebot-sse-bind 127.0.0.1:6701] [--onebot-mcp-bind 127.0.0.1:6702]
+      [--onebot-http-public-bind 0.0.0.0:5700] [--onebot-ws-public-bind 0.0.0.0:6700]
+      [--onebot-sse-public-bind 0.0.0.0:6701] [--onebot-mcp-public-bind 0.0.0.0:6702]
   caligo-linux healthcheck --root <absolute-private-root> [--bind 127.0.0.1:57601]
       [--require-agent]
+  caligo-linux verify-qq [--root /opt/QQ]
+  caligo-linux inspect-qq --pid <pid> [--root /opt/QQ]
 
 The management HTTP listener is loopback-only. Container browser access uses
 the audited reverse proxy with a canonical 127.0.0.1 public authority.
+verify-qq checks the pinned Linux QQNT 3.2.36-55723 manifest (exit 0 admitted,
+2 rejected); inspect-qq checks a live /proc process, loaded wrapper/major
+modules, process generation and the same manifest without modifying it.
 ";
 
 static STOP_SIGNAL: AtomicBool = AtomicBool::new(false);
@@ -57,6 +71,15 @@ struct ManageArgs {
     agent_socket: PathBuf,
     proxy_listen: Option<SocketAddr>,
     public_authority: Option<String>,
+    core_pipe_prefix: PathBuf,
+    onebot_http: SocketAddr,
+    onebot_ws: Option<SocketAddr>,
+    onebot_sse: Option<SocketAddr>,
+    onebot_mcp: Option<SocketAddr>,
+    onebot_http_public: Option<SocketAddr>,
+    onebot_ws_public: Option<SocketAddr>,
+    onebot_sse_public: Option<SocketAddr>,
+    onebot_mcp_public: Option<SocketAddr>,
 }
 
 fn parse_manage_args(raw: &[String]) -> Result<ManageArgs, String> {
@@ -68,6 +91,17 @@ fn parse_manage_args(raw: &[String]) -> Result<ManageArgs, String> {
     let mut agent_socket = PathBuf::from("/run/caligo/login.sock");
     let mut proxy_listen = None;
     let mut public_authority = None;
+    let mut core_pipe_prefix = PathBuf::from("/run/caligo/core");
+    let mut onebot_http: SocketAddr = "127.0.0.1:5700"
+        .parse()
+        .map_err(|_| "invalid default onebot bind".to_string())?;
+    let mut onebot_ws = None;
+    let mut onebot_sse = None;
+    let mut onebot_mcp = None;
+    let mut onebot_http_public: Option<SocketAddr> = None;
+    let mut onebot_ws_public: Option<SocketAddr> = None;
+    let mut onebot_sse_public: Option<SocketAddr> = None;
+    let mut onebot_mcp_public: Option<SocketAddr> = None;
     let mut index = 0;
     while index < raw.len() {
         match raw[index].as_str() {
@@ -104,6 +138,84 @@ fn parse_manage_args(raw: &[String]) -> Result<ManageArgs, String> {
                 index += 1;
                 public_authority = raw.get(index).cloned();
             }
+            "--core-pipe-prefix" => {
+                index += 1;
+                core_pipe_prefix = raw
+                    .get(index)
+                    .map(PathBuf::from)
+                    .ok_or_else(|| "--core-pipe-prefix <absolute-path> is required".to_string())?;
+            }
+            "--onebot-http-bind" => {
+                index += 1;
+                onebot_http = raw
+                    .get(index)
+                    .ok_or_else(|| "--onebot-http-bind <loopback-address> is required".to_string())?
+                    .parse()
+                    .map_err(|_| "invalid --onebot-http-bind address".to_string())?;
+            }
+            "--onebot-ws-bind" => {
+                index += 1;
+                onebot_ws = Some(
+                    raw.get(index)
+                        .ok_or_else(|| "--onebot-ws-bind <loopback-address> is required".to_string())?
+                        .parse()
+                        .map_err(|_| "invalid --onebot-ws-bind address".to_string())?,
+                );
+            }
+            "--onebot-sse-bind" => {
+                index += 1;
+                onebot_sse = Some(
+                    raw.get(index)
+                        .ok_or_else(|| "--onebot-sse-bind <loopback-address> is required".to_string())?
+                        .parse()
+                        .map_err(|_| "invalid --onebot-sse-bind address".to_string())?,
+                );
+            }
+            "--onebot-mcp-bind" => {
+                index += 1;
+                onebot_mcp = Some(
+                    raw.get(index)
+                        .ok_or_else(|| "--onebot-mcp-bind <loopback-address> is required".to_string())?
+                        .parse()
+                        .map_err(|_| "invalid --onebot-mcp-bind address".to_string())?,
+                );
+            }
+            "--onebot-http-public-bind" => {
+                index += 1;
+                onebot_http_public = Some(
+                    raw.get(index)
+                        .ok_or_else(|| "--onebot-http-public-bind <address> is required".to_string())?
+                        .parse()
+                        .map_err(|_| "invalid --onebot-http-public-bind address".to_string())?,
+                );
+            }
+            "--onebot-ws-public-bind" => {
+                index += 1;
+                onebot_ws_public = Some(
+                    raw.get(index)
+                        .ok_or_else(|| "--onebot-ws-public-bind <address> is required".to_string())?
+                        .parse()
+                        .map_err(|_| "invalid --onebot-ws-public-bind address".to_string())?,
+                );
+            }
+            "--onebot-sse-public-bind" => {
+                index += 1;
+                onebot_sse_public = Some(
+                    raw.get(index)
+                        .ok_or_else(|| "--onebot-sse-public-bind <address> is required".to_string())?
+                        .parse()
+                        .map_err(|_| "invalid --onebot-sse-public-bind address".to_string())?,
+                );
+            }
+            "--onebot-mcp-public-bind" => {
+                index += 1;
+                onebot_mcp_public = Some(
+                    raw.get(index)
+                        .ok_or_else(|| "--onebot-mcp-public-bind <address> is required".to_string())?
+                        .parse()
+                        .map_err(|_| "invalid --onebot-mcp-public-bind address".to_string())?,
+                );
+            }
             value => return Err(format!("unknown option {value}")),
         }
         index += 1;
@@ -117,6 +229,25 @@ fn parse_manage_args(raw: &[String]) -> Result<ManageArgs, String> {
     }
     if !bind.ip().is_loopback() {
         return Err("--bind must be a loopback address".into());
+    }
+    if !core_pipe_prefix.is_absolute() {
+        return Err("--core-pipe-prefix must be an absolute path".into());
+    }
+    for address in [Some(onebot_http), onebot_ws, onebot_sse, onebot_mcp]
+        .into_iter()
+        .flatten()
+    {
+        if !address.ip().is_loopback() {
+            return Err("OneBot binds must be loopback addresses".into());
+        }
+    }
+    for address in [onebot_http_public, onebot_ws_public, onebot_sse_public, onebot_mcp_public]
+        .into_iter()
+        .flatten()
+    {
+        if !(address.ip().is_loopback() || address.ip().is_unspecified()) {
+            return Err("OneBot public relay binds must be loopback or unspecified addresses".into());
+        }
     }
     if proxy_listen.is_some() != public_authority.is_some() {
         return Err("--proxy-listen and --public-authority must be provided together".into());
@@ -136,6 +267,15 @@ fn parse_manage_args(raw: &[String]) -> Result<ManageArgs, String> {
         agent_socket,
         proxy_listen,
         public_authority,
+        core_pipe_prefix,
+        onebot_http,
+        onebot_ws,
+        onebot_sse,
+        onebot_mcp,
+        onebot_http_public,
+        onebot_ws_public,
+        onebot_sse_public,
+        onebot_mcp_public,
     })
 }
 
@@ -284,6 +424,7 @@ mod unix_manage {
     use super::*;
     use caligo_linux::ipc::AgentServer;
     use caligo_linux::management::{ManagementConfig, ManagementHttpServer};
+    use caligo_linux::p3::{P3Config, P3Runtime};
     use caligo_linux::proxy::{ProxyConfig, ProxyServer};
     use std::path::Path;
 
@@ -293,6 +434,7 @@ mod unix_manage {
         agent_server: &mut AgentServer,
         management: &mut Option<ManagementHttpServer>,
         proxy: &mut Option<ProxyServer>,
+        p3: &mut Option<P3Runtime>,
     ) {
         control.shutdown();
         if let Some(mut server) = management.take() {
@@ -302,6 +444,9 @@ mod unix_manage {
             let _ = server.shutdown();
         }
         let _ = agent_server.shutdown();
+        if let Some(mut runtime) = p3.take() {
+            runtime.shutdown();
+        }
         config::remove_agent_token(root);
     }
 
@@ -329,8 +474,12 @@ mod unix_manage {
                 return ExitCode::from(3);
             }
         };
-        let control = match ControlPlane::new(&root, config, management_token.clone(), agent_token)
-        {
+        let control = match ControlPlane::new(
+            &root,
+            config,
+            management_token.clone(),
+            agent_token.clone(),
+        ) {
             Ok(control) => control,
             Err(error) => {
                 eprintln!("control plane initialization failed: {error}");
@@ -349,11 +498,44 @@ mod unix_manage {
         };
         let mut management: Option<ManagementHttpServer> = None;
         let mut proxy: Option<ProxyServer> = None;
+        let mut p3: Option<P3Runtime> = None;
+        match P3Runtime::start(P3Config {
+            root: root.clone(),
+            account: control.account().to_string(),
+            pipe_prefix: args.core_pipe_prefix.to_string_lossy().into_owned(),
+            onebot_http: args.onebot_http,
+            onebot_ws: args.onebot_ws,
+            onebot_sse: args.onebot_sse,
+            onebot_mcp: args.onebot_mcp,
+            onebot_http_public: args.onebot_http_public,
+            onebot_ws_public: args.onebot_ws_public,
+            onebot_sse_public: args.onebot_sse_public,
+            onebot_mcp_public: args.onebot_mcp_public,
+            access_token: management_token.clone(),
+            bridge_token: agent_token.clone(),
+        }) {
+            Ok(runtime) => {
+                control.enable_message_bridge();
+                p3 = Some(runtime);
+            }
+            Err(error) => {
+                eprintln!("core/OneBot runtime startup failed: {error}");
+                shutdown_parts(
+                    &control,
+                    &root,
+                    &mut agent_server,
+                    &mut management,
+                    &mut proxy,
+                    &mut p3,
+                );
+                return ExitCode::from(7);
+            }
+        }
         if !args.terminal {
             let mut server = match ManagementHttpServer::start(
                 ManagementConfig {
                     bind: args.bind,
-                    bearer_token: management_token,
+                    bearer_token: management_token.clone(),
                 },
                 Arc::clone(&control),
             ) {
@@ -366,6 +548,7 @@ mod unix_manage {
                         &mut agent_server,
                         &mut management,
                         &mut proxy,
+                        &mut p3,
                     );
                     return ExitCode::from(6);
                 }
@@ -388,6 +571,7 @@ mod unix_manage {
                             &mut agent_server,
                             &mut management,
                             &mut proxy,
+                            &mut p3,
                         );
                         return ExitCode::from(6);
                     }
@@ -401,11 +585,15 @@ mod unix_manage {
                 "agent_socket": args.agent_socket,
                 "root": root,
                 "linux_p2": true,
-                "message_bridge": false,
+                "linux_p3": true,
+                "message_bridge": true,
             });
             if let Some(proxy) = &proxy {
                 metadata["proxy_endpoint"] = json!(format!("http://{}", proxy.local_addr()));
                 metadata["public_authority"] = json!(args.public_authority);
+            }
+            if let Some(runtime) = &p3 {
+                metadata["p3"] = runtime.endpoint_value();
             }
             println!("{metadata}");
             let _ = std::io::stdout().flush();
@@ -418,6 +606,7 @@ mod unix_manage {
                 &mut agent_server,
                 &mut management,
                 &mut proxy,
+                &mut p3,
             );
             return ExitCode::SUCCESS;
         }
@@ -438,6 +627,7 @@ mod unix_manage {
             &mut agent_server,
             &mut management,
             &mut proxy,
+            &mut p3,
         );
         ExitCode::SUCCESS
     }
@@ -565,6 +755,107 @@ fn cmd_healthcheck(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn parse_root_option(args: &[String], usage: &str) -> Result<PathBuf, String> {
+    let mut root = PathBuf::from(manifest::DEFAULT_QQ_ROOT);
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--root" => {
+                index += 1;
+                root = args
+                    .get(index)
+                    .map(PathBuf::from)
+                    .ok_or_else(|| "--root <path> is required".to_string())?;
+            }
+            value => return Err(format!("unknown option {value} ({usage})")),
+        }
+        index += 1;
+    }
+    if !root.is_absolute() {
+        return Err("--root must be an absolute path".into());
+    }
+    Ok(root)
+}
+
+fn cmd_verify_qq(args: &[String]) -> ExitCode {
+    let root = match parse_root_option(args, "verify-qq [--root /opt/QQ]") {
+        Ok(root) => root,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::from(2);
+        }
+    };
+    let report = manifest::verify_root(&manifest::pinned(), &root);
+    if manifest::write_report(&report).is_err() {
+        eprintln!("verify-qq: failed to write report");
+        return ExitCode::from(1);
+    }
+    if report.allowed {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(2)
+    }
+}
+
+fn cmd_inspect_qq(args: &[String]) -> ExitCode {
+    let mut pid: Option<u32> = None;
+    let mut root = PathBuf::from(manifest::DEFAULT_QQ_ROOT);
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--pid" => {
+                index += 1;
+                pid = args.get(index).and_then(|value| value.parse::<u32>().ok());
+                if pid.is_none() {
+                    eprintln!("--pid must be a positive decimal process id");
+                    return ExitCode::from(2);
+                }
+            }
+            "--root" => {
+                index += 1;
+                root = match args.get(index).map(PathBuf::from) {
+                    Some(path) => path,
+                    None => {
+                        eprintln!("--root <path> is required");
+                        return ExitCode::from(2);
+                    }
+                };
+            }
+            value => {
+                eprintln!("unknown option {value} (inspect-qq --pid <pid> [--root /opt/QQ])");
+                return ExitCode::from(2);
+            }
+        }
+        index += 1;
+    }
+    let Some(pid) = pid.filter(|pid| *pid > 0) else {
+        eprintln!("inspect-qq requires --pid <positive-process-id>");
+        return ExitCode::from(2);
+    };
+    if !root.is_absolute() {
+        eprintln!("--root must be an absolute path");
+        return ExitCode::from(2);
+    }
+    let manifest = manifest::pinned();
+    match inspect::inspect_process(pid, &root, &manifest) {
+        Ok(report) => {
+            if manifest::write_report(&report).is_err() {
+                eprintln!("inspect-qq: failed to write report");
+                return ExitCode::from(1);
+            }
+            if report.allowed {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(2)
+            }
+        }
+        Err(error) => {
+            eprintln!("inspect-qq: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.split_first().map(|(command, rest)| (command.as_str(), rest)) {
@@ -575,6 +866,8 @@ fn main() -> ExitCode {
         Some(("init", rest)) => cmd_init(rest),
         Some(("manage", rest)) => cmd_manage(rest),
         Some(("healthcheck", rest)) => cmd_healthcheck(rest),
+        Some(("verify-qq", rest)) => cmd_verify_qq(rest),
+        Some(("inspect-qq", rest)) => cmd_inspect_qq(rest),
         Some((command, _)) => {
             eprintln!("unknown command: {command}\n\n{USAGE}");
             ExitCode::from(2)

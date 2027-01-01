@@ -22,7 +22,8 @@ lifecycle() {
 lifecycle "entrypoint_start"
 
 # Clear stale per-run IPC state and any X server lock only when no Xvfb runs.
-rm -f /run/caligo/agent-loaded /run/caligo/login.sock "$CALIGO_ROOT/agent.token" 2>/dev/null || true
+rm -f /run/caligo/agent-loaded /run/caligo/login.sock \
+  /run/caligo/core-bridge /run/caligo/core-control "$CALIGO_ROOT/agent.token" 2>/dev/null || true
 DISPLAY_NUM="${DISPLAY#:}"
 DISPLAY_NUM="${DISPLAY_NUM%%.*}"
 X_LOCK="/tmp/.X${DISPLAY_NUM}-lock"
@@ -166,6 +167,15 @@ lifecycle "agent_loaded_marker=$AGENT_LOADED"
   --agent-socket /run/caligo/login.sock \
   --proxy-listen 0.0.0.0:57600 \
   --public-authority "${CALIGO_PUBLIC_AUTHORITY:-127.0.0.1:57600}" \
+  --core-pipe-prefix /run/caligo/core \
+  --onebot-http-bind 127.0.0.1:5710 \
+  --onebot-ws-bind 127.0.0.1:6710 \
+  --onebot-sse-bind 127.0.0.1:6711 \
+  --onebot-mcp-bind 127.0.0.1:6712 \
+  --onebot-http-public-bind 0.0.0.0:5700 \
+  --onebot-ws-public-bind 0.0.0.0:6700 \
+  --onebot-sse-public-bind 0.0.0.0:6701 \
+  --onebot-mcp-public-bind 0.0.0.0:6702 \
   >> "$LOG_DIR/manager.log" 2>&1 &
  MANAGER_PID=$!
 echo "$MANAGER_PID" > "$LOG_DIR/manager.pid"

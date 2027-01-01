@@ -38,6 +38,7 @@ pub enum LoginDetail {
     InvalidIdentity,
     Logout,
     ListenerUnavailable,
+    AdmissionRejected,
 }
 
 /// Bounded, fixed-label login state. `revision` is monotonic for one observer
@@ -112,6 +113,7 @@ impl LoginStateSnapshot {
                                 | LoginDetail::InvalidQrPicture
                                 | LoginDetail::InvalidIdentity
                                 | LoginDetail::ListenerUnavailable
+                                | LoginDetail::AdmissionRejected
                         )
                     )
             }

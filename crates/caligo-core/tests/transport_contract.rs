@@ -13,15 +13,22 @@ use caligo_core::ipc::{BridgeMsg, CoreToBridgeMsg, Role, PROTOCOL_VERSION_V2};
 use caligo_core::transport::{connect_client, generate_token, token_hex, PipeServer};
 
 fn unique_prefix(tag: &str) -> String {
-    format!(
-        "\\\\.\\pipe\\caligo-k5-{}-{}-{}",
-        tag,
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    )
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    #[cfg(windows)]
+    {
+        format!("\\\\.\\pipe\\caligo-k5-{}-{}-{}", tag, std::process::id(), nanos)
+    }
+    #[cfg(unix)]
+    {
+        format!("/tmp/caligo-k5-{tag}-{}-{}", std::process::id(), nanos % 1_000_000_000)
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        format!("caligo-k5-{tag}-{}-{}", std::process::id(), nanos)
+    }
 }
 
 fn encode(msg: &BridgeMsg) -> Vec<u8> {

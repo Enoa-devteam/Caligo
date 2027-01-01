@@ -64,15 +64,22 @@
 `Queued`、`NativeStarted`、`BusinessAccepted` 与带稳定身份的业务成功是不同证据。
 consumer、会话、core 状态和 OneBot 输出都要分别核对，不能凭某个类型名推断端到端语义。
 
-## Linux P2 登录控制面
+## Linux 登录控制面与 P3 桥接平台
 
-[caligo-linux](../../crates/caligo-linux/src/lib.rs) 是独立的最小 Linux 登录控制面，不编译或修改 Windows
-命名管道/daemon 合同：复用 `caligo-model::login` 状态模型与共享
+[caligo-linux](../../crates/caligo-linux/src/lib.rs) 提供最小 Linux 登录控制面并装配 P3 bridge 平台，
+不修改 Windows 命名管道/daemon 合同：复用 `caligo-model::login` 状态模型与共享
 `login_observer.js`（由 [scripts/linux-login/](../../scripts/linux-login/README.md) 的 loader 注入官方
 Linux QQ 进程），通过私有 Unix domain socket + 每轮 token 的 NDJSON 协议交换内存登录状态/二维码与显式
 `refresh`/`verify`/`rebind`/`stop` 命令。管理 HTTP 只监听容器回环（Bearer、Host/Origin、CSP、no-store、
 无外网资源/浏览器存储），Docker 浏览器访问经受审计反向代理且只接受回环 `public-authority`。
-二维码只在内存并由鉴权登录端点返回，生命周期账本只记固定标签；消息桥接/发送/未确认请求规则仍属 P3。
+二维码只在内存并由鉴权登录端点返回，生命周期账本只记固定标签。
+
+P3 将共享 [caligo-core](../../crates/caligo-core/src/daemon.rs) 迁移到 Unix domain socket transport
+（`transport/unix.rs`，Windows 命名管道实现保留），由 `caligo-linux manage` 启动 core daemon 与 OneBot
+HTTP/WS/SSE/MCP；`bridge-agent.js` 在准入通过且登录确认后连接 v3 bridge IPC，实现固定 Linux
+`LoginInfo`/好友/群只读查询与文本私聊/群聊收发/精确回读；`relay.rs` 提供容器 OneBot 公开端口到
+回环组件的受控 TCP 中继。登录后现场证据与未闭合边界见
+[issue #43 P3 验收](../acceptance/2027-01-01-issue43-linux-p3-bridge.md)。
 
 ## 接收与 OneBot
 

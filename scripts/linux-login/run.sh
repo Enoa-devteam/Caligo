@@ -94,14 +94,22 @@ cmd_build() {
   rm -rf "$IMAGE_CONTEXT"
   mkdir -p "$IMAGE_CONTEXT"
   cp "$SCRIPT_DIR/Dockerfile" "$SCRIPT_DIR/caligo_loader.c" "$SCRIPT_DIR/login-loader.js" \
-     "$SCRIPT_DIR/login-agent.js" "$SCRIPT_DIR/entrypoint.sh" "$IMAGE_CONTEXT/"
+     "$SCRIPT_DIR/login-agent.js" "$SCRIPT_DIR/bridge-agent.js" "$SCRIPT_DIR/entrypoint.sh" "$IMAGE_CONTEXT/"
   cp "$ROOT_RAW/crates/caligo-bridge/src/login_observer.js" "$IMAGE_CONTEXT/login_observer.js"
+  cp "$ROOT_RAW/docs/contracts/linux-qq-3.2.36-55723.manifest.json" "$IMAGE_CONTEXT/linux-qq-manifest.json"
+  mkdir -p "$IMAGE_CONTEXT/docs/contracts"
+  cp "$ROOT_RAW/docs/contracts/linux-qq-3.2.36-55723.manifest.json" \
+     "$IMAGE_CONTEXT/docs/contracts/linux-qq-3.2.36-55723.manifest.json"
   cp "$deb" "$IMAGE_CONTEXT/$QQ_DEB_NAME"
   cp "$ROOT_RAW/Cargo.toml" "$ROOT_RAW/Cargo.lock" "$IMAGE_CONTEXT/"
   mkdir -p "$IMAGE_CONTEXT/crates"
   cp -R "$ROOT_RAW/crates/." "$IMAGE_CONTEXT/crates/"
   echo "Building $IMAGE from pinned bases and QQ deb $QQ_DEB_SHA256"
-  docker build -t "$IMAGE" -f "$IMAGE_CONTEXT/Dockerfile" "$IMAGE_CONTEXT"
+  local build_args=()
+  if [ -n "${CALIGO_APT_MIRROR:-}" ]; then
+    build_args+=(--build-arg "APT_MIRROR=$CALIGO_APT_MIRROR")
+  fi
+  docker build "${build_args[@]}" -t "$IMAGE" -f "$IMAGE_CONTEXT/Dockerfile" "$IMAGE_CONTEXT"
   rm -rf "$IMAGE_CONTEXT"
   docker image inspect "$IMAGE" --format 'image_id={{.Id}}' || true
 }
@@ -110,6 +118,7 @@ cmd_start() {
   need_docker
   local run_dir_arg="" account="" data_volume="" data_dir_arg="" caligo_volume="" caligo_dir_arg=""
   local public_port=57600 vnc=0 hostname="caligo-qq-login" container="" confirm=0
+  local onebot_http_port="" onebot_ws_port="" onebot_sse_port="" onebot_mcp_port=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --account) account="${2:-}"; shift 2 ;;
@@ -118,6 +127,10 @@ cmd_start() {
       --caligo-volume) caligo_volume="${2:-}"; shift 2 ;;
       --caligo-dir) caligo_dir_arg="${2:-}"; shift 2 ;;
       --public-port) public_port="${2:-}"; shift 2 ;;
+      --onebot-http-port) onebot_http_port="${2:-}"; shift 2 ;;
+      --onebot-ws-port) onebot_ws_port="${2:-}"; shift 2 ;;
+      --onebot-sse-port) onebot_sse_port="${2:-}"; shift 2 ;;
+      --onebot-mcp-port) onebot_mcp_port="${2:-}"; shift 2 ;;
       --vnc) vnc=1; shift ;;
       --hostname) hostname="${2:-}"; shift 2 ;;
       --container) container="${2:-}"; shift 2 ;;
@@ -130,6 +143,11 @@ cmd_start() {
   [ "$confirm" = 1 ] || die "pass --confirm-designated-test-instance after verifying the designated test instance."
   [[ "$account" =~ ^[1-9][0-9]{0,19}$ ]] || die "--account must be a positive decimal QQ uin"
   [[ "$public_port" =~ ^[0-9]+$ ]] && [ "$public_port" -ge 1 ] && [ "$public_port" -le 65535 ] || die "invalid --public-port"
+  for pair in "http:$onebot_http_port" "ws:$onebot_ws_port" "sse:$onebot_sse_port" "mcp:$onebot_mcp_port"; do
+    local label="${pair%%:*}" port="${pair#*:}"
+    [ -z "$port" ] && continue
+    [[ "$port" =~ ^[0-9]+$ ]] && [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || die "invalid --onebot-$label-port"
+  done
   [[ "$hostname" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]] || die "invalid hostname"
   docker image inspect "$IMAGE" >/dev/null 2>&1 || die "image $IMAGE missing; run build first"
 
@@ -175,6 +193,10 @@ cmd_start() {
   else
     args+=(-v "$caligo_volume:/var/lib/caligo")
   fi
+  if [ -n "$onebot_http_port" ]; then args+=(-p "127.0.0.1:$onebot_http_port:5700"); fi
+  if [ -n "$onebot_ws_port" ]; then args+=(-p "127.0.0.1:$onebot_ws_port:6700"); fi
+  if [ -n "$onebot_sse_port" ]; then args+=(-p "127.0.0.1:$onebot_sse_port:6701"); fi
+  if [ -n "$onebot_mcp_port" ]; then args+=(-p "127.0.0.1:$onebot_mcp_port:6702"); fi
   if [ "$vnc" = 1 ]; then
     args+=(-e CALIGO_VNC=1 -p 127.0.0.1:6080:6080)
   fi
@@ -201,8 +223,12 @@ cmd_start() {
   "hostname": "$hostname",
   "timezone": "UTC",
   "user": "qq (uid 1000)",
-  "public_port": $public_port,
-  "vnc": $([ "$vnc" = 1 ] && echo true || echo false),
+   "public_port": $public_port,
+   "onebot_http_port": ${onebot_http_port:-null},
+   "onebot_ws_port": ${onebot_ws_port:-null},
+   "onebot_sse_port": ${onebot_sse_port:-null},
+   "onebot_mcp_port": ${onebot_mcp_port:-null},
+   "vnc": $([ "$vnc" = 1 ] && echo true || echo false),
   "confirm_designated_test_instance": true,
   "qq_volume": "$data_mount",
   "caligo_volume": "$caligo_mount",

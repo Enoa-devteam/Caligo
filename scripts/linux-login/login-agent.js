@@ -12,13 +12,25 @@
   var net = require('net');
   var path = require('path');
   var crypto = require('crypto');
+  // Electron patches fs for asar archives (application.asar appears as a
+  // directory) and the P2 LD_PRELOAD shim redirects package.json reads to an
+  // in-memory rewritten copy. Admission must hash the exact installed bytes:
+  // original-fs bypasses the Electron asar patch and the package.json alias
+  // below avoids the suffix match in caligo_loader.c.
+  var rawFs = null;
+  try { rawFs = require('original-fs'); } catch (_) { rawFs = null; }
+  var sourceFs = rawFs || fs;
 
   var socketPath = process.env.CALIGO_AGENT_SOCKET || '/run/caligo/login.sock';
   var tokenPath = process.env.CALIGO_AGENT_TOKEN_FILE || '/var/lib/caligo/agent.token';
   var observerPath = process.env.CALIGO_LOGIN_OBSERVER_JS || '/opt/caligo/login_observer.js';
   var markerDir = process.env.CALIGO_AGENT_MARKER_DIR || path.dirname(socketPath);
   var wrapperPath = process.env.CALIGO_QQ_WRAPPER_PATH || '/opt/QQ/resources/app/wrapper.node';
+  var qqRoot = process.env.CALIGO_QQ_ROOT || '/opt/QQ';
+  var manifestPath = process.env.CALIGO_QQ_MANIFEST || '/opt/caligo/linux-qq-manifest.json';
   var MAX_LINE = 256 * 1024;
+  var MAX_MANIFEST_BYTES = 64 * 1024;
+  var MAX_MODULES = 32;
 
   function log(message) {
     try {
@@ -53,9 +65,170 @@
     return typeof value === 'string' && /^[1-9][0-9]{0,19}$/.test(value);
   }
 
+  function validLabel(value, max) {
+    return typeof value === 'string' && value.length > 0 && value.length <= max &&
+      /^[A-Za-z0-9_.-]+$/.test(value);
+  }
+
+  function validSha256(value) {
+    return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+  }
+
+  function validRelativePath(value) {
+    if (typeof value !== 'string' || value.length === 0 || value.length > 256) return false;
+    if (value.indexOf('\\') >= 0 || value.indexOf('\u0000') >= 0) return false;
+    if (value.charAt(0) === '/') return false;
+    var parts = value.split('/');
+    for (var i = 0; i < parts.length; i++) {
+      if (parts[i] === '' || parts[i] === '.' || parts[i] === '..') return false;
+    }
+    return true;
+  }
+
+  function sha256File(file, expectedSize) {
+    var fd;
+    try {
+      fd = sourceFs.openSync(file, 'r');
+    } catch (_) {
+      return { ok: false, reason: 'unreadable' };
+    }
+    try {
+      var stat = sourceFs.fstatSync(fd);
+      if (!stat || typeof stat.isFile !== 'function' || !stat.isFile()) {
+        return { ok: false, reason: 'not_regular' };
+      }
+      if (typeof stat.size !== 'number' || stat.size !== expectedSize) {
+        return { ok: false, reason: 'size_mismatch' };
+      }
+      var hash = crypto.createHash('sha256');
+      var buffer = Buffer.alloc(1024 * 1024);
+      var offset = 0;
+      while (offset < expectedSize) {
+        var want = Math.min(buffer.length, expectedSize - offset);
+        var count = sourceFs.readSync(fd, buffer, 0, want, offset);
+        if (!(count > 0)) return { ok: false, reason: 'short_read' };
+        hash.update(buffer.subarray(0, count));
+        offset += count;
+      }
+      return { ok: true, digest: hash.digest('hex') };
+    } catch (_) {
+      return { ok: false, reason: 'unreadable' };
+    } finally {
+      try { sourceFs.closeSync(fd); } catch (_) {}
+    }
+  }
+
+  function manifestFilePath(root, relative) {
+    // caligo_loader.c redirects any path ending resources/app/package.json;
+    // the .. alias resolves to the same file without matching that suffix.
+    // Plain concatenation is required: path.join would normalize the .. away.
+    var base = String(root).replace(/\/+$/, '');
+    if (relative === 'resources/app/package.json') {
+      return base + '/resources/app/../app/package.json';
+    }
+    return base + '/' + relative;
+  }
+
+  // Exact-file SHA-256 admission. Runs before any QQNT binding, listener or
+  // query. Unknown/tampered builds return ok=false with a fixed reason and
+  // never touch process._linkedBinding.
+  function evaluateAdmission() {
+    var summary = { baseline_id: 'unknown', ok: false, reason: 'manifest_invalid', files_checked: 0, mismatch_roles: [] };
+    var raw;
+    try {
+      raw = sourceFs.readFileSync(manifestPath, 'utf8');
+    } catch (_) {
+      summary.reason = 'manifest_missing';
+      return summary;
+    }
+    if (typeof raw !== 'string' || raw.length === 0 || raw.length > MAX_MANIFEST_BYTES) {
+      summary.reason = 'manifest_size';
+      return summary;
+    }
+    var manifest;
+    try { manifest = JSON.parse(raw); } catch (_) { return summary; }
+    if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) return summary;
+    if (manifest.schema_version !== 1 || manifest.platform !== 'linux-x64') return summary;
+    if (!validLabel(manifest.baseline_id, 64)) return summary;
+    summary.baseline_id = manifest.baseline_id;
+    var policy = manifest.policy;
+    if (!policy || policy.on_mismatch !== 'reject_before_native_call' ||
+        policy.auto_multi_version !== false || policy.recognition !== 'exact-file-sha256') {
+      summary.reason = 'manifest_policy';
+      return summary;
+    }
+    var qq = manifest.qq;
+    if (!qq || typeof qq !== 'object' || typeof qq.root !== 'string' ||
+        qq.root.length === 0 || qq.root.charAt(0) !== '/' || !validLabel(qq.package_version, 64) ||
+        !validLabel(qq.deb_name, 128) || !validSha256(qq.deb_sha256)) {
+      summary.reason = 'manifest_qq';
+      return summary;
+    }
+    if (!Array.isArray(manifest.modules) || manifest.modules.length < 1 ||
+        manifest.modules.length > MAX_MODULES) {
+      summary.reason = 'manifest_modules';
+      return summary;
+    }
+    var seenPaths = {}, seenRoles = {}, required = {
+      'launcher': true, 'session-shell-wrapper': true, 'business-js-native': true, 'app-bundle': true
+    };
+    for (var i = 0; i < manifest.modules.length; i++) {
+      var module = manifest.modules[i];
+      if (!module || typeof module !== 'object' || !validLabel(module.role, 48) ||
+          !validRelativePath(module.path) || !validSha256(module.sha256) ||
+          !Number.isSafeInteger(module.size_bytes) || module.size_bytes <= 0) {
+        summary.reason = 'manifest_module_shape';
+        return summary;
+      }
+      if (seenPaths[module.path] || seenRoles[module.role]) {
+        summary.reason = 'manifest_module_duplicate';
+        return summary;
+      }
+      seenPaths[module.path] = true;
+      seenRoles[module.role] = true;
+    }
+    if (!Object.keys(required).every(function (role) { return seenRoles[role] === true; })) {
+      summary.reason = 'manifest_required_module';
+      return summary;
+    }
+    var firstReason = null, checked = 0, mismatches = [];
+    for (var j = 0; j < manifest.modules.length; j++) {
+      var entry = manifest.modules[j];
+      checked += 1;
+      var full = manifestFilePath(qqRoot, entry.path);
+      var stat;
+      try { stat = sourceFs.lstatSync(full); } catch (_) {
+        mismatches.push(entry.role);
+        if (!firstReason) firstReason = 'module_missing';
+        continue;
+      }
+      if (stat.isSymbolicLink() || !stat.isFile()) {
+        mismatches.push(entry.role);
+        if (!firstReason) firstReason = 'module_not_regular';
+        continue;
+      }
+      var hashed = sha256File(full, entry.size_bytes);
+      if (!hashed.ok) {
+        mismatches.push(entry.role);
+        if (!firstReason) firstReason = 'module_' + hashed.reason;
+        continue;
+      }
+      if (hashed.digest !== entry.sha256) {
+        mismatches.push(entry.role);
+        if (!firstReason) firstReason = 'module_hash_mismatch';
+      }
+    }
+    summary.files_checked = checked;
+    summary.ok = mismatches.length === 0;
+    summary.reason = summary.ok ? 'ok' : (firstReason || 'module_rejected');
+    summary.mismatch_roles = mismatches.slice(0, 16);
+    return summary;
+  }
+
   var state = {
     observer: null,
     armed: false,
+    admission: null,
     expectedAccount: null,
     epoch: 0,
     socket: null,
@@ -105,16 +278,37 @@
     }
   }
 
+  function notifyBridge(snapshot) {
+    try {
+      if (snapshot) {
+        globalThis.__caligo_linux_login_snapshot = {
+          phase: snapshot.phase,
+          detail: snapshot.detail,
+          revision: snapshot.revision,
+          account: state.expectedAccount,
+        };
+      } else {
+        globalThis.__caligo_linux_login_snapshot = null;
+      }
+      if (state.expectedAccount) globalThis.__caligo_linux_account = state.expectedAccount;
+      if (typeof globalThis.__caligo_bridge_on_login_state === 'function') {
+        globalThis.__caligo_bridge_on_login_state(snapshot);
+      }
+    } catch (_) {}
+  }
+
   function stopObserverLocally(sendStopProbe) {
     clearPoll();
     clearArmTimer();
     if (state.observer && state.armed) {
       try { state.observer({ action: 'stop' }); } catch (_) {}
     }
+    var wasArmed = state.armed;
     state.armed = false;
     state.expectedAccount = null;
     state.lastSent = '';
     state.inventoryRequested = false;
+    if (wasArmed) notifyBridge({ phase: 'offline', detail: 'logout', revision: null });
     if (sendStopProbe) log('observer-stopped');
   }
 
@@ -149,6 +343,12 @@
     var encoded = JSON.stringify(message);
     if (!force && encoded === state.lastSent) return;
     if (safeSend(message)) state.lastSent = encoded;
+    notifyBridge({
+      phase: snapshot.phase,
+      detail: snapshot.detail,
+      revision: snapshot.revision,
+      account: state.expectedAccount,
+    });
   }
 
   function startPolling() {
@@ -182,7 +382,12 @@
     return { count: count, matched: matched };
   }
 
+  function admissionAllowed() {
+    return !!(state.admission && state.admission.ok === true);
+  }
+
   function requestInventory() {
+    if (!admissionAllowed()) return;
     if (state.inventoryRequested || !state.expectedAccount) return;
     state.inventoryRequested = true;
     var expected = state.expectedAccount;
@@ -223,6 +428,11 @@
   }
 
   function attemptArm(account, rebind) {
+    if (!admissionAllowed()) {
+      failUnavailable('admission_rejected');
+      log('observer-arm-refused reason=admission_rejected');
+      return false;
+    }
     if (!state.observer) {
       state.observer = loadObserver();
     }
@@ -253,6 +463,7 @@
     state.expectedAccount = account;
     state.lastSent = '';
     state.inventoryRequested = false;
+    if (typeof globalThis !== 'undefined') globalThis.__caligo_linux_account = account;
     startPolling();
     sendCurrentState(true);
     requestInventory();
@@ -276,6 +487,9 @@
   }
 
   async function verifyLoginInfo() {
+    if (!admissionAllowed()) {
+      return { ok: false, status: 'unavailable', reason: 'admission_rejected' };
+    }
     var expected = state.expectedAccount;
     if (!expected) return { ok: true, status: 'unavailable', reason: 'not_armed' };
     var surfaces = [];
@@ -393,6 +607,11 @@
       safeSend(out);
     }
     if (op === 'refresh') {
+      if (!admissionAllowed()) {
+        reply({ ok: false, reason: 'admission_rejected' });
+        log('command-refresh refused=admission_rejected');
+        return;
+      }
       if (!state.armed || !state.observer) {
         reply({ ok: false, reason: 'not_armed' });
         return;
@@ -411,6 +630,11 @@
       return;
     }
     if (op === 'rebind') {
+      if (!admissionAllowed()) {
+        reply({ ok: false, reason: 'admission_rejected' });
+        log('command-rebind refused=admission_rejected');
+        return;
+      }
       var account = state.expectedAccount;
       if (!account) {
         reply({ ok: false, reason: 'not_configured' });
@@ -429,6 +653,9 @@
     }
     if (op === 'stop') {
       stopObserverLocally(true);
+      try {
+        if (typeof globalThis.__caligo_bridge_stop === 'function') globalThis.__caligo_bridge_stop();
+      } catch (_) {}
       reply({ ok: true });
       log('command-stop');
       try { if (state.socket) state.socket.end(); } catch (_) {}
@@ -510,6 +737,7 @@
         token: token,
         pid: process.pid,
         qq_version: safePackageVersion(),
+        admission: state.admission,
       };
       try { socket.write(JSON.stringify(hello) + '\n'); } catch (_) {}
     });
@@ -545,6 +773,25 @@
 
   function safeStart() {
     log('agent-start pid=' + process.pid);
+    var startedAt = Date.now();
+    try {
+      state.admission = evaluateAdmission();
+    } catch (_) {
+      state.admission = {
+        baseline_id: 'unknown', ok: false, reason: 'admission_error',
+        files_checked: 0, mismatch_roles: []
+      };
+    }
+    if (typeof globalThis !== 'undefined') globalThis.__caligo_linux_admission = state.admission;
+    var elapsed = Math.min(Math.max(Date.now() - startedAt, 0), 60000);
+    log('admission ok=' + (state.admission.ok === true) +
+      ' baseline=' + state.admission.baseline_id +
+      ' reason=' + state.admission.reason +
+      ' files=' + state.admission.files_checked +
+      ' ms=' + elapsed);
+    if (!state.admission.ok) {
+      log('admission-rejected roles=' + (state.admission.mismatch_roles || []).join(','));
+    }
     writeMarker();
     connect();
   }
@@ -552,6 +799,9 @@
   process.on('beforeExit', function () {
     state.stopping = true;
     stopObserverLocally(false);
+    try {
+      if (typeof globalThis.__caligo_bridge_stop === 'function') globalThis.__caligo_bridge_stop();
+    } catch (_) {}
   });
 
   try {

@@ -103,12 +103,13 @@ cargo test --workspace --features caligo-core/research,caligo-cli/research --loc
 cargo build --release --workspace --locked --offline --target-dir target-harness
 ```
 
-Linux P2 登录控制面（issue #42）：
+Linux P2/P3 登录控制面与桥接平台（issue #42/#43）：
 
 ```powershell
 cargo test -p caligo-linux --locked --offline --target-dir target-harness
-node --test scripts/linux-login/login-agent.test.mjs
+node --test scripts/linux-login/login-agent.test.mjs scripts/linux-login/bridge-agent.test.mjs
 bash scripts/linux-login/run.sh build <official-qq.deb>   # Git Bash；镜像与现场命令见 [Linux 登录 Docker](linux-login-docker.md)
+# Linux 目标（容器/镜像）：cargo test -p caligo-core --lib -p caligo-linux --locked --target-dir /tmp/target
 ```
 
 release 构建在发布/构建问题相关任务中执行，不作为纯文档修改必跑项。
@@ -142,8 +143,7 @@ cargo test -p caligo-bridge --test native_adapter_contract --features research -
 代码任务检查相应基线，报告新增失败与已有失败；先定位原因再扩大改动。
 台账曾记录一次 `STATUS_ACCESS_VIOLATION` 后未复现；若再次发生保留原始结果，
 按同一二进制/并发条件缩小复现范围，不能用重跑成功覆盖失败。
-Linux P2 登录控制面与 Docker 现场不属于上述 Windows 命名管道测试；Unix socket IPC 测试需 Linux
-目标运行（镜像构建或 `rust:1.97.1-bookworm` 容器），Windows 宿主运行 16 项跨平台用例与 Node agent 测试。
-
-LAB、fake 和合成身份测试证明其合同范围；真实 QQ 接收、发送、停止、
-长期存活与 OneBot 应用互通另由现场证据验收。
+Linux P2/P3 与 Docker 现场不属于上述 Windows 命名管道测试；Unix socket IPC/transport 测试需 Linux
+目标（镜像或 `rust:1.97.1-bookworm` 容器）：Windows `caligo-linux` 25 项、Linux 31 项（含 IPC/relay），
+`caligo-core` 保留 Windows named pipe 合同；`onebotd` 旧入口在 Unix 显式不支持。
+LAB/fake/合成身份测试只证明合同范围；真实 QQ 接收、发送、停止、长期存活与 OneBot 应用互通另由现场验收。

@@ -63,6 +63,7 @@ dependencies = [
  "caligo-model",
  "hmac",
  "iced-x86",
+ "libc",
  "serde",
  "serde_json",
  "sha1",
@@ -77,10 +78,12 @@ dependencies = [
 name = "caligo-linux"
 version = "0.4.0"
 dependencies = [
+ "caligo-core",
  "caligo-model",
  "libc",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

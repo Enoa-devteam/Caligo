@@ -238,6 +238,11 @@ impl MessageStore {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        #[cfg(unix)]
+        if path.exists() {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        }
         let mut store = Self {
             path: Some(path.clone()),
             account_id,
@@ -684,9 +689,14 @@ impl MessageStore {
         let entry = JournalEntry { version, message: message.clone() };
         let mut bytes = serde_json::to_vec(&entry).map_err(|e| e.to_string())?;
         bytes.push(b'\n');
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options
             .open(path)
             .map_err(|e| format!("open message journal: {e}"))?;
         file.write_all(&bytes).map_err(|e| format!("append message journal: {e}"))?;

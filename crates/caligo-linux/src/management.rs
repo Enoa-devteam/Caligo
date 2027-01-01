@@ -419,7 +419,7 @@ mod tests {
                 "b".repeat(64),
             )
             .unwrap();
-            control.register_agent(AgentHello { pid: 42, qq_version: Some("3.2.36-55723".into()) }, Arc::new(fake));
+            control.register_agent(AgentHello { pid: 42, qq_version: Some("3.2.36-55723".into()), admission: None }, Arc::new(fake));
             let server = ManagementHttpServer::start(
                 ManagementConfig { bind: "127.0.0.1:0".parse().unwrap(), bearer_token: TOKEN.into() },
                 Arc::clone(&control),

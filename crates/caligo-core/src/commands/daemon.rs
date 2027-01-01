@@ -16,10 +16,32 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// Ctrl+C 处理器可见的进程级停止标志(与 control Stop 汇合)。
 static CTRL_STOP: AtomicBool = AtomicBool::new(false);
 
+#[cfg(windows)]
 unsafe extern "system" fn ctrl_handler(_ctrl_type: u32) -> i32 {
     // 约束:控制台处理器内只做原子写,不分配/不等待(计划 §3.1 同源纪律)。
     CTRL_STOP.store(true, Ordering::Relaxed);
     1 // TRUE:已处理
+}
+
+#[cfg(unix)]
+extern "C" fn unix_signal_handler(_signal: i32) {
+    CTRL_STOP.store(true, Ordering::Release);
+}
+
+#[cfg(unix)]
+fn install_ctrl_handler() {
+    unsafe {
+        libc::signal(libc::SIGTERM, unix_signal_handler as *const () as usize);
+        libc::signal(libc::SIGINT, unix_signal_handler as *const () as usize);
+    }
+}
+
+#[cfg(windows)]
+fn install_ctrl_handler() {
+    // SAFETY: 处理器为进程生存期静态 fn;仅置原子标志。
+    unsafe {
+        windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(ctrl_handler), 1);
+    }
 }
 
 #[derive(Debug)]
@@ -321,10 +343,7 @@ pub fn entry(args: &[String], command: &str) {
         })
     });
 
-    // SAFETY: 处理器为进程生存期静态 fn;仅置原子标志。
-    unsafe {
-        windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(ctrl_handler), 1);
-    }
+    install_ctrl_handler();
 
     // daemon.run() 阻塞(accept 循环以 100ms 粒度轮询停止标志);
     // 主线程汇合 Ctrl+C 与 control Stop 两个来源。

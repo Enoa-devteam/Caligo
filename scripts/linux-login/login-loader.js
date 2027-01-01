@@ -25,4 +25,10 @@
   } catch (error) {
     log('agent-failed name=' + String((error && error.name) || 'error').slice(0, 64));
   }
+  try {
+    require(process.env.CALIGO_BRIDGE_AGENT || '/opt/caligo/bridge-agent.js');
+    log('bridge-agent-required');
+  } catch (error) {
+    log('bridge-agent-failed name=' + String((error && error.name) || 'error').slice(0, 64));
+  }
 })();

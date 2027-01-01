@@ -7,6 +7,7 @@
 use crate::control::{
     AgentControl, AgentHello, ControlPlane, VerifyReply, VerifyStatus,
 };
+use crate::manifest::AgentAdmission;
 use caligo_model::login::{LoginDetail, LoginPhase, LoginStateSnapshot};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -45,6 +46,8 @@ enum AgentMessage {
         pid: u32,
         #[serde(default)]
         qq_version: Option<String>,
+        #[serde(default)]
+        admission: Option<AgentAdmission>,
     },
     State {
         epoch: u64,
@@ -432,23 +435,31 @@ fn handle_connection(
         Ok(Some(line)) => line,
         _ => return,
     };
-    let (pid, qq_version) = match parse_message(&hello_line) {
+    let (pid, qq_version, admission) = match parse_message(&hello_line) {
         Ok(AgentMessage::Hello {
             version,
             token,
             pid,
             qq_version,
+            admission,
         }) if version == 1
             && pid > 0
             && qq_version.as_deref().is_none_or(valid_banner)
+            && admission
+                .as_ref()
+                .is_none_or(|report| report.validate().is_ok())
             && control.agent_token_matches(&token) =>
         {
-            (pid, qq_version)
+            (pid, qq_version, admission)
         }
         _ => return,
     };
     let generation = control.register_agent(
-        AgentHello { pid, qq_version },
+        AgentHello {
+            pid,
+            qq_version,
+            admission,
+        },
         Arc::clone(&channel) as Arc<dyn AgentControl>,
     );
     if channel
@@ -771,6 +782,58 @@ mod tests {
         }
         // Old-epoch state must not replace the new epoch's QR.
         let _ = &mut server;
+        let _ = fs::remove_dir_all(&control.root());
+    }
+
+    #[test]
+    fn admission_summary_from_hello_is_validated_and_journaled() {
+        let (socket, control, mut server) = setup("admission");
+        // Inconsistent admission summary is rejected before configure/registration.
+        {
+            let stream = UnixStream::connect(&socket).unwrap();
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+            let mut reader = BufReader::new(stream);
+            send_line(
+                reader.get_mut(),
+                json!({
+                    "type":"hello","version":1,"token":"b".repeat(64),"pid":11,
+                    "admission":{"baseline_id":"qq-linux-3.2.36-55723","ok":true,"reason":"ok",
+                                "files_checked":7,"mismatch_roles":["launcher"]}
+                }),
+            );
+            let mut line = String::new();
+            assert!(reader.read_line(&mut line).is_err() || line.is_empty());
+        }
+        assert_eq!(control.login_summary_or_null(), Value::Null);
+
+        let stream = UnixStream::connect(&socket).unwrap();
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+        let mut reader = BufReader::new(stream);
+        send_line(
+            reader.get_mut(),
+            json!({
+                "type":"hello","version":1,"token":"b".repeat(64),"pid":12,
+                "admission":{"baseline_id":"qq-linux-3.2.36-55723","ok":true,"reason":"ok",
+                            "files_checked":7,"mismatch_roles":[]}
+            }),
+        );
+        let configure = read_line_reader(&mut reader, Duration::from_secs(10));
+        assert_eq!(configure["type"], "configure");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while control.account_view_value()["agent"]["admission"]["trusted"] != true {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+        let view = control.account_view_value();
+        assert_eq!(view["agent"]["admission"]["baseline_id"], "qq-linux-3.2.36-55723");
+        assert_eq!(view["agent"]["admission"]["files_checked"], 7);
+        let journal = std::fs::read_to_string(
+            control.root().join("journal").join("login-events.jsonl"),
+        )
+        .unwrap();
+        assert!(journal.contains("\"event\":\"admission_verified\""));
+        drop(reader);
+        server.shutdown().unwrap();
         let _ = fs::remove_dir_all(&control.root());
     }
 }
