@@ -2,13 +2,13 @@
 
 [简体中文](README.md) · **English** · [Documentation](docs/README.md) · [Releases](https://github.com/Enoa-devteam/Caligo/releases)
 
-Caligo is an open-source OneBot V11 implementation for Windows x64. Written in Rust, it connects bot applications to the official QQ desktop client on the same machine.
+Caligo is an open-source OneBot V11 implementation for Windows x64 and Linux Docker. Written in Rust, it connects bot applications to the official QQ desktop client on the same machine.
 Applications can exchange messages over HTTP or WebSocket, query groups and friends, and retrieve stored messages by ID.
 
 The official QQ client handles sign-in, signing, and network communication. Caligo runs a bridge inside QQ and a separate core service that communicates with it over named pipes.
 The core maintains session state, request outcomes, and message history for each account. No third-party QQ backend is required.
 
-> **Compatibility**　The current release is [v0.4.0](https://github.com/Enoa-devteam/Caligo/releases/tag/v0.4.0).
+> **Compatibility**　The current release is [v0.5.0](https://github.com/Enoa-devteam/Caligo/releases/tag/v0.5.0).
 > The bridge accepts only QQ **9.9.36-53644** with matching module SHA-256 hashes. It rejects unknown builds.
 > Caligo is under development and has yet to pass production acceptance. Evaluate it in a controlled environment.
 
@@ -31,12 +31,12 @@ See the [progress log](progress.md) and [feature tracker](feature_list.json) for
 ### 1. Verify the release package
 
 Download the Windows x64 ZIP and its matching `.sha256` file from [GitHub Releases](https://github.com/Enoa-devteam/Caligo/releases).
-Open PowerShell in the download directory. This example verifies v0.4.0, extracts the archive, and starts the local management server.
+Open PowerShell in the download directory. This example verifies v0.5.0, extracts the archive, and starts the local management server.
 
 ```powershell
 & {
     $ErrorActionPreference = 'Stop'
-    $zip = 'caligo-0.4.0-windows-x64.zip'
+    $zip = 'caligo-0.5.0-windows-x64.zip'
     $expected = ((Get-Content -LiteralPath "$zip.sha256" -Raw) -split '\s+')[0]
     if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) {
         throw 'SHA-256 mismatch'
@@ -61,6 +61,13 @@ Keep `caligo.exe` and `caligo_bridge.dll` from the same archive together. For te
 
 Follow the [protocol guide](docs/guides/onebot-app-entries.md) to configure the application endpoint and account credentials. For managed accounts, use the ports configured for that account in `accounts.json`.
 The web UI uses `management.token`, while the account service uses its own `auth.token`. Keep credentials, message contents, and diagnostic logs in a private local directory.
+
+## Linux Docker
+
+The headed login and OneBot bridge image for pinned Linux QQNT `3.2.36-55723` is published at
+`ghcr.io/enoa-devteam/caligo-linux-login:0.5.0` (also tagged `3.2.36-55723`).
+Pull it and follow the [Linux headed-login Docker guide](docs/guides/linux-login-docker.md) for volumes, configuration, and loopback ports.
+The image bundles pinned QQ, the rust-silk codec, and the shared core/OneBot services.
 
 ## Development
 

@@ -62,7 +62,7 @@ jobs:
           retention-days: 14
 
   publish:
-    name: Publish tagged prerelease
+    name: Publish tagged release
     if: startsWith(github.ref, 'refs/tags/')
     needs: build
     runs-on: ubuntu-24.04
@@ -74,7 +74,7 @@ jobs:
         with:
           name: caligo-windows-x64
           path: dist
-      - name: Create prerelease with verified-tag assets
+      - name: Create release with verified-tag assets
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -82,4 +82,4 @@ jobs:
         run: >-
           gh release create "$RELEASE_TAG" dist/*
           --verify-tag --title "Caligo $RELEASE_TAG"
-          --generate-notes --prerelease --latest=false
+          --generate-notes --latest

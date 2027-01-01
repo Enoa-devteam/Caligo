@@ -22,6 +22,13 @@ WAV/OGG→Tencent SILK 编码及 SILK→WAV/OGG 解码可用。**固定构建真
 文档：[使用与安全指南](../../docs/guides/linux-login-docker.md)、
 [P2 验收记录](../../docs/acceptance/2027-01-01-issue42-linux-login-docker.md)。
 
+## 发布镜像
+
+固定镜像发布在 `ghcr.io/enoa-devteam/caligo-linux-login:0.5.0`（同源标签
+`3.2.36-55723`、`latest`）；拉取后可用
+`docker tag ghcr.io/enoa-devteam/caligo-linux-login:0.5.0 caligo-linux-login:3.2.36-55723`
+配合本目录 `run.sh` 启动。源码构建仍按下方步骤从本地固定 DEB 重放。
+
 ## 构建
 
 ```bash

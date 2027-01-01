@@ -45,7 +45,7 @@ finally 恢复原默认 owner；不修改 DACL、不跳过账号隔离断言。�
 作业，再构建一套普通 Windows x64 发布包。标签必须为 workspace
 版本的 `v<version>` 或 `v<version>-<prerelease>`。改版本时同步 Cargo manifests 和 lock
 后再打标签。手动运行上传保留 14 天的 Actions artifact。标签运行将同一 ZIP 和
-SHA-256 文件发布为 GitHub prerelease。
+SHA-256 文件发布为 GitHub release（最新版）。
 
 `caligo-<版本>-windows-x64.zip` 内的唯一 EXE 为 `caligo.exe`。包还包含
 `caligo_bridge.dll`、README、LICENSE 和 build-info.json。build-info 记录源码 commit、

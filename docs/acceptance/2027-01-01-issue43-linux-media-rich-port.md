@@ -30,6 +30,11 @@
   修复验证与 @all 原生拒绝码、`gen3` 转发 reply 修复验证、`gen4` 最终镜像完整运行、
   `gen5-admin-at-all` 管理员角色 @all 补验、`field-summary.private.json` 及原始响应/账本/日志副本）；
   仓库文档不记录原始身份/聊天/凭据。
+- v0.5.0 发布镜像重建：`caligo-linux-login:3.2.36-55723` ID
+  `sha256:5eecd437e7687ec23e44435f81c1d95f69ebeb3d2bd837905263e27710ed9c60`；相对现场验收镜像
+  `ec6076f5…` 仅版本元数据变化（workspace/lock `0.4.0→0.5.0` 与 bridge 默认 build 字符串），
+  离线冒烟确认 `caligo-linux 0.5.0`/`caligo-linux-bridge 0.5.0`、rust-silk 1.0.9.6、
+  WAV→SILK 599 B 与 manage/media-jobs 0700；真实登录现场数据仍绑定等价源码的 `ec6076f5…`。
 - 权限与停止：`/run/caligo`、`/var/lib/caligo/core` 0700；bridge/control socket、
   `journal.jsonl`、`journal.messages.jsonl`、`login.private.json`、`management.token`
   0600；最终容器按 manager→core/QQ→display 顺序停止，`exited 0`，agent 日志含
