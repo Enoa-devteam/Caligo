@@ -35,6 +35,10 @@
   `ec6076f5…` 仅版本元数据变化（workspace/lock `0.4.0→0.5.0` 与 bridge 默认 build 字符串），
   离线冒烟确认 `caligo-linux 0.5.0`/`caligo-linux-bridge 0.5.0`、rust-silk 1.0.9.6、
   WAV→SILK 599 B 与 manage/media-jobs 0700；真实登录现场数据仍绑定等价源码的 `ec6076f5…`。
+- v0.5.0 镜像已发布到公开 GHCR `ghcr.io/enoa-devteam/caligo-linux-login`（标签 `0.5.0`、
+  `3.2.36-55723`、`latest`，digest `sha256:1807558b…bb645`）；CI 从 tag `v0.5.0` 构建，
+  匿名拉取后冒烟确认 `caligo-linux 0.5.0`/`caligo-linux-bridge 0.5.0`/rust-silk `1.0.9.6`
+  与 manage/media-jobs 0700。
 - 权限与停止：`/run/caligo`、`/var/lib/caligo/core` 0700；bridge/control socket、
   `journal.jsonl`、`journal.messages.jsonl`、`login.private.json`、`management.token`
   0600；最终容器按 manager→core/QQ→display 顺序停止，`exited 0`，agent 日志含
