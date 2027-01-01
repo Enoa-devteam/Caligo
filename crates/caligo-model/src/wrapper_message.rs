@@ -121,6 +121,8 @@ pub struct WrapperMarkdown {
 pub struct WrapperReply {
     pub replay_msg_id: String,
     pub replay_msg_seq: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_msg_id_in_records: Option<String>,
     #[serde(default)]
     pub source_msg_text: String,
 }
@@ -145,6 +147,7 @@ pub enum WrapperSegment {
     Reply {
         replay_msg_id: String,
         replay_msg_seq: String,
+        source_msg_id_in_records: Option<String>,
         source_msg_text: String,
     },
     Face {
@@ -233,6 +236,51 @@ fn uid(s: &str) -> bool {
         && s[2..]
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn parse_mention(t: &WrapperText) -> Result<Option<WrapperMention>, &'static str> {
+    match t.at_type {
+        0 => {
+            if !t.at_uid.is_empty()
+                || !t.at_nt_uid.is_empty()
+                || !t.at_tiny_id.is_empty()
+            {
+                return Err("unsupported_element");
+            }
+            Ok(None)
+        }
+        1 => {
+            if t.at_uid != "all"
+                || t.at_nt_uid != "all"
+                || !t.at_tiny_id.is_empty()
+            {
+                return Err("unsupported_mention");
+            }
+            Ok(Some(WrapperMention {
+                at_type: 1,
+                at_uid: "all".into(),
+                at_nt_uid: "all".into(),
+                at_tiny_id: String::new(),
+            }))
+        }
+        2 => {
+            if !positive_decimal(&t.at_uid)
+                || !uid(&t.at_nt_uid)
+                || !(t.at_tiny_id.is_empty()
+                    || t.at_tiny_id == "0"
+                    || positive_decimal(&t.at_tiny_id))
+            {
+                return Err("unsupported_mention");
+            }
+            Ok(Some(WrapperMention {
+                at_type: 2,
+                at_uid: t.at_uid.clone(),
+                at_nt_uid: t.at_nt_uid.clone(),
+                at_tiny_id: t.at_tiny_id.clone(),
+            }))
+        }
+        _ => Err("unsupported_mention"),
+    }
 }
 
 impl WrapperMessageEnvelope {
@@ -324,48 +372,7 @@ impl WrapperMessageEnvelope {
                     if text_bytes > MAX_TEXT_BYTES {
                         return Err("text_size");
                     }
-                    let mention = match t.at_type {
-                        0 => {
-                            if !t.at_uid.is_empty()
-                                || !t.at_nt_uid.is_empty()
-                                || !t.at_tiny_id.is_empty()
-                            {
-                                return Err("unsupported_element");
-                            }
-                            None
-                        }
-                        1 => {
-                            if t.at_uid != "all"
-                                || t.at_nt_uid != "all"
-                                || !t.at_tiny_id.is_empty()
-                            {
-                                return Err("unsupported_mention");
-                            }
-                            Some(WrapperMention {
-                                at_type: 1,
-                                at_uid: "all".into(),
-                                at_nt_uid: "all".into(),
-                                at_tiny_id: String::new(),
-                            })
-                        }
-                        2 => {
-                            if !positive_decimal(&t.at_uid)
-                                || !uid(&t.at_nt_uid)
-                                || !(t.at_tiny_id.is_empty()
-                                    || t.at_tiny_id == "0"
-                                    || positive_decimal(&t.at_tiny_id))
-                            {
-                                return Err("unsupported_mention");
-                            }
-                            Some(WrapperMention {
-                                at_type: 2,
-                                at_uid: t.at_uid.clone(),
-                                at_nt_uid: t.at_nt_uid.clone(),
-                                at_tiny_id: t.at_tiny_id.clone(),
-                            })
-                        }
-                        _ => return Err("unsupported_mention"),
-                    };
+                    let mention = parse_mention(t)?;
                     segments.push(WrapperSegment::Text {
                         content: t.content.clone(),
                         mention,
@@ -375,33 +382,32 @@ impl WrapperMessageEnvelope {
                     let Some(reply) = element.reply.as_ref() else {
                         return Err("non_text");
                     };
-                    if !positive_decimal(&reply.replay_msg_id)
-                        || !positive_decimal(&reply.replay_msg_seq)
+                    if !decimal(&reply.replay_msg_id)
+                        || !decimal(&reply.replay_msg_seq)
                         || reply.source_msg_text.len() > 4096
+                        || reply
+                            .source_msg_id_in_records
+                            .as_deref()
+                            .is_some_and(|value| !decimal(value))
                     {
                         return Err("reply_shape");
                     }
                     segments.push(WrapperSegment::Reply {
                         replay_msg_id: reply.replay_msg_id.clone(),
                         replay_msg_seq: reply.replay_msg_seq.clone(),
+                        source_msg_id_in_records: reply.source_msg_id_in_records.clone(),
                         source_msg_text: reply.source_msg_text.clone(),
                     });
                     if let Some(t) = element.text_element.as_ref() {
-                        if t.at_type != 0
-                            || !t.at_uid.is_empty()
-                            || !t.at_nt_uid.is_empty()
-                            || !t.at_tiny_id.is_empty()
-                        {
-                            return Err("reply_shape");
-                        }
+                        let mention = parse_mention(t)?;
                         text_bytes = text_bytes.saturating_add(t.content.len());
                         if text_bytes > MAX_TEXT_BYTES {
                             return Err("text_size");
                         }
-                        if !t.content.is_empty() {
+                        if mention.is_some() || !t.content.is_empty() {
                             segments.push(WrapperSegment::Text {
                                 content: t.content.clone(),
-                                mention: None,
+                                mention,
                             });
                         }
                     }
@@ -764,10 +770,24 @@ mod tests {
                 row(serde_json::json!([
                     {"elementType":1,"textElement":{"content":"@全体成员","atType":1,
                         "atUid":"all","atNtUid":"all","atTinyId":""}}
+                ])),
+                row(serde_json::json!([
+                    {"elementType":7,"reply":{"replayMsgId":"0","replayMsgSeq":"7",
+                        "sourceMsgIdInRecords":"9007199254740993","sourceMsgText":""}},
+                    {"elementType":1,"textElement":{"content":"placeholder","atType":0,
+                        "atUid":"","atNtUid":"","atTinyId":""}}
+                ])),
+                row(serde_json::json!([
+                    {"elementType":7,"textElement":{"content":"@Bot","atType":2,
+                        "atUid":"20002","atNtUid":"u_member","atTinyId":"20002"},
+                     "reply":{"replayMsgId":"0","replayMsgSeq":"0","sourceMsgText":""}},
+                    {"elementType":1,"textElement":{"content":" hi","atType":0,
+                        "atUid":"","atNtUid":"","atTinyId":""}}
                 ]))
             ]});
         let out = decode_d8_batch(&batch.to_string(), &binding).unwrap();
-        assert_eq!(out.events.len(), 5);
+        assert_eq!(out.events.len(), 7);
+        assert_eq!(out.stats.rejected, 0);
         assert_eq!(out.events[0].plain_text().unwrap(), "@Bot hi");
         assert_eq!(out.events[0].text(), Err("unsupported_element"));
         let segments = out.events[0].segments().unwrap();
@@ -791,6 +811,29 @@ mod tests {
         assert_eq!(segments.len(), 1);
         assert!(matches!(&segments[0], WrapperSegment::Text { mention: Some(m), .. }
             if m.at_type == 1 && m.at_uid == "all" && m.at_nt_uid == "all"));
+        let segments = out.events[5].segments().unwrap();
+        assert_eq!(segments.len(), 2);
+        assert!(matches!(&segments[0], WrapperSegment::Reply {
+            replay_msg_id,
+            replay_msg_seq,
+            source_msg_id_in_records,
+            ..
+        } if replay_msg_id == "0"
+            && replay_msg_seq == "7"
+            && source_msg_id_in_records.as_deref() == Some("9007199254740993")));
+        assert!(matches!(&segments[1], WrapperSegment::Text { content, mention: None }
+            if content == "placeholder"));
+        assert_eq!(out.events[6].plain_text().unwrap(), "@Bot hi");
+        let segments = out.events[6].segments().unwrap();
+        assert_eq!(segments.len(), 3);
+        assert!(matches!(&segments[0], WrapperSegment::Reply {
+            replay_msg_id, replay_msg_seq, ..
+        } if replay_msg_id == "0" && replay_msg_seq == "0"));
+        assert!(matches!(&segments[1], WrapperSegment::Text {
+            content, mention: Some(m)
+        } if content == "@Bot" && m.at_uid == "20002" && m.at_type == 2));
+        assert!(matches!(&segments[2], WrapperSegment::Text { content, mention: None }
+            if content == " hi"));
     }
 
     #[test]
@@ -915,11 +958,15 @@ mod tests {
                 row(serde_json::json!([{"elementType":7,
                     "reply":{"replayMsgId":"9007199254740993","replayMsgSeq":"7"}},
                     {"elementType":1,"textElement":{"content":"x","atType":0,
-                        "atUid":"","atNtUid":"","atTinyId":""}}]))
+                        "atUid":"","atNtUid":"","atTinyId":""}}])),
+                row(serde_json::json!([{"elementType":7,
+                    "textElement":{"content":"@x","atType":2,"atUid":"bad",
+                        "atNtUid":"u_member","atTinyId":"0"},
+                    "reply":{"replayMsgId":"0","replayMsgSeq":"7"}}]))
             ]});
         let out = decode_d8_batch(&batch.to_string(), &binding).unwrap();
         assert_eq!(out.events.len(), 1);
-        assert_eq!(out.stats.rejected, 4);
+        assert_eq!(out.stats.rejected, 5);
     }
 
     #[test]

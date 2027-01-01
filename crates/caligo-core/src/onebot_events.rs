@@ -12,6 +12,8 @@ use std::sync::mpsc;
 use caligo_model::{Direction, EventSource, MsgEvent, OneBotMessageProjection, SessionKind};
 use serde_json::{json, Map, Value};
 
+use crate::message_store::{reply_id_value, ChatType, MessageStore};
+
 /// 单订阅者队列上限(条)。
 pub const SUBSCRIBER_QUEUE_CAP: usize = 256;
 
@@ -77,7 +79,12 @@ impl EventBus {
 /// Build a OneBot V11 message event only when every required standard field
 /// has an explicit source. In particular, do not infer subtype/font or
 /// identities from the local sequence, text, or opaque sender UID.
-pub fn message_event_json(self_id: u64, message_id: i32, event: &MsgEvent) -> Option<String> {
+pub fn message_event_json(
+    self_id: u64,
+    message_id: i32,
+    event: &MsgEvent,
+    store: Option<&MessageStore>,
+) -> Option<String> {
     if self_id == 0
         || message_id <= 0
         || event.direction != Direction::Incoming
@@ -94,6 +101,11 @@ pub fn message_event_json(self_id: u64, message_id: i32, event: &MsgEvent) -> Op
         (SessionKind::Group, "normal") => ("group", "normal"),
         _ => return None,
     };
+    let chat_type = match event.session.kind {
+        SessionKind::Private => ChatType::Private,
+        SessionKind::Group => ChatType::Group,
+    };
+    let peer_id = projection.peer_id.to_string();
     let font = projection.font?;
     let (message, raw_message) = if event.wrapper_message.as_ref().and_then(|record| record.voice()).is_some() {
         let token = caligo_model::onebot_traits::voice_file_token(self_id, message_id);
@@ -105,7 +117,7 @@ pub fn message_event_json(self_id: u64, message_id: i32, event: &MsgEvent) -> Op
             data["file_id"] = json!(media_id);
         }
         (json!([{"type":"image", "data":data}]), format!("[CQ:image,file={token}]"))
-    } else if let Some((message, raw)) = rich_event_segments(event) {
+    } else if let Some((message, raw)) = rich_event_segments(event, store, &chat_type, &peer_id) {
         (message, raw)
     } else if event.text.is_empty() {
         return None;
@@ -137,7 +149,12 @@ pub fn message_event_json(self_id: u64, message_id: i32, event: &MsgEvent) -> Op
     serde_json::to_string(&body).ok()
 }
 
-fn rich_event_segments(event: &MsgEvent) -> Option<(Value, String)> {
+fn rich_event_segments(
+    event: &MsgEvent,
+    store: Option<&MessageStore>,
+    chat_type: &ChatType,
+    peer_id: &str,
+) -> Option<(Value, String)> {
     use caligo_model::wrapper_message::WrapperSegment;
     let segments = event.wrapper_message.as_ref()?.segments().ok()?;
     let mut message = Vec::new();
@@ -159,9 +176,27 @@ fn rich_event_segments(event: &MsgEvent) -> Option<(Value, String)> {
                     raw.push_str(rest);
                 }
             }
-            WrapperSegment::Reply { replay_msg_id, .. } => {
-                message.push(json!({"type":"reply", "data":{"id":replay_msg_id}}));
-                raw.push_str(&format!("[CQ:reply,id={replay_msg_id}]"));
+            WrapperSegment::Reply {
+                replay_msg_id,
+                replay_msg_seq,
+                source_msg_id_in_records,
+                ..
+            } => {
+                let _ = source_msg_id_in_records;
+                if let Some(id) = reply_id_value(
+                    store,
+                    chat_type,
+                    peer_id,
+                    replay_msg_id,
+                    replay_msg_seq,
+                ) {
+                    let id_text = match &id {
+                        Value::String(text) => text.clone(),
+                        other => other.to_string(),
+                    };
+                    message.push(json!({"type":"reply", "data":{"id":id}}));
+                    raw.push_str(&format!("[CQ:reply,id={id_text}]"));
+                }
             }
             WrapperSegment::Face { face_index, .. } => {
                 let id = face_index.to_string();
@@ -310,6 +345,7 @@ mod tests {
                         Some(WrapperReply {
                             replay_msg_id: "9007199254740993".into(),
                             replay_msg_seq: "7".into(),
+                            source_msg_id_in_records: None,
                             source_msg_text: String::new(),
                         }),
                     ),
@@ -350,8 +386,8 @@ mod tests {
             source: EventSource::Recv,
         };
         let value: Value =
-            serde_json::from_str(&message_event_json(10001, 9, &event).unwrap()).unwrap();
-        assert_eq!(value["message"], json!([
+            serde_json::from_str(&message_event_json(10001, 9, &event, None).unwrap()).unwrap();
+            assert_eq!(value["message"], json!([
             {"type":"reply","data":{"id":"9007199254740993"}},
             {"type":"at","data":{"qq":"20002"}},
             {"type":"text","data":{"text":" hi"}}
@@ -405,7 +441,7 @@ mod tests {
         let face_only = make(vec![element(6, Some(WrapperFace { face_index: 14, face_type: 1 }),
             None, None)], String::new());
         let value: Value =
-            serde_json::from_str(&message_event_json(10001, 9, &face_only).unwrap()).unwrap();
+            serde_json::from_str(&message_event_json(10001, 9, &face_only, None).unwrap()).unwrap();
         assert_eq!(value["message"], json!([{"type":"face","data":{"id":"14"}}]));
         assert_eq!(value["raw_message"], "[CQ:face,id=14]");
 
@@ -414,7 +450,7 @@ mod tests {
             element(14, None, None, Some(WrapperMarkdown { content: "# title".into() })),
         ], String::new());
         let value: Value =
-            serde_json::from_str(&message_event_json(10001, 9, &cards).unwrap()).unwrap();
+            serde_json::from_str(&message_event_json(10001, 9, &cards, None).unwrap()).unwrap();
         assert_eq!(value["message"], json!([
             {"type":"json","data":{"data":"{\"app\":\"x\"}"}},
             {"type":"markdown","data":{"content":"# title"}}
@@ -450,16 +486,147 @@ mod tests {
             observed_at_unix_ms: 10, source: EventSource::Recv,
         };
         let value: Value =
-            serde_json::from_str(&message_event_json(10001, 9, &event).unwrap()).unwrap();
+            serde_json::from_str(&message_event_json(10001, 9, &event, None).unwrap()).unwrap();
         assert_eq!(value["message"], json!([{"type":"forward","data":{"id":"res-1"}}]));
         assert_eq!(value["raw_message"], "[CQ:forward,id=res-1]");
+    }
+
+    #[test]
+    fn rich_reply_event_uses_local_message_id_and_omits_unresolved_zero() {
+        use caligo_model::wrapper_message::{
+            WrapperBinding, WrapperElement, WrapperMessage, WrapperMessageEnvelope, WrapperReply,
+            WrapperSource, WrapperText,
+        };
+        use crate::message_store::{ChatType, MessageIdentity, MessageStore};
+        let mut store = MessageStore::in_memory(10001, None, None, 1);
+        let target = store
+            .insert_confirmed(
+                MessageIdentity {
+                    account_id: 10001,
+                    chat_type: ChatType::Group,
+                    peer_id: "30003".into(),
+                    native_id: "9007199254740993".into(),
+                },
+                1,
+                json!({"user_id": 20002}),
+                json!("target"),
+                1_794_567_891,
+                Some(7),
+            )
+            .unwrap();
+        assert_eq!(target, 1);
+        let binding = WrapperBinding {
+            account: "10001".into(),
+            session_generation: 1,
+            host_nonce: 9,
+            wrapper_session: "nt_fixture".into(),
+        };
+        let event = |native_id: &str, seq: &str, reply_id: &str, reply_seq: &str, body: &str| {
+            let envelope = WrapperMessageEnvelope {
+                binding: binding.clone(),
+                wrapper_session: "nt_fixture".into(),
+                source: WrapperSource::Recv,
+                observed_at_unix_ms: 10,
+                record: WrapperMessage {
+                    msg_id: native_id.into(),
+                    msg_seq: seq.into(),
+                    msg_random: "9".into(),
+                    msg_time: "1794567891".into(),
+                    client_seq: None,
+                    guild_id: String::new(),
+                    chat_type: 2,
+                    msg_type: 2,
+                    sub_msg_type: 0,
+                    peer_uid: "30003".into(),
+                    peer_uin: "30003".into(),
+                    sender_uid: "u_member".into(),
+                    sender_uin: "20002".into(),
+                    send_status: None,
+                    elements: vec![
+                        WrapperElement {
+                            element_type: 7,
+                            text_element: None,
+                            voice: None,
+                            image: None,
+                            video: None,
+                            file: None,
+                            reply: Some(WrapperReply {
+                                replay_msg_id: reply_id.into(),
+                                replay_msg_seq: reply_seq.into(),
+                                source_msg_id_in_records: None,
+                                source_msg_text: String::new(),
+                            }),
+                            face: None,
+                            ark: None,
+                            markdown: None,
+                            multi_forward: None,
+                        },
+                        WrapperElement {
+                            element_type: 1,
+                            text_element: Some(WrapperText {
+                                content: body.into(),
+                                at_type: 0,
+                                at_uid: String::new(),
+                                at_nt_uid: String::new(),
+                                at_tiny_id: String::new(),
+                            }),
+                            voice: None,
+                            image: None,
+                            video: None,
+                            file: None,
+                            reply: None,
+                            face: None,
+                            ark: None,
+                            markdown: None,
+                            multi_forward: None,
+                        },
+                    ],
+                },
+            };
+            MsgEvent {
+                event_seq: 1,
+                session_generation: 1,
+                session: SessionKey::new("10001", SessionKind::Group, "30003"),
+                direction: Direction::Incoming,
+                sender: "20002".into(),
+                native_id: NativeMessageId(native_id.into()),
+                text: body.into(),
+                platform_time: Some(1_794_567_891),
+                wrapper_message: Some(envelope),
+                onebot_projection: Some(OneBotMessageProjection {
+                    peer_id: 30003,
+                    sender_user_id: 20002,
+                    real_id: 9,
+                    time: 1_794_567_891,
+                    sender_nickname: None,
+                    sub_type: Some("normal".into()),
+                    font: Some(0),
+                }),
+                observed_at_unix_ms: 10,
+                source: EventSource::Recv,
+            }
+        };
+        let local = event("9007199254740994", "8", "0", "7", "quoted");
+        let value: Value =
+            serde_json::from_str(&message_event_json(10001, 9, &local, Some(&store)).unwrap())
+                .unwrap();
+        assert_eq!(value["message"][0], json!({"type":"reply","data":{"id":1}}));
+        assert_eq!(value["message"][1], json!({"type":"text","data":{"text":"quoted"}}));
+        assert_eq!(value["raw_message"], "[CQ:reply,id=1]quoted");
+        let missing = event("9007199254740995", "9", "0", "999", "no-target");
+        let value: Value = serde_json::from_str(
+            &message_event_json(10001, 9, &missing, Some(&store)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(value["message"], json!([{"type":"text","data":{"text":"no-target"}}]));
+        assert_eq!(value["raw_message"], "no-target");
     }
 
     #[test]
     fn message_event_requires_complete_explicit_v11_fields_and_keeps_text_literal() {
         let event = incoming_event(SessionKind::Group);
         let value: Value =
-            serde_json::from_str(&message_event_json(10001, 9, &event).unwrap()).unwrap();
+            serde_json::from_str(&message_event_json(10001, 9, &event, None).unwrap()).unwrap();
         assert_eq!(value["post_type"], "message");
         assert_eq!(value["message_type"], "group");
         assert_eq!(value["sub_type"], "normal");
@@ -472,9 +639,9 @@ mod tests {
 
         let mut incomplete = event;
         incomplete.onebot_projection.as_mut().unwrap().font = None;
-        assert!(message_event_json(10001, 9, &incomplete).is_none());
+        assert!(message_event_json(10001, 9, &incomplete, None).is_none());
         incomplete.onebot_projection.as_mut().unwrap().font = Some(0);
         incomplete.onebot_projection.as_mut().unwrap().sub_type = None;
-        assert!(message_event_json(10001, 9, &incomplete).is_none());
+        assert!(message_event_json(10001, 9, &incomplete, None).is_none());
     }
 }
