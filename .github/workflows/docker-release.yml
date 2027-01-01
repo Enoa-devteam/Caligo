@@ -1,0 +1,95 @@
+name: Docker Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version without v prefix (for example 0.5.0); checked out from tag v<version>'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: docker-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  docker:
+    name: Build and push Linux Docker image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/v{0}', inputs.version) || github.ref }}
+          persist-credentials: false
+
+      - name: Validate release version and tag
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            VERSION="$INPUT_VERSION"
+          else
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          case "$VERSION" in
+            ''|*[!0-9A-Za-z.-]*) echo "invalid version: $VERSION"; exit 1 ;;
+          esac
+          manifest_version="$(awk '
+            /^\[workspace\.package\]/ { in_section = 1; next }
+            /^\[/ { in_section = 0 }
+            in_section && /^version[[:space:]]*=/ {
+              sub(/^version[[:space:]]*=[[:space:]]*"/, "");
+              sub(/".*$/, "");
+              print;
+              exit;
+            }
+          ' Cargo.toml)"
+          if [ "$manifest_version" != "$VERSION" ]; then
+            echo "workspace version $manifest_version does not match release version $VERSION"
+            exit 1
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=v$VERSION" >> "$GITHUB_ENV"
+
+      - name: Download pinned Linux QQ deb
+        run: |
+          set -euo pipefail
+          DEB_NAME=QQ_3.2.36_261216_amd64_01.deb
+          DEB_SHA256=68da7d61a0798f79e65788fb8c07497e1800954c3b7110e510a576d21312f48c
+          URL="https://github.com/a1515333102/QQ-Releases/releases/download/9.9.38%2B3.2.36-261216-4bf75e37/$DEB_NAME"
+          curl -fL --retry 5 --retry-delay 5 --retry-all-errors -o "$RUNNER_TEMP/$DEB_NAME" "$URL"
+          echo "$DEB_SHA256  $RUNNER_TEMP/$DEB_NAME" | sha256sum -c -
+          mkdir -p local-evidence
+          mv "$RUNNER_TEMP/$DEB_NAME" "local-evidence/$DEB_NAME"
+
+      - name: Build pinned Linux Docker image
+        run: bash scripts/linux-login/run.sh build local-evidence/QQ_3.2.36_261216_amd64_01.deb
+
+      - name: Push GHCR image tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GHCR_OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          IMAGE="ghcr.io/$(printf '%s' "$GHCR_OWNER" | tr '[:upper:]' '[:lower:]')/caligo-linux-login"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag caligo-linux-login:3.2.36-55723 "$IMAGE:$VERSION"
+          docker tag caligo-linux-login:3.2.36-55723 "$IMAGE:3.2.36-55723"
+          docker push "$IMAGE:$VERSION"
+          docker push "$IMAGE:3.2.36-55723"
+          case "$VERSION" in
+            *-*) ;;
+            *)
+              docker tag caligo-linux-login:3.2.36-55723 "$IMAGE:latest"
+              docker push "$IMAGE:latest"
+              ;;
+          esac
+          echo "Published $IMAGE:$VERSION"
