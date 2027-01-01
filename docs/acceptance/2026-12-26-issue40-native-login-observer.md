@@ -24,6 +24,10 @@
   3. 正常扫码登录后官方 headed shell 也会发出 `onLogoutSucceed`，而主 QQ 窗口仍保持登录；
      该回调已改为仅固定审计，不转换为离线或撤权输入（此前误映射会破坏正常登录）。
   4. `onQRCodeSessionFailed` 的过期样本确认 `(errType=1, errCode=3)` 映射 `expired/qr_expired`。
+  5. 2027-01-01 离线补丁：observer 在未确认阶段收到 `onLogoutSucceed` 时清空待扫二维码并进入
+     `offline(logout)`；`confirmed` 阶段保持现场验证的审计-only 行为，probe 模式保持审计-only；
+     owner 停止在移除 listener 前清除 bridge resident 登录快照与待处理刷新请求。均为离线合同补充，
+     未新增现场样本。
 - **追加边界核验（2026-12-26）**：
   - 手机扫码后在手机端取消/拒绝登录：真实 `onQRCodeSessionFailed(1, 5, "")`，状态进入
     `failed/qr_session_failed` 并清空二维码；随后官方 shell 自动 `onQRCodeLoginPollingStarted(120, 2)`
@@ -35,12 +39,43 @@
   - 官方“退出登录”会启动 `QQ.exe --relaunch` 新进程并结束旧进程；旧进程结束前未捕获
     `onLoginDisConnected`。系统断网由操作者明确拒绝；`session.offLine()` 0 参调用返回 `ERR:Error`
     （固定构建断言需 1 参，参数语义未证，未盲试）。
-- **剩余现场边界**：`onLoginFailed`、`onLoginDisConnected`、`onLoginConnecting` 未在现场独立触发；
-  其状态机/清理/撤权边界由离线 VM 与 core 集成测试覆盖。`onLoginState` 观察到数值 `0/1/3`，
-  未据此猜测语义，保持固定回调名审计；未知码不自动重连/重发。
+- **剩余现场边界**：`onLoginFailed`、`onLoginDisConnected`、`onLoginConnecting` 仍未在固定
+  9.9.36-53644 现场独立触发；2027-01-01 的新鲜预登录实例控制实验见下节，均未产生这三个回调。
+  其状态机/清理/撤权边界由离线 VM 与 core 集成测试覆盖。`onLoginState` 的 5 个枚举标签在
+  53644 `major.node` 中仍存在；52230 V8 字节码给出 `0..4` 顺序，53644 现场观察到 `0/1/3`；
+  已据此加入保守映射（下表），未知码仍只审计、不自动重连/重发。
 - 探针和产品默认路径默认 observer；只有经现场验证安全的显式 `getQRCodePicture` 通过管理端点按需调用，
   默认不调用 `initConfig`/`connect`、快速登录或 `passwordLogin`。research 探针的 `-Call`/`-LogoutTest`
   仅用于一次性实例边界实验，不进入产品默认路径。
+
+## 2027-01-01 剩余回调边界现场尝试（固定 9.9.36-53644）
+
+所有实例均由脚本以全新 `--user-data-dir` 启动（一次性预登录主根），逐个核对固定 manifest、
+`QQNT.dll`/`major.node`/`wrapper.node` 精确 hash、PE/backend 审计 `PASS_KNOWN_BACKEND_AND_TEMP_MODULE_GATE`
+与唯一、零读取失败的 `envscan`，探针结束 `stop_probe=pass` 后终止该一次性进程；未重接任何已消耗代次，
+也未触碰现有主根 PID 46100/22472。research CLI/bridge SHA-256 为
+`b390c24dba1ed983899433075217b5de0ac4c0a42e28f3f92c9423b3f1e75175` /
+`dde58cf0dbf0a1d1125796cb47a08b69880e7284a76224ca7f14025b361246f4`；原始包保留在 ignored
+`local-evidence/issue40-boundary-20270101-gen*`。
+
+| 探针包 | PID | 创建时间（UTC） | 研究控制 | 结果 |
+|---|---|---|---|---|
+| gen1（未 attach） | 57632 | `2027-01-01T00:51:13.0972037Z` | 从 Low 完整性 `target-harness` 运行 | envscan `OpenProcess` 拒绝，未注入；改用 `local-evidence` 中普通完整性副本后重跑 gen1b |
+| gen1b / gen3 | 57632 / 47092 | `00:51:13Z` / `00:57:57Z` | `session-offLineSync(true/false)` | 返回 `false`，`getMsfStatus`/`msf.getMsfStatus` 均 `1→1`，无新回调 |
+| gen2 / gen16 | 35140 / 47936 | `00:57:01Z` / `01:13:18Z` | `session.offLine({deviceInfo})` | 返回 `Promise` 并 `resolved`，状态 `1→1`，无 `onLoginDisConnected` |
+| gen4 | 50024 | `00:58:48Z` | `destroy,connect` | 仅 `onLogoutSucceed` + `onLoginConnected` |
+| gen5 | 49632 | `00:59:42Z` | `cancel,connect` | 仅 `onLoginConnected` |
+| gen6 / gen13 / gen14 | 41788 / 47276 / 55028 | `01:00:36Z` / `01:09:59Z` / `01:11:51Z` | `session-offLine` / `session-onLine` 顺序组合 | `session.onLine({userTrigger:true,deviceInfo,onLineBusinessInfo:{}})` 返回 `undefined` 并触发 `onLoginConnected`；随后 `session.offLine` 无断开回调 |
+| gen7 / gen10 / gen18 | 37204 / 57604 / 7624 | `01:02:22Z` / `01:06:28Z` / `01:15:35Z` | `session.getMSFService().offline()/online()` | 均返回 `false`，`msf.getMsfStatus` 与登录服务 `getMsfStatus` 均 `1→1`，无回调 |
+| gen8 / gen17 | 14732 / 49180 | `01:03:16Z` / `01:14:12Z` | `quickLoginWithUin('1')` | 返回 `Promise` 且 `resolved`，无回调 |
+| gen9 | 60280 | `01:04:07Z` | `passwordLogin({})` | 返回 `Promise`，窗口内无回调 |
+| gen11 | 26952 | `01:07:20Z` | `initConfig({})` | 返回 `undefined`，无回调 |
+
+结论：在固定 53644 的**新鲜预登录**实例上，上述登录服务、会话与 MSF 控制均未触发
+`onLoginFailed`、`onLoginDisConnected`、`onLoginConnecting`；`session.onLine` 可触发真实
+`onLoginConnected`，但 `session.offLine`/`offLineSync`/`msf.offline` 不产生对应断开回调。
+三者仍需要已登录会话断网或真实网络层故障才有样本边界；本次未执行系统级断网，保留该现场边界。
+GitHub issue #40 已附该边界总结关闭（comment `8269939461`）；后续补证需新启动的未映射 QQ 主根与操作员授权。
 
 ## 实现位置
 
@@ -51,7 +86,7 @@
 | bridge JS | [login_observer.js](../../crates/caligo-bridge/src/login_observer.js) | Proxy listener；有界方法表/回调形状/线程/顺序；observer 状态机；停止移除与停止后合成回调探针；显式刷新动作仅用于已请求路径 |
 | bridge Rust | [login_observer.rs](../../crates/caligo-bridge/src/login_observer.rs) | 固定脚本入口、JSON 有界解析/白名单清洗、QR/身份字段校验、armed 旗标 |
 | research 探针 | [login_probe.rs](../../crates/caligo-bridge/src/login_probe.rs)、[run.ps1](../../scripts/login-probe/run.ps1) | 一次 owner pump 会话窗口；记录事件/线程/顺序/方法表；只写有界局部结果，不写 QR/身份原文 |
-| 上行/停止/刷新 | [resident.rs](../../crates/caligo-bridge/src/resident.rs)、[daemon_client.rs](../../crates/caligo-bridge/src/daemon_client.rs)、[qq_entry.rs](../../crates/caligo-bridge/src/qq_entry.rs)、[lib.rs](../../crates/caligo-bridge/src/lib.rs) | resident 内存快照与快速轮询；worker 修订推送/重连重放；刷新请求经 worker → resident → owner pump；owner 停止时先移除 login listener，失败隔离保留根 |
+| 上行/停止/刷新 | [resident.rs](../../crates/caligo-bridge/src/resident.rs)、[daemon_client.rs](../../crates/caligo-bridge/src/daemon_client.rs)、[qq_entry.rs](../../crates/caligo-bridge/src/qq_entry.rs)、[lib.rs](../../crates/caligo-bridge/src/lib.rs) | resident 内存快照与快速轮询；worker 修订推送/重连重放；刷新请求经 worker → resident → owner pump；owner 停止时先清除 resident 登录快照/刷新请求并移除 login listener，失败隔离保留根 |
 | core | [daemon.rs](../../crates/caligo-core/src/daemon.rs) | 仅内存缓存；scope/revision 校验；bridge 断连/停止清理；已确认后状态变化映射现有撤权；刷新请求仅接受当前 Active bridge |
 | 管理面 | [management_http.rs](../../crates/caligo-core/src/management_http.rs)、[management_ui/](../../crates/caligo-core/src/management_ui/mod.rs)、[manager.rs](../../crates/caligo-core/src/commands/manager.rs) | `GET /v1/accounts/{id}/login`、`POST /v1/accounts/{id}/login-refresh`（Bearer/Host/Origin/CSP/no-store）；登录面板/刷新按钮与终端状态行；确认后自动 `verify-login`（页面最多重试 3 次等待 QQ 会话就绪） |
 
@@ -63,12 +98,13 @@
 | `onQRCodeSessionUserScaned` | `scanned` | 现场参数 `[number 0, string(length≈154)]`；仅在 `waiting_qr`/`scanned` 生效；不从失败态复活 |
 | `onQRCodeLoginSucceed` | `confirmed` 或 `failed` | 现场键 `account/mainAccount/uin/uid/nickName/gender/age/faceUrl`；uin 与配置账号一致、uid 为 `u_*` 形状即确认；不匹配/无效 -> `failed(account_mismatch\|invalid_identity)`，清 QR、不绑定 |
 | `onQRCodeSessionFailed` | `expired`/`failed` | 现场确认 `(1,3,"")` -> `expired(qr_expired)`；`(1,5,"")`（手机取消）与 `(7,4,"")`（`abortPolling()`）-> `failed(qr_session_failed)` 并清 QR；随后官方 shell 可自动发新二维码回到 `waiting_qr` |
-| `onLoginFailed` | `failed(login_failed)` | 清 QR；离线覆盖，现场未独立触发（QR 失败路径实际回调为 `onQRCodeSessionFailed`） |
-| `onLoginDisConnected` | `offline(disconnected)` | 清 QR；已确认登录后的转换 -> `NetworkChanged`；离线覆盖；现场未独立触发（系统断网未执行，官方注销直接重启进程） |
-| `onLogoutSucceed` | 仅固定回调审计 | **不改阶段、不清已确认状态、不触发撤权**；现场正常登录后与 `destroy()` 后均出现，主窗口保持登录 |
-| `onLoginConnected` | 非等待/扫描/确认阶段 -> `connecting(connected)` | 现场由显式 research `connect()` 捕获（`getMsfStatus` 前后 1，返回 `true`）；`waiting_qr` 阶段保持阶段不变，仅记录事件；默认产品不主动调用 |
-| `onLoginState` | 仅固定回调名审计 | 现场数值 `0/1/3`；语义未证实，不映射为离线/撤权，不自动重连/重发 |
-| `onLoginRecordUpdate` / `onQRCodeLoginPollingStarted` / `onLoginConnecting` | Proxy 记录固定回调审计 | `onLoginRecordUpdate`/`onQRCodeLoginPollingStarted` 现场已观察；`onLoginConnecting` 现场未触发 |
+| `onLoginFailed` | `failed(login_failed)` | 清 QR；离线覆盖；2027-01-01 的 `quickLoginWithUin`/`passwordLogin`/`initConfig` 等预登录控制未产生该回调，现场仍无独立样本 |
+| `onLoginDisConnected` | `offline(disconnected)` | 清 QR；已确认登录后的转换 -> `NetworkChanged`；离线覆盖；2027-01-01 的 `offLine`/`offLineSync`/`msf.offline` 与在线后离线序列均未产生该回调，现场仍需已登录会话断网或真实网络故障 |
+| `onLogoutSucceed` | `confirmed` 仅固定回调审计；未确认阶段 observer `offline(logout)` 并清 QR | `confirmed` 阶段现场正常登录后与 `destroy()` 后均出现、主窗口保持登录，**不改阶段/不清已确认状态/不触发撤权**；未确认阶段（等待/已扫描等）2027-01-01 离线补丁清空待扫二维码并进入 `offline(logout)`，probe 模式保持审计-only（未新增现场样本） |
+| `onLoginConnected` | 非等待/扫描/确认阶段 -> `connecting(connected)` | 现场由显式 research `connect()` 与 `session.onLine({...})` 捕获（`getMsfStatus` 前后 1）；`waiting_qr` 阶段保持阶段不变，仅记录事件；默认产品不主动调用 |
+| `onLoginConnecting` | 非等待/扫描/确认阶段 -> `connecting(null)` | 离线 VM 覆盖；不清空待扫二维码、不影响已确认绑定；现场未独立触发（`connect()`/`session.onLine` 只产生 `onLoginConnected`） |
+| `onLoginState` | 保守映射，见下 | 现场数值 `0/1/3`；53644 含五个 WTLogin 标签，52230 字节码枚举 `0=NotLoggedIn,1=LoggingIn,2=LoginAbort,3=LoginSucceeded,4=OneClickVerify`：`0` 仅在已确认时 -> `offline(logout)`；`1` 仅在离线/失败/过期时 -> `connecting(null)`；`2` -> 清 QR + `failed(login_failed)`；`3`/`4`/未知码只审计，绝不凭状态绑定身份（绑定仍需 `onQRCodeLoginSucceed` 账号匹配）；等待/扫描中的 `0/1` 不改变阶段和 QR |
+| `onLoginRecordUpdate` / `onQRCodeLoginPollingStarted` | Proxy 记录固定回调审计 | 两者现场均已观察 |
 
 撤权输入沿用 [登录会话撤权验收合同](2026-11-14-session-revocation.md) 的边界：
 只有曾到达 `confirmed` 的同一 bridge scope，后续身份不符/无效映射 `IdentityChanged`，
@@ -113,12 +149,20 @@ owner report/管理页日志未写入二维码或管理凭据；现场包内未�
 |---|---|---|---|
 | 1 | 登录前/窗口注册监听并收到真实 `onQRCodeGetPicture` | Node VM、probe/CLI | **现场通过（显式刷新）**：登录窗口 attach 注册成功；已存在二维码不会自动补发，显式 `getQRCodePicture()` 后收到真实回调；产品按需刷新按钮已接入 |
 | 2 | 管理页显示真实二维码，扫码确认 `onQRCodeLoginSucceed` 并核对配置账号 | VM、management HTTP/UI | **现场通过**：147×147 QR 显示；扫码确认、uin 匹配、`confirmed` 与自动 `LoginInfo` 核验成功 |
-| 3 | 过期/失败/断开/刷新可核对；listener 移除；停止边界 | VM 状态机/停止后回调、core 撤权/断连、bridge stop | **部分现场通过**：真实过期 `(1,3)`、手机取消失败 `(1,5)`、`abortPolling` 失败 `(7,4)`、刷新、停止移除（`login_observer_stop stopped`）已现场；`onLoginDisConnected` 真实回调未现场触发（系统断网未执行，`offLine()` 需未证参数，官方注销直接重启进程）；`onLoginFailed`/`onLoginConnecting` 未独立触发，离线合同覆盖 |
+| 3 | 过期/失败/断开/刷新可核对；listener 移除；停止边界 | VM 状态机/停止后回调、core 撤权/断连、bridge stop | **部分现场通过**：真实过期 `(1,3)`、手机取消失败 `(1,5)`、`abortPolling` 失败 `(7,4)`、刷新、停止移除（`login_observer_stop stopped`）已现场；2027-01-01 在新鲜预登录实例上以 `session.offLine`/`offLineSync`、`msf.offline`、`quickLoginWithUin`、`passwordLogin`、`initConfig` 等控制尝试后仍未触发 `onLoginDisConnected`/`onLoginFailed`/`onLoginConnecting`，三者保留离线 VM/core 合同覆盖，现场断开仍需已登录会话断网或真实网络故障 |
 | 4 | 登录成功后现有 `LoginInfo` 核验成功；QR/凭据不泄露 | 管理端点 no-store、仅内存、日志无原文、QR 清理单测 | **现场通过**：自动 `verify-login` 返回昵称；QR 未进入 owner report/日志/配置/仓库；零 Caligo 发送 |
 | 5 | 证据记录精确模块 hash、PID/创建时间、本地证据目录与命令 | 探针/产品脚本记录 CLI/bridge/manifest SHA-256、PID/时间于 `local-evidence` | **现场通过**：gen3/gen4/gen6..gen11/product gen2/gen3/gen4 现场包与 `metadata.private.json` 含精确 hash、PID/创建时间、envscan/audit 与结果摘要 |
 
 ## 离线验证记录
 
+- 2027-01-01 追加边界离线验证（`CARGO_PROFILE_DEV_DEBUG=0`，`--target-dir target-harness`）：
+  - `cargo test -p caligo-bridge --test login_observer --locked --offline --target-dir target-harness`：
+    PASS 1/1（含 `onLoginConnecting`、`onLoginState(0..4/未知)`、session/MSF/quick-login control 与 `control_promise` 形状）；
+  - `cargo test -p caligo-bridge --lib --locked --offline --target-dir target-harness`：**114 passed / 0 failed**；
+  - `cargo test -p caligo-bridge --test qq_entry_lab --locked --offline --target-dir target-harness`：**16 passed / 0 failed**；
+  - `cargo test -p caligo-bridge --features research --locked --offline --target-dir target-harness`：全部通过；
+  - `node scripts/check-docs.mjs`：PASS（17 live docs / 896 local links / 48 historical entries / 10 features）；
+  - `git diff --check`：exit 0（仅既有 LF→CRLF 提示）。
 - 2026-12-26 最终离线验证（`RUST_TEST_THREADS=1 CARGO_PROFILE_DEV_DEBUG=0`，普通完整性临时
   `--target-dir`）：
   - `cargo test --workspace --locked --offline`：**596 passed / 0 failed / 1 ignored**；
@@ -131,9 +175,12 @@ owner report/管理页日志未写入二维码或管理凭据；现场包内未�
 
 ## 后续现场可选补证
 
-- 剩余未独立触发的回调为 `onLoginFailed`、`onLoginDisConnected`、`onLoginConnecting` 与
-  `onLoginState` 精确语义；`onQRCodeSessionFailed` 非过期码、`onLoginConnected` 已在边界轮次取得真实样本。
-  `onLoginDisConnected` 需要一次真实网络中断（或在后续独立研究中证明 `offLine()` 1 参语义），当前操作者
-  明确未授权系统级断网。
+- 剩余未独立触发的回调为 `onLoginFailed`、`onLoginDisConnected`、`onLoginConnecting`；
+  `onQRCodeSessionFailed` 非过期码、`onLoginConnected` 已在边界轮次取得真实样本；`onLoginState`
+  已按固定枚举标签与保守规则映射，但 53644 直接字节码枚举顺序仍以 52230 静态对照 + 53644 标签/现场
+  `0/1/3` 为边界。`onLoginDisConnected` 仍需已登录会话断网或真实网络中断（2027-01-01 预登录控制均未触发）；
+  当前未执行系统级断网。
 - 已消耗的现场 QQ 代次（PID 39096/16820/17976/20476/34968/38500/37532/23856/16024/21248/15292/24268/19600/28856）
-  不得重接或热卸载；下一次现场必须使用新启动且未映射 bridge 的 QQ 主根。
+  不得重接或热卸载；2027-01-01 一次性预登录实例 PID 57632/35140/47092/50024/49632/41788/37204/14732/60280/
+  57604/26952/8480/47276/55028/47936/49180/7624 已在各自探针后终止，同样不得重接；下一次现场必须使用新启动且
+  未映射 bridge 的 QQ 主根。

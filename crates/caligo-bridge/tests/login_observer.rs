@@ -149,6 +149,45 @@ snap = poll();
 assert.equal(snap.phase, 'waiting_qr');
 assert.equal(snap.events[0].kind, 'onLoginState');
 assertNoSecrets(snap.events, 'login-state');
+// WTLogin state values are conservative: pending QR/scan/confirmed survive
+// NotLoggedIn(0)/LoggingIn(1), state 2 aborts, state 3/4/unknown never bind.
+listener.onLoginState(0);
+listener.onLoginState(1);
+snap = poll();
+assert.equal(snap.phase, 'waiting_qr');
+assert.equal(snap.qr_png_base64, PNG);
+assert.deepEqual(snap.events.map(e => e.kind), ['onLoginState', 'onLoginState']);
+listener.onQRCodeSessionUserScaned();
+listener.onLoginState(0);
+listener.onLoginState(1);
+snap = poll();
+assert.equal(snap.phase, 'scanned');
+listener.onLoginState(3);
+listener.onLoginState(4);
+listener.onLoginState(99);
+snap = poll();
+assert.equal(snap.phase, 'scanned');
+assert.deepEqual(snap.events.map(e => e.kind), ['onLoginState', 'onLoginState', 'onLoginState']);
+listener.onLoginState(2);
+snap = poll();
+assert.equal(snap.phase, 'failed');
+assert.equal(snap.detail, 'login_failed');
+assert.equal(snap.qr_png_base64, null);
+// onLoginConnecting moves failed/offline back to connecting, but does not
+// disturb a pending scan or an already confirmed account.
+listener.onQRCodeGetPicture({{pngBase64QrcodeData:PNG, qrcodeUrl:''}});
+listener.onQRCodeSessionUserScaned();
+listener.onLoginConnecting();
+snap = poll();
+assert.equal(snap.phase, 'scanned');
+assert.equal(snap.qr_png_base64, PNG);
+listener.onLoginDisConnected();
+listener.onLoginConnecting();
+snap = poll();
+assert.equal(snap.phase, 'connecting');
+assert.equal(snap.detail, null);
+listener.onQRCodeGetPicture({{pngBase64QrcodeData:PNG, qrcodeUrl:''}});
+listener.onQRCodeSessionUserScaned();
 listener.onQRCodeSessionFailed(9, 9);
 assert.equal(poll().phase, 'failed');
 listener.onQRCodeGetPicture({{pngBase64QrcodeData:PNG, qrcodeUrl:''}});
@@ -167,6 +206,42 @@ listener.onLoginConnected();
 snap = poll();
 assert.equal(snap.phase, 'connecting');
 assert.equal(snap.detail, 'connected');
+
+// A logout/destroy before confirmation must discard a pending QR credential.
+listener.onQRCodeGetPicture({{pngBase64QrcodeData:PNG, qrcodeUrl:''}});
+snap = poll();
+assert.equal(snap.phase, 'waiting_qr');
+assert.equal(snap.qr_png_base64, PNG);
+listener.onLogoutSucceed();
+snap = poll();
+assert.equal(snap.phase, 'offline');
+assert.equal(snap.detail, 'logout');
+assert.equal(snap.qr_png_base64, null);
+// Confirmed account revocation paths: NotLoggedIn(0) -> offline/logout and
+// LoginAbort(2) -> failed/login_failed; connecting stays confirmed.
+listener.onQRCodeGetPicture({{pngBase64QrcodeData:PNG, qrcodeUrl:''}});
+listener.onQRCodeSessionUserScaned();
+listener.onQRCodeLoginSucceed({{uin:'10001', uid:'u_self'}});
+snap = poll();
+assert.equal(snap.phase, 'confirmed');
+listener.onLoginConnecting();
+snap = poll();
+assert.equal(snap.phase, 'confirmed');
+listener.onLoginState(0);
+snap = poll();
+assert.equal(snap.phase, 'offline');
+assert.equal(snap.detail, 'logout');
+assert.equal(snap.qr_png_base64, null);
+listener.onQRCodeGetPicture({{pngBase64QrcodeData:PNG, qrcodeUrl:''}});
+listener.onQRCodeSessionUserScaned();
+listener.onQRCodeLoginSucceed({{uin:'10001', uid:'u_self'}});
+listener.onLoginState(1);
+snap = poll();
+assert.equal(snap.phase, 'confirmed');
+listener.onLoginState(2);
+snap = poll();
+assert.equal(snap.phase, 'failed');
+assert.equal(snap.detail, 'login_failed');
 
 // Malformed picture/identity are rejected without clearing the failure code.
 listener.onQRCodeGetPicture({{pngBase64QrcodeData:'data:image/png;base64,AAAA', qrcodeUrl:''}});
@@ -208,6 +283,13 @@ probe = JSON.parse(probeRun('poll'));
 assert.equal(probe.refresh_requested, true);
 assert.equal(probe.refresh_result.type, 'boolean');
 assert.ok(probe.events.some(e => e.kind === 'onQRCodeGetPicture' && e.order > 1));
+// Probe mode keeps the field-observed audit-only logout semantics; it never
+// exposes QR bytes and only records bounded callback shapes.
+listener.onLogoutSucceed();
+probe = JSON.parse(probeRun('poll'));
+assert.equal(probe.phase, 'waiting_qr');
+assert.equal(probe.events[0].kind, 'onLogoutSucceed');
+assert.equal(probe.events[0].phase_after, 'waiting_qr');
 const probeStop = probeRun('stop');
 assert.equal(probeStop.startsWith('STOPPED stop_probe=pass'), true);
 
@@ -281,9 +363,25 @@ const controlService = {{
 }};
 const controlClass = function FakeControlLogin() {{}};
 controlClass.get = () => controlService;
+const sessionCalls = [];
+const deviceInfo = {{guid:'PRIVATE_GUID', buildVer:'', localId:0, devName:'PRIVATE_DEVICE',
+  devType:'', vendorName:'', osVer:'', vendorOsName:'', setMute:false, vendorType:0}};
+const wrapperSession = {{
+  offLineSync(value) {{ sessionCalls.push(['sync', value]); return value; }},
+  offLine(arg) {{ sessionCalls.push(['offline', !!arg && arg.deviceInfo === deviceInfo]); return Promise.resolve(); }},
+  onLine(arg) {{
+    sessionCalls.push(['online', !!arg && arg.userTrigger === true && arg.deviceInfo === deviceInfo &&
+      arg.onLineBusinessInfo !== null && typeof arg.onLineBusinessInfo === 'object']);
+    return Promise.resolve();
+  }}
+}};
 const controlContext = vm.createContext({{
   Buffer,
-  process: {{_linkedBinding: () => ({{NodeIKernelLoginService: controlClass}})}},
+  process: {{_linkedBinding: () => ({{
+    NodeIKernelLoginService: controlClass,
+    NodeIQQNTWrapperSession: {{getNTWrapperSession(id) {{ assert.equal(id, 'nt_1'); return wrapperSession; }}}},
+    NodeIQQNTWrapperEngine: {{get() {{ return {{getDeviceInfo() {{ return deviceInfo; }}}}; }}}}
+  }})}},
 }});
 const controlRun = (action, extra) => vm.runInContext('(' + observer + ')(' + JSON.stringify(Object.assign({{action}}, extra || {{}})) + ')', controlContext);
 assert.equal(controlRun('start', {{mode:'probe'}}), 'ARMED mode=probe listener=missing');
@@ -295,6 +393,16 @@ assert.equal(connected.after.value, 0);
 assert.deepEqual(controlCalls, ['status', 'connect', 'status']);
 const cancelled = JSON.parse(controlRun('control', {{op:'cancel'}}));
 assert.equal(cancelled.value.type, 'missing');
+const syncOn = JSON.parse(controlRun('control', {{op:'session-offline-sync-true'}}));
+assert.equal(syncOn.value.value, true);
+const syncOff = JSON.parse(controlRun('control', {{op:'session-offline-sync-false'}}));
+assert.equal(syncOff.value.value, false);
+const offline = JSON.parse(controlRun('control', {{op:'session-offline'}}));
+assert.equal(offline.value.type, 'promise');
+const online = JSON.parse(controlRun('control', {{op:'session-online'}}));
+assert.equal(online.value.type, 'promise');
+assert.deepEqual(sessionCalls, [['sync', true], ['sync', false], ['offline', true], ['online', true]]);
+assert.equal(JSON.stringify([syncOn, syncOff, offline, online]).includes('PRIVATE'), false);
 assert.equal(controlRun('stop').startsWith('STOPPED stop_probe=pass'), true);
 console.log('LOGIN_OBSERVER_OK');
 "#,

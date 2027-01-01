@@ -221,6 +221,7 @@ function (config) {
         stopProbe: null,
         refreshRequested: false,
         refreshResult: null,
+        controlPromise: null,
         postStopCallbacks: 0,
         surface: surface,
         service: svc,
@@ -338,14 +339,51 @@ function (config) {
           } else if (kind === 'onLogoutSucceed') {
             // Field 2026-12-26 (PID 17976): the headed shell can emit this
             // immediately after a successful QR login while the main window
-            // stays logged in. Keep it as bounded audit only; do not clear a
-            // confirmed login or feed revocation from this callback alone.
+            // stays logged in. Keep confirmed login audit-only and never feed
+            // revocation from this callback alone. Before confirmation a QR
+            // is still a short-lived credential; observer mode must drop it
+            // and move out of the pending phases on logout/destroy.
+            if (S.mode === 'observer' && S.phase !== 'confirmed' &&
+                (S.qrBase64 !== null || S.phase !== 'offline' || S.detail !== 'logout')) {
+              clearQr();
+              S.phase = 'offline';
+              S.detail = 'logout';
+              bump();
+            }
+          } else if (kind === 'onLoginConnecting') {
+            // Connecting means the login service is (re)connecting; keep
+            // pending QR and confirmed account binding intact.
+            if (S.phase !== 'waiting_qr' && S.phase !== 'scanned' && S.phase !== 'confirmed') {
+              clearQr();
+              setPhase('connecting', null);
+            }
           } else if (kind === 'onLoginConnected') {
             if (S.phase === 'connecting' || S.phase === 'offline' || S.phase === 'failed' || S.phase === 'expired') {
               clearQr();
               S.phase = 'connecting';
               S.detail = 'connected';
               bump();
+            }
+          } else if (kind === 'onLoginState') {
+            // Fixed 9.9.36-53644 still carries the same WTLogin state
+            // literals; 52230 bytecode fixes 0..4 as NotLoggedIn/LoggingIn/
+            // LoginAbort/LoginSucceeded/OneClickVerify. Map conservatively:
+            // never bind identity from state alone and never disturb pending QR.
+            var stateValue = args.length > 0 && typeof args[0] === 'number' &&
+              Number.isInteger(args[0]) ? args[0] : null;
+            if (stateValue === 0) {
+              if (S.phase === 'confirmed') {
+                clearQr();
+                setPhase('offline', 'logout');
+              }
+            } else if (stateValue === 1) {
+              if (S.phase === 'offline' || S.phase === 'failed' || S.phase === 'expired') {
+                clearQr();
+                setPhase('connecting', null);
+              }
+            } else if (stateValue === 2) {
+              clearQr();
+              setPhase('failed', 'login_failed');
             }
           }
         } catch (_) {
@@ -425,6 +463,7 @@ function (config) {
         callback_counts: S.callbackCounts,
         refresh_requested: S.refreshRequested,
         refresh_result: S.refreshResult,
+        control_promise: S.controlPromise,
         listener_id_shape: S.listenerIdShape,
         surface: S.surface
       };
@@ -455,29 +494,109 @@ function (config) {
   if (config.action === 'control') {
     if (S.stopped) return 'ERR:stopped';
     var op = config.op;
-    if (op !== 'connect' && op !== 'cancel' && op !== 'abort-polling' &&
-        op !== 'msf-status' && op !== 'destroy') {
+    var serviceOps = op === 'connect' || op === 'cancel' || op === 'abort-polling' ||
+      op === 'msf-status' || op === 'destroy';
+    var sessionOps = op === 'session-offline-sync-true' || op === 'session-offline-sync-false' ||
+      op === 'session-offline' || op === 'session-online';
+    var msfOps = op === 'msf-offline' || op === 'msf-online';
+    var loginOps = op === 'quick-login' || op === 'password-login-empty' ||
+      op === 'init-config-empty';
+    if (!serviceOps && !sessionOps && !msfOps && !loginOps) {
       return 'ERR:unknown_control';
     }
     var before = null;
     try { before = S.service.getMsfStatus(); } catch (e) { before = 'error:' + errLabel(e); }
+    var msfBefore = null;
+    try {
+      var msfQ = process._linkedBinding('QQNT');
+      var msfSession = msfQ.NodeIQQNTWrapperSession.getNTWrapperSession('nt_1');
+      msfBefore = msfSession.getMSFService().getMsfStatus();
+    } catch (e) { msfBefore = 'error:' + errLabel(e); }
     var value;
     try {
-      if (op === 'connect') value = S.service.connect();
-      else if (op === 'cancel') value = S.service.cancel();
-      else if (op === 'abort-polling') value = S.service.abortPolling();
-      else if (op === 'destroy') value = S.service.destroy();
-      else value = before;
+      if (serviceOps) {
+        if (op === 'connect') value = S.service.connect();
+        else if (op === 'cancel') value = S.service.cancel();
+        else if (op === 'abort-polling') value = S.service.abortPolling();
+        else if (op === 'destroy') value = S.service.destroy();
+        else value = before;
+      } else if (loginOps) {
+        if (op === 'quick-login') value = S.service.quickLoginWithUin('1');
+        else if (op === 'password-login-empty') value = S.service.passwordLogin({});
+        else value = S.service.initConfig({});
+      } else {
+        var q = process._linkedBinding('QQNT');
+        var sessions = q && q.NodeIQQNTWrapperSession;
+        if (!sessions || typeof sessions.getNTWrapperSession !== 'function') {
+          return 'ERR:session_binding_missing';
+        }
+        var session = sessions.getNTWrapperSession('nt_1');
+        if (!session || (typeof session !== 'object' && typeof session !== 'function')) {
+          return 'ERR:session_unavailable';
+        }
+        if (msfOps) {
+          if (typeof session.getMSFService !== 'function') return 'ERR:msf_getter_missing';
+          var msf = session.getMSFService();
+          if (!msf || (typeof msf !== 'object' && typeof msf !== 'function')) return 'ERR:msf_service_unavailable';
+          if (op === 'msf-offline') {
+            if (typeof msf.offline !== 'function') return 'ERR:msf_offline_missing';
+            value = msf.offline();
+          } else {
+            if (typeof msf.online !== 'function') return 'ERR:msf_online_missing';
+            value = msf.online();
+          }
+        } else if (op === 'session-offline-sync-true' || op === 'session-offline-sync-false') {
+          if (typeof session.offLineSync !== 'function') return 'ERR:session_offline_sync_missing';
+          value = session.offLineSync(op === 'session-offline-sync-true');
+        } else {
+          var engine = q.NodeIQQNTWrapperEngine;
+          var e = engine && typeof engine.get === 'function' ? engine.get() : null;
+          var device = e && typeof e.getDeviceInfo === 'function' ? e.getDeviceInfo() : null;
+          if (!device) return 'ERR:device_info_missing';
+          if (op === 'session-offline') {
+            if (typeof session.offLine !== 'function') return 'ERR:session_offline_missing';
+            value = session.offLine({deviceInfo: device});
+          } else {
+            if (typeof session.onLine !== 'function') return 'ERR:session_online_missing';
+            value = session.onLine({userTrigger: true, deviceInfo: device, onLineBusinessInfo: {}});
+          }
+        }
+      }
     } catch (e) {
       return 'ERR:' + op + '_' + errLabel(e) + ':' + errDetail(e);
     }
     var after = null;
     try { after = S.service.getMsfStatus(); } catch (e) { after = 'error:' + errLabel(e); }
+    var msfAfter = null;
+    try {
+      var msfQ2 = process._linkedBinding('QQNT');
+      var msfSession2 = msfQ2.NodeIQQNTWrapperSession.getNTWrapperSession('nt_1');
+      msfAfter = msfSession2.getMSFService().getMsfStatus();
+    } catch (e) { msfAfter = 'error:' + errLabel(e); }
+    var promise = value && typeof value.then === 'function';
+    if (promise) {
+      var pendingOp = op;
+      S.controlPromise = {op: pendingOp, status: 'pending'};
+      try {
+        value.then(function () {
+          if (S.controlPromise && S.controlPromise.op === pendingOp) {
+            S.controlPromise.status = 'resolved';
+          }
+        }, function (e) {
+          if (S.controlPromise && S.controlPromise.op === pendingOp) {
+            S.controlPromise.status = 'rejected';
+            S.controlPromise.error = errLabel(e);
+          }
+        });
+      } catch (_) {}
+    }
     return JSON.stringify({
       op: op,
       before: shapeOfValue(before, 64),
-      value: shapeOfValue(value, 64),
-      after: shapeOfValue(after, 64)
+      msf_before: shapeOfValue(msfBefore, 64),
+      value: promise ? {type: 'promise'} : shapeOfValue(value, 64),
+      after: shapeOfValue(after, 64),
+      msf_after: shapeOfValue(msfAfter, 64)
     });
   }
   if (config.action === 'stop') {

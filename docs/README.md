@@ -63,7 +63,7 @@
 - 事故收尾与恢复：[recovery-notes](research/recovery-notes.md)、[K4 incident-register](research/k4-incident-register.md)。
 - 身份失效：[identity-invalidation-observations](research/identity-invalidation-observations.md)。
 - 当前换号/重连边界：[登录会话撤权验收合同](acceptance/2026-11-14-session-revocation.md)。
-- 原生登录 observer 与 issue #40：[监听、二维码与管理页](acceptance/2026-12-26-issue40-native-login-observer.md)；2026-12-26 现场已验证监听、显式刷新、二维码过期/刷新、手机取消失败 `(1,5)`、`abortPolling` 失败 `(7,4)`、`connect()` 触发 `onLoginConnected`、扫码确认、自动 `LoginInfo` 核验与停止移除；`onLoginFailed`/`onLoginDisConnected`/`onLoginConnecting` 真实回调仍待独立现场样本。
+- 原生登录 observer 与 issue #40：[监听、二维码与管理页](acceptance/2026-12-26-issue40-native-login-observer.md)；2026-12-26 现场已验证监听、显式刷新、二维码过期/刷新、手机取消失败 `(1,5)`、`abortPolling` 失败 `(7,4)`、`connect()` 触发 `onLoginConnected`、扫码确认、自动 `LoginInfo` 核验与停止移除；`onLoginFailed`/`onLoginDisConnected`/`onLoginConnecting` 仍未在固定 9.9.36-53644 现场独立触发，2027-01-01 预登录控制补证与 `onLoginState` 保守映射见验收记录。
 - Linux 有头登录探针与 issue #41：[固定 3.2.36-55723、loader/agent 与现场结果](acceptance/2027-01-01-issue41-linux-headed-login-probe.md)；2027-01-01 现场验证 Xvfb/DBus 有头启动、`process._linkedBinding('QQNT').NodeIKernelLoginService` 获取与 Proxy 监听、真实二维码登录（uin/uid 匹配）、真实过期 `(1,3)` 与刷新、同数据卷新容器登录列表保留但快速登录标志 false/设备 GUID 摘要变化；断开处理明确未知。
 
 ## 入口、线程与寿命研究

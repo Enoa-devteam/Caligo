@@ -132,8 +132,37 @@ fn parse_args(args: &[String]) -> Result<QqEntryArgs, String> {
             "--login-probe-logout-test" => a.login_probe_logout_test = true,
             "--login-probe-call" => {
                 let value = next(&mut i).ok_or("--login-probe-call requires an operation")?;
-                if !matches!(value.as_str(), "connect" | "cancel" | "abort-polling" | "msf-status" | "destroy") {
-                    return Err("--login-probe-call must be connect|cancel|abort-polling|msf-status|destroy".into());
+                if !matches!(
+                    value.as_str(),
+                    "connect"
+                        | "cancel"
+                        | "abort-polling"
+                        | "msf-status"
+                        | "destroy"
+                        | "session-offline-sync-true"
+                        | "session-offline-sync-false"
+                        | "session-offline"
+                        | "session-online"
+                        | "session-offline-sync-true-connect"
+                        | "session-offline-sync-false-connect"
+                        | "session-offline-connect"
+                        | "session-offline-online"
+                        | "destroy-connect"
+                        | "cancel-connect"
+                        | "msf-offline"
+                        | "msf-online"
+                        | "msf-offline-connect"
+                        | "msf-offline-online"
+                        | "quick-login"
+                        | "password-login-empty"
+                        | "init-config-empty"
+                        | "session-online-offline"
+                        | "session-online-offline-sync-true"
+                        | "session-online-offline-sync-false"
+                        | "session-online-msf-offline"
+                        | "session-online-msf-offline-online"
+                ) {
+                    return Err("--login-probe-call must be connect|cancel|abort-polling|msf-status|destroy|session-offline-sync-true|session-offline-sync-false|session-offline|session-online|session-offline-sync-true-connect|session-offline-sync-false-connect|session-offline-connect|session-offline-online|destroy-connect|cancel-connect|msf-offline|msf-online|msf-offline-connect|msf-offline-online|quick-login|password-login-empty|init-config-empty|session-online-offline|session-online-offline-sync-true|session-online-offline-sync-false|session-online-msf-offline|session-online-msf-offline-online".into());
                 }
                 a.login_probe_call = Some(value);
             }
@@ -895,6 +924,28 @@ pub fn cmd_qq_entry(args: &[String]) -> ExitCode {
                     Some("abort-polling") => 9,
                     Some("msf-status") => 10,
                     Some("destroy") => 11,
+                    Some("session-offline-sync-true") => 13,
+                    Some("session-offline-sync-false") => 14,
+                    Some("session-offline") => 15,
+                    Some("session-online") => 16,
+                    Some("session-offline-sync-true-connect") => 17,
+                    Some("session-offline-sync-false-connect") => 18,
+                    Some("session-offline-connect") => 19,
+                    Some("session-offline-online") => 20,
+                    Some("destroy-connect") => 21,
+                    Some("cancel-connect") => 22,
+                    Some("msf-offline") => 23,
+                    Some("msf-online") => 24,
+                    Some("msf-offline-connect") => 25,
+                    Some("msf-offline-online") => 26,
+                    Some("quick-login") => 27,
+                    Some("password-login-empty") => 28,
+                    Some("init-config-empty") => 29,
+                    Some("session-online-offline") => 30,
+                    Some("session-online-offline-sync-true") => 31,
+                    Some("session-online-offline-sync-false") => 32,
+                    Some("session-online-msf-offline") => 33,
+                    Some("session-online-msf-offline-online") => 34,
                     None if request_qr => 6,
                     None => 5,
                     Some(_) => return ExitCode::from(2),
@@ -927,11 +978,11 @@ pub fn cmd_qq_entry(args: &[String]) -> ExitCode {
             match mode {
                 1 => print_uid_map_surface_summary(&output, pid),
                 3 | 4 => print_current_login_summary(&output, pid, mode == 4),
-                5..=12 => print_login_probe_summary(&output, pid),
+                5..=34 => print_login_probe_summary(&output, pid),
                 _ => print_uid_map_summary(&output),
             }
         } else {
-            if (5..=12).contains(&mode) {
+            if (5..=34).contains(&mode) {
                 // A failed probe still writes its bounded local result before
                 // returning; print the summary so the failure label is visible.
                 let _ = print_login_probe_summary(&output, pid);

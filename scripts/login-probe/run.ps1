@@ -18,9 +18,10 @@ param(
 # One bounded research login-listener probe on a fresh pre-login QQ main root.
 # It never sends messages or calls login initConfig/connect/getQRCodePicture
 # unless -RequestQr is explicitly supplied. -Call additionally invokes one
-# explicitly gated native login-service method after the refresh for disposable
-# field experiments. Only a bounded shape report is written under ignored
-# local-evidence; raw QR/identity values are not written.
+# explicitly gated native login/session/MSF control (or comma sequence of up
+# to three) after the refresh for disposable field experiments. Only a
+# bounded shape report is written under ignored local-evidence; raw
+# QR/identity/device values are not written.
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if (-not $ConfirmDesignatedTestInstance) {
@@ -46,8 +47,8 @@ if (Test-Path -LiteralPath $packPath) {
 if ($Env -and $Env -notmatch '^(0x)?[0-9a-fA-F]+$') {
     throw 'Env must be empty or the hexadecimal environment candidate address from envscan.'
 }
-if ($Call -and $Call -notin @('connect','cancel','abort-polling','msf-status','destroy')) {
-    throw 'Call must be connect, cancel, abort-polling, msf-status or destroy.'
+if ($Call -and $Call -notin @('connect','cancel','abort-polling','msf-status','destroy','session-offline-sync-true','session-offline-sync-false','session-offline','session-online','session-offline-sync-true-connect','session-offline-sync-false-connect','session-offline-connect','session-offline-online','destroy-connect','cancel-connect','msf-offline','msf-online','msf-offline-connect','msf-offline-online','quick-login','password-login-empty','init-config-empty','session-online-offline','session-online-offline-sync-true','session-online-offline-sync-false','session-online-msf-offline','session-online-msf-offline-online')) {
+    throw 'Call must be connect, cancel, abort-polling, msf-status, destroy, session-offline-sync-true, session-offline-sync-false, session-offline, session-online, session-offline-sync-true-connect, session-offline-sync-false-connect, session-offline-connect, session-offline-online, destroy-connect, cancel-connect, msf-offline, msf-online, msf-offline-connect, msf-offline-online, quick-login, password-login-empty, init-config-empty, session-online-offline, session-online-offline-sync-true, session-online-offline-sync-false, session-online-msf-offline or session-online-msf-offline-online.'
 }
 if ($Call -and -not $RequestQr) {
     throw 'Call requires -RequestQr for a disposable QR experiment.'

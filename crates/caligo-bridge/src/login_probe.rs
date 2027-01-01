@@ -126,10 +126,13 @@ struct State {
     refresh_requested: bool,
     refresh_result: Value,
     control_op: Option<&'static str>,
+    control_plan: Vec<&'static str>,
+    control_next: usize,
     control_delay: Duration,
     control_called: bool,
     control_called_at: Option<Instant>,
     control_result: Value,
+    control_results: Vec<Value>,
     stop_attempted: bool,
     stop_label: &'static str,
     stop_ok: bool,
@@ -143,6 +146,9 @@ impl State {
         confirm_linger: Duration,
         window: Duration,
     ) -> Self {
+        let control_plan = control_op
+            .map(|op| op.split(',').filter(|part| !part.is_empty()).take(3).collect())
+            .unwrap_or_default();
         Self {
             done: false,
             failed: None,
@@ -166,10 +172,13 @@ impl State {
             refresh_requested: false,
             refresh_result: Value::Null,
             control_op,
+            control_plan,
+            control_next: 0,
             control_delay: Duration::from_millis(12_000),
             control_called: false,
             control_called_at: None,
             control_result: Value::Null,
+            control_results: Vec::new(),
             stop_attempted: false,
             stop_label: "not_attempted",
             stop_ok: false,
@@ -253,6 +262,10 @@ fn report_document(state: &State, window_ms: u32, request_qr: bool) -> Value {
         .cloned()
         .unwrap_or(Value::Null);
     let qr_shape = latest.and_then(|v| v.get("qr_shape")).cloned().unwrap_or(Value::Null);
+    let control_promise = latest
+        .and_then(|v| v.get("control_promise"))
+        .cloned()
+        .unwrap_or(Value::Null);
     let listener_id_shape = latest
         .and_then(|v| v.get("listener_id_shape"))
         .cloned()
@@ -284,6 +297,8 @@ fn report_document(state: &State, window_ms: u32, request_qr: bool) -> Value {
         "refresh_result": state.refresh_result,
         "control_op": state.control_op.unwrap_or("none"),
         "control_result": state.control_result,
+        "control_results": state.control_results,
+        "control_promise": control_promise,
         "stop": {
             "attempted": state.stop_attempted,
             "ok": state.stop_ok,
@@ -476,36 +491,49 @@ pub fn run(
                 }
             }
         }
-        if let Some(op) = guard.state.control_op {
-            if !guard.state.control_called && elapsed >= guard.state.control_delay {
-                guard.state.control_called = true;
-                guard.state.control_called_at = Some(Instant::now());
-                let (ok, detail) = match login_observer::control(op) {
+        if let Some(op) = guard.state.control_plan.get(guard.state.control_next).copied() {
+            let due = guard.state.control_delay
+                + Duration::from_secs(3 * guard.state.control_next as u64);
+            if elapsed >= due {
+                guard.state.control_next += 1;
+                if guard.state.control_next == guard.state.control_plan.len() {
+                    guard.state.control_called = true;
+                    guard.state.control_called_at = Some(Instant::now());
+                }
+                let (ok, detail, result) = match login_observer::control(op) {
                     Ok(output) => {
-                        guard.state.control_result = serde_json::from_str::<Value>(&output)
+                        let value = serde_json::from_str::<Value>(&output)
                             .unwrap_or_else(|_| Value::String(sanitize_start_detail(&output)));
-                        (true, op)
+                        (true, op, value)
                     }
-                    Err(_) => {
-                        guard.state.control_result = json!({"op": op, "error": "v8_unavailable"});
-                        (false, op)
-                    }
+                    Err(_) => (false, op, json!({"op": op, "error": "v8_unavailable"})),
                 };
+                guard.state.control_result = result.clone();
+                guard.state.control_results.push(result);
                 crate::qq_entry::append_stage_simple("login_probe_control", ok, detail);
             }
         }
-        let confirmed_grace_done = guard
+        let controls_pending = guard.state.control_next < guard.state.control_plan.len();
+        let controls_settling = guard
             .state
-            .confirmed_at
-            .is_some_and(|at| at.elapsed() >= guard.state.confirm_linger);
-        let failed_grace_done = guard
-            .state
-            .phase_failed_at
-            .is_some_and(|at| at.elapsed() >= Duration::from_secs(2));
-        let offline_grace_done = guard
-            .state
-            .offline_at
-            .is_some_and(|at| at.elapsed() >= Duration::from_secs(2));
+            .control_called_at
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(8));
+        let controls_gate = controls_pending || controls_settling;
+        let confirmed_grace_done = !controls_gate
+            && guard
+                .state
+                .confirmed_at
+                .is_some_and(|at| at.elapsed() >= guard.state.confirm_linger);
+        let failed_grace_done = !controls_gate
+            && guard
+                .state
+                .phase_failed_at
+                .is_some_and(|at| at.elapsed() >= Duration::from_secs(2));
+        let offline_grace_done = !controls_gate
+            && guard
+                .state
+                .offline_at
+                .is_some_and(|at| at.elapsed() >= Duration::from_secs(2));
         let control_grace_done = guard
             .state
             .control_called_at

@@ -34,15 +34,29 @@
 
 仅用于一次性实例的主动边界实验（必须显式传参，结果只写 `local-evidence`）：
 
-- `-Call connect|cancel|abort-polling|msf-status|destroy`（需同时传 `-RequestQr`）：在二维码刷新后约
-  12 秒调用一次对应 `NodeIKernelLoginService` 方法并记录前后 `getMsfStatus` 与返回值形状；
+- `-Call <op-or-sequence>`（需同时传 `-RequestQr`）：在二维码刷新后约 12 秒按逗号序列依次执行
+  对应控制（最多 3 项，间隔 3 秒，最后一项后观察 8 秒），记录前后登录服务/MSF `getMsfStatus`
+  与返回值形状。支持的基础方法与序列：
+  `connect`、`cancel`、`abort-polling`、`msf-status`、`destroy`、
+  `session-offline-sync-true`、`session-offline-sync-false`、`session-offline`、`session-online`、
+  `msf-offline`、`msf-online`、`quick-login`、`password-login-empty`、`init-config-empty`，
+  以及 `session-offline-sync-true-connect`、`session-offline-sync-false-connect`、
+  `session-offline-connect`、`session-offline-online`、`destroy-connect`、`cancel-connect`、
+  `msf-offline-connect`、`msf-offline-online`、`session-online-offline`、
+  `session-online-offline-sync-true`、`session-online-offline-sync-false`、
+  `session-online-msf-offline`、`session-online-msf-offline-online`。
+  `session-*` 使用 `process._linkedBinding('QQNT').NodeIQQNTWrapperSession.getNTWrapperSession('nt_1')`
+  的 1 参对象形状（`deviceInfo` / `userTrigger` / `onLineBusinessInfo`）；`msf-*` 经
+  `session.getMSFService()`；`quick-login`/`password-login-empty`/`init-config-empty` 仅用于一次性
+  边界实验，不进入产品默认路径；
 - `-LogoutTest`：确认登录后保留 30 秒观察窗口，并在每个回调到达时增量写入结果文件，用于核验
   官方退出/重启前是否出现 `onLoginDisConnected` 等回调。
 
 ## 结果与边界
 
 - `login-probe-result.private.json`: 方法表/arity、Proxy listener 注册返回值形状、
-  `order`/`tid`、各回调参数的有界形状、状态、`control_result`、`stop` 探针；不含原始二维码或完整身份值。
+  `order`/`tid`、各回调参数的有界形状、状态、`control_result`/`control_results`/`control_promise`、
+  `stop` 探针；`session-*`/`msf-*` 控制附带 `msf_before`/`msf_after` 形状；不含原始二维码、身份或设备值。
 - `metadata.private.json`: 精确 PID、创建时间、已核验加载模块/envscan/审计报告、manifest/CLI/bridge
   SHA-256、退出码与结果摘要；`audit.private.json`/`envscan.private.json` 同目录保留。
 - `owner-report.jsonl`: bridge 阶段日志；只使用固定标签，不含二维码/身份原文。
