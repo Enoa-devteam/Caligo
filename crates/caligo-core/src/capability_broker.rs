@@ -469,6 +469,21 @@ impl CapabilityBroker {
             state.send_private_image = false;
             state.send_group_image = false;
             state.image_capabilities = None;
+            state.send_private_reply = false;
+            state.send_group_reply = false;
+            state.send_group_mention = false;
+            state.send_private_face = false;
+            state.send_group_face = false;
+            state.send_private_json = false;
+            state.send_group_json = false;
+            state.send_private_markdown = false;
+            state.send_group_markdown = false;
+            state.send_private_forward = false;
+            state.send_group_forward = false;
+            state.send_private_video = false;
+            state.send_group_video = false;
+            state.send_private_file = false;
+            state.send_group_file = false;
             Self::drain(&mut state);
         }
     }

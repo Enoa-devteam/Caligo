@@ -2411,7 +2411,7 @@ pub fn handle_action_with_queries(
                 "app_version": env!("CARGO_PKG_VERSION"),
                 "protocol_version": "v11",
                 "impl": "Caligo",
-                "os": "Windows"
+                "os": if cfg!(target_os = "linux") { "Linux" } else { "Windows" }
             }),
             echo,
         ),

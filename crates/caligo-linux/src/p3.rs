@@ -3,6 +3,7 @@
 
 use crate::relay::RelayServer;
 use caligo_core::daemon::{Daemon, DaemonConfig};
+use caligo_core::media_tool::{MediaTool, MediaToolConfig};
 use caligo_core::onebot_server;
 use serde_json::{json, Value};
 use std::net::{SocketAddr, TcpListener};
@@ -69,7 +70,8 @@ impl P3Runtime {
         }
         let core_dir = private_core_dir(&config.root)?;
         let journal_path = core_dir.join("journal.jsonl");
-        let daemon = Daemon::start(DaemonConfig {
+        let (voice_media, video_media) = load_media_tools(&config.root)?;
+        let daemon = Daemon::start_with_media(DaemonConfig {
             pipe_prefix: config.pipe_prefix,
             journal_path,
             module_baseline: LINUX_MODULE_BASELINE.into(),
@@ -79,7 +81,7 @@ impl P3Runtime {
             runtime: Default::default(),
             test_fault_break_bridge_after_hello: false,
             test_fault_break_bridge_after_result: false,
-        })
+        }, voice_media, video_media)
         .map_err(|_| "core journal/message store startup failed".to_string())?;
         harden_core_files(&core_dir);
         daemon.set_auth_token(&config.bridge_token);
@@ -223,6 +225,31 @@ impl Drop for P3Runtime {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+fn load_media_tools(
+    root: &Path,
+) -> Result<(Option<MediaTool>, Option<MediaTool>), String> {
+    let Some(path) = std::env::var_os("CALIGO_MEDIA_CONFIG") else {
+        return Ok((None, None));
+    };
+    let path = PathBuf::from(path);
+    if !path.is_absolute() {
+        return Err("media config path must be absolute".into());
+    }
+    let metadata = std::fs::symlink_metadata(&path)
+        .map_err(|_| "media config unavailable".to_string())?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err("media config must be a regular file".into());
+    }
+    let mut media_config = MediaToolConfig::read_from(&path)
+        .map_err(|error| format!("media config invalid: {error}"))?;
+    media_config.work_root = root.join("media-jobs");
+    let voice = MediaTool::for_voice_records(media_config.clone())
+        .map_err(|error| format!("voice media tools unavailable: {error}"))?;
+    let video = MediaTool::for_video_send(media_config)
+        .map_err(|error| format!("video media tools unavailable: {error}"))?;
+    Ok((Some(voice), Some(video)))
 }
 
 fn private_core_dir(root: &Path) -> Result<PathBuf, String> {
