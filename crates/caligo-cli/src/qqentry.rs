@@ -28,18 +28,18 @@ struct QqEntryArgs {
     daemon_auth_file: Option<PathBuf>,
     daemon_generation: Option<u64>,
     daemon_account: Option<String>,
-    /// One-shot read-only QQNT identity-map round-trip; paired with uid_map_result.
-    uid_map_uin: Option<u64>,
+    /// One-shot read-only QQNT identity-map round-trip; paired with probe_result_path.
+    probe_uin: Option<u64>,
     /// Inspect only whether the active session exposes GroupService.
-    uid_map_surface_only: bool,
+    probe_surface_only: bool,
     /// Use the hash-bound ProfileService round-trip contract.
-    uid_map_profile_service: bool,
+    probe_profile_service: bool,
     /// Obtain current identity from the exact-build ProfileService.
     current_login: bool,
     /// Research-only, one server-source refresh after verified current identity.
     refresh_current_profile: bool,
-    uid_map_result: Option<PathBuf>,
-    uid_map_timeout_ms: u32,
+    probe_result_path: Option<PathBuf>,
+    probe_timeout_ms: u32,
     /// One-shot research login listener probe (bounded, zero Caligo sends).
     login_probe: bool,
     login_probe_account: Option<u64>,
@@ -54,7 +54,7 @@ fn parse_args(args: &[String]) -> Result<QqEntryArgs, String> {
     let mut a = QqEntryArgs {
         wait_s: 600,
         wait_ms: 10_000,
-        uid_map_timeout_ms: 60_000,
+        probe_timeout_ms: 60_000,
         ..Default::default()
     };
     let mut i = 0;
@@ -104,19 +104,19 @@ fn parse_args(args: &[String]) -> Result<QqEntryArgs, String> {
                 let Some(value) = next(&mut i) else {
                     return Err("--uid-map-uin requires a decimal UIN".into());
                 };
-                a.uid_map_uin = Some(
+                a.probe_uin = Some(
                     value
                         .parse::<u64>()
                         .map_err(|_| "--uid-map-uin must be a decimal u64".to_string())?,
                 );
             }
-            "--uid-map-result" => a.uid_map_result = next(&mut i).map(PathBuf::from),
-            "--uid-map-surface-only" => a.uid_map_surface_only = true,
-            "--uid-map-profile-service" => a.uid_map_profile_service = true,
+            "--uid-map-result" => a.probe_result_path = next(&mut i).map(PathBuf::from),
+            "--uid-map-surface-only" => a.probe_surface_only = true,
+            "--uid-map-profile-service" => a.probe_profile_service = true,
             "--current-login" => a.current_login = true,
             "--refresh-current-profile" => a.refresh_current_profile = true,
             "--uid-map-timeout-ms" => {
-                a.uid_map_timeout_ms = next(&mut i).and_then(|s| s.parse().ok()).unwrap_or(60_000)
+                a.probe_timeout_ms = next(&mut i).and_then(|s| s.parse().ok()).unwrap_or(60_000)
             }
             "--login-probe" => a.login_probe = true,
             "--login-probe-account" => {
@@ -228,7 +228,7 @@ fn usage() {
 
 #[cfg(feature = "research")]
 #[derive(Debug)]
-enum UidMapRequest {
+enum ProbeRequest {
     RoundTrip { uin: u64, output: PathBuf },
     SurfaceOnly { output: PathBuf },
     CurrentLogin { output: PathBuf, refresh: bool },
@@ -275,8 +275,8 @@ fn gates(
             return Err(ExitCode::FAILURE);
         }
     }
-    let diagnostic = a.uid_map_uin.is_some() || a.uid_map_surface_only || a.uid_map_profile_service
-        || a.current_login || a.refresh_current_profile || a.uid_map_result.is_some()
+    let diagnostic = a.probe_uin.is_some() || a.probe_surface_only || a.probe_profile_service
+        || a.current_login || a.refresh_current_profile || a.probe_result_path.is_some()
         || a.login_probe || a.login_probe_account.is_some() || a.login_probe_request_qr
         || a.login_probe_call.is_some() || a.login_probe_logout_test;
     if diagnostic && !caligo_bridge::gate::research_enabled() {
@@ -318,7 +318,7 @@ fn gates(
         }
         a.daemon_auth = token;
     }
-    if !need_env && (a.uid_map_surface_only || a.uid_map_profile_service || a.current_login || a.refresh_current_profile || a.login_probe) {
+    if !need_env && (a.probe_surface_only || a.probe_profile_service || a.current_login || a.refresh_current_profile || a.login_probe) {
         eprintln!("[uid-map] surface-only, current-login, profile-refresh, ProfileService and login-probe modes require qq-entry");
         return Err(ExitCode::FAILURE);
     }
@@ -339,20 +339,20 @@ fn gates(
         eprintln!("[login-probe] --login-probe-call requires --login-probe-request-qr for a disposable QR experiment");
         return Err(ExitCode::FAILURE);
     }
-    let uid_map_mode_valid = if a.login_probe {
-        a.uid_map_uin.is_none()
-            && !a.uid_map_surface_only
-            && !a.uid_map_profile_service
+    let probe_mode_valid = if a.login_probe {
+        a.probe_uin.is_none()
+            && !a.probe_surface_only
+            && !a.probe_profile_service
             && !a.current_login
             && !a.refresh_current_profile
-            && a.uid_map_result.is_some()
+            && a.probe_result_path.is_some()
     } else if need_env {
         matches!(
             (
-                a.uid_map_uin.is_some(),
-                a.uid_map_surface_only,
+                a.probe_uin.is_some(),
+                a.probe_surface_only,
                 a.current_login || a.refresh_current_profile,
-                a.uid_map_result.is_some(),
+                a.probe_result_path.is_some(),
             ),
             (true, false, false, true)
                 | (false, true, false, true)
@@ -360,25 +360,25 @@ fn gates(
                 | (false, false, false, false)
         )
     } else {
-        a.uid_map_uin.is_some() == a.uid_map_result.is_some()
+        a.probe_uin.is_some() == a.probe_result_path.is_some()
     };
-    if !uid_map_mode_valid || (a.uid_map_profile_service && a.uid_map_uin.is_none())
+    if !probe_mode_valid || (a.probe_profile_service && a.probe_uin.is_none())
         || (a.current_login && a.refresh_current_profile) {
         eprintln!("[uid-map] 请选择单个 --uid-map-uin、--uid-map-surface-only、--current-login、--refresh-current-profile 或 --login-probe，并提供 --uid-map-result");
         return Err(ExitCode::FAILURE);
     }
-    if need_env && a.uid_map_uin == Some(0) {
+    if need_env && a.probe_uin == Some(0) {
         eprintln!("[uid-map] round-trip UIN 必须大于零");
         return Err(ExitCode::FAILURE);
     }
-    if (a.uid_map_uin.is_some() || a.uid_map_surface_only || a.current_login || a.refresh_current_profile || a.login_probe)
+    if (a.probe_uin.is_some() || a.probe_surface_only || a.current_login || a.refresh_current_profile || a.login_probe)
         && (a.daemon_pipe.is_some() || a.daemon_auth.is_some()
             || a.daemon_auth_file.is_some() || a.daemon_generation.is_some() || a.daemon_account.is_some())
     {
         eprintln!("[uid-map] 一次性探针不能与 daemon hook 共用 owner pump");
         return Err(ExitCode::FAILURE);
     }
-    if !(1_000..=180_000).contains(&a.uid_map_timeout_ms) {
+    if !(1_000..=180_000).contains(&a.probe_timeout_ms) {
         eprintln!("[uid-map] timeout 必须在 1000–180000 ms 之间");
         return Err(ExitCode::FAILURE);
     }
@@ -445,7 +445,7 @@ fn gates(
 }
 
 #[cfg(feature = "research")]
-fn verify_uid_map_profile_build(pid: u32, manifest_path: &Path) -> Result<(), String> {
+fn verify_probe_profile_build(pid: u32, manifest_path: &Path) -> Result<(), String> {
     // Bind this resolver to the host already investigated in Caligo and the
     // wrapper used by the reference probe. The general manifest gate runs first.
     const MODULES: [(&str, &str, &str); 3] = [
@@ -538,7 +538,7 @@ fn absolute_report_path(report: &Path) -> PathBuf {
 
 /// Reserve a fresh UID-map result only inside ignored local-evidence.
 #[cfg(feature = "research")]
-fn prepare_uid_map_result(path: &Path) -> Result<PathBuf, String> {
+fn prepare_probe_result(path: &Path) -> Result<PathBuf, String> {
     let cwd = std::env::current_dir().map_err(|e| format!("current_dir: {e}"))?;
     let evidence_root = cwd
         .join("local-evidence")
@@ -572,7 +572,7 @@ fn prepare_uid_map_result(path: &Path) -> Result<PathBuf, String> {
 }
 
 #[cfg(feature = "research")]
-fn print_uid_map_summary(path: &Path) -> bool {
+fn print_roundtrip_summary(path: &Path) -> bool {
     let Ok(bytes) = std::fs::read(path) else {
         eprintln!("[uid-map] result file missing: {}", path.display());
         return false;
@@ -585,7 +585,7 @@ fn print_uid_map_summary(path: &Path) -> bool {
         .get("status")
         .and_then(|x| x.as_str())
         .unwrap_or("unknown");
-    let uid_count = v
+    let candidate_count = v
         .get("uid_candidates")
         .and_then(|x| x.as_array())
         .map_or(0, Vec::len);
@@ -593,16 +593,16 @@ fn print_uid_map_summary(path: &Path) -> bool {
         .get("roundtrip_match")
         .and_then(|x| x.as_bool())
         .unwrap_or(false);
-    println!("[uid-map] status={status} uid_candidates={uid_count} reverse_matches_requested_uin={roundtrip}");
+    println!("[uid-map] status={status} uid_candidates={candidate_count} reverse_matches_requested_uin={roundtrip}");
     println!(
         "[uid-map] raw identity values kept local at {}",
         path.display()
     );
-    status == "roundtrip_match" && uid_count == 1 && roundtrip
+    status == "roundtrip_match" && candidate_count == 1 && roundtrip
 }
 
 #[cfg(feature = "research")]
-fn print_uid_map_surface_summary(path: &Path, expected_pid: u32) -> bool {
+fn print_surface_summary(path: &Path, expected_pid: u32) -> bool {
     let Ok(bytes) = std::fs::read(path) else {
         eprintln!("[uid-map-surface] result file missing: {}", path.display());
         return false;
@@ -758,7 +758,7 @@ pub fn cmd_qq_entry(args: &[String]) -> ExitCode {
         Err(c) => return c,
     };
     #[cfg(feature = "research")]
-    if extra.uid_map_profile_service
+    if extra.probe_profile_service
         || extra.current_login
         || extra.refresh_current_profile
         || extra.login_probe
@@ -767,20 +767,20 @@ pub fn cmd_qq_entry(args: &[String]) -> ExitCode {
             .manifest
             .as_deref()
             .expect("manifest checked by gates");
-        if let Err(error) = verify_uid_map_profile_build(pid, manifest) {
+        if let Err(error) = verify_probe_profile_build(pid, manifest) {
             eprintln!("[uid-map-profile] exact-build gate rejected: {error}");
             return ExitCode::from(2);
         }
         println!("[uid-map-profile] exact loaded-module hashes verified");
     }
     #[cfg(feature = "research")]
-    let uid_map = if extra.login_probe {
+    let probe_request = if extra.login_probe {
         let path = extra
-            .uid_map_result
+            .probe_result_path
             .as_deref()
             .expect("login-probe result path checked by gates");
-        match prepare_uid_map_result(path) {
-            Ok(output) => Some(UidMapRequest::LoginProbe {
+        match prepare_probe_result(path) {
+            Ok(output) => Some(ProbeRequest::LoginProbe {
                 output,
                     expected_account: extra.login_probe_account,
                     request_qr: extra.login_probe_request_qr,
@@ -794,21 +794,21 @@ pub fn cmd_qq_entry(args: &[String]) -> ExitCode {
         }
     } else {
         match (
-            extra.uid_map_uin,
-            extra.uid_map_surface_only,
-            extra.uid_map_result.as_deref(),
+            extra.probe_uin,
+            extra.probe_surface_only,
+            extra.probe_result_path.as_deref(),
         ) {
-            (Some(uin), false, Some(path)) => match prepare_uid_map_result(path) {
-                Ok(output) => Some(UidMapRequest::RoundTrip { uin, output }),
+            (Some(uin), false, Some(path)) => match prepare_probe_result(path) {
+                Ok(output) => Some(ProbeRequest::RoundTrip { uin, output }),
                 Err(e) => {
                     eprintln!("[uid-map] {e}");
                     return ExitCode::FAILURE;
                 }
             },
-            (None, _, Some(path)) => match prepare_uid_map_result(path) {
+            (None, _, Some(path)) => match prepare_probe_result(path) {
                 Ok(output) if extra.current_login || extra.refresh_current_profile =>
-                    Some(UidMapRequest::CurrentLogin { output, refresh: extra.refresh_current_profile }),
-                Ok(output) => Some(UidMapRequest::SurfaceOnly { output }),
+                    Some(ProbeRequest::CurrentLogin { output, refresh: extra.refresh_current_profile }),
+                Ok(output) => Some(ProbeRequest::SurfaceOnly { output }),
                 Err(e) => {
                     eprintln!("[uid-map-surface] {e}");
                     return ExitCode::FAILURE;
@@ -826,7 +826,7 @@ pub fn cmd_qq_entry(args: &[String]) -> ExitCode {
         }
     };
     #[cfg(feature = "research")]
-    if uid_map.is_some()
+    if probe_request.is_some()
         && module_bases
             .keys()
             .any(|name| name.eq_ignore_ascii_case("caligo_bridge.dll"))
@@ -903,7 +903,7 @@ pub fn cmd_qq_entry(args: &[String]) -> ExitCode {
     let verdict = map_code(code);
     println!("[qq-entry] bootstrap exit={code:#x} ({verdict:?})");
     #[cfg(feature = "research")]
-    if let Some(request) = uid_map {
+    if let Some(request) = probe_request {
         // Both one-shot modes require a fresh owner generation so their pump hook
         // cannot collide with a pre-existing daemon hook.
         if verdict != QqEntryExit::Ok {
@@ -911,13 +911,13 @@ pub fn cmd_qq_entry(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
         let (uin, mode, output) = match request {
-            UidMapRequest::RoundTrip { uin, output } => {
-                let mode = if extra.uid_map_profile_service { 2 } else { 0 };
+            ProbeRequest::RoundTrip { uin, output } => {
+                let mode = if extra.probe_profile_service { 2 } else { 0 };
                 (uin, mode, output)
             }
-            UidMapRequest::SurfaceOnly { output } => (0, 1, output),
-            UidMapRequest::CurrentLogin { output, refresh } => (0, if refresh { 4 } else { 3 }, output),
-            UidMapRequest::LoginProbe { output, expected_account, request_qr, call, logout_test } => {
+            ProbeRequest::SurfaceOnly { output } => (0, 1, output),
+            ProbeRequest::CurrentLogin { output, refresh } => (0, if refresh { 4 } else { 3 }, output),
+            ProbeRequest::LoginProbe { output, expected_account, request_qr, call, logout_test } => {
                 let mode = if logout_test { 12 } else { match call.as_deref() {
                     Some("connect") => 7,
                     Some("cancel") => 8,
@@ -954,13 +954,13 @@ pub fn cmd_qq_entry(args: &[String]) -> ExitCode {
             }
         };
         let query = unsafe {
-            remote_uid_map_probe(
+            remote_probe_query(
                 pid,
                 remote_base,
                 uin,
                 mode,
                 &output,
-                extra.uid_map_timeout_ms,
+                extra.probe_timeout_ms,
             )
         };
         let (query_code, may_run) = match query {
@@ -976,10 +976,10 @@ pub fn cmd_qq_entry(args: &[String]) -> ExitCode {
         }
         let operation_ok = if query_code == Some(caligo_bridge::uid_map_probe::code::OK) {
             match mode {
-                1 => print_uid_map_surface_summary(&output, pid),
+                1 => print_surface_summary(&output, pid),
                 3 | 4 => print_current_login_summary(&output, pid, mode == 4),
                 5..=34 => print_login_probe_summary(&output, pid),
-                _ => print_uid_map_summary(&output),
+                _ => print_roundtrip_summary(&output),
             }
         } else {
             if (5..=34).contains(&mode) {
@@ -1557,7 +1557,7 @@ unsafe fn remote_bootstrap(
 /// SAFETY: bridge was loaded by the gated `qq-entry` path and PID is the confirmed target.
 /// The remote thread only queues a fixed read-only owner-pump operation.
 #[cfg(feature = "research")]
-unsafe fn remote_uid_map_probe(
+unsafe fn remote_probe_query(
     pid: u32,
     remote_base: usize,
     uin: u64,

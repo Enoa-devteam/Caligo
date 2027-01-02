@@ -613,7 +613,7 @@ unsafe fn g3_probe_run_with_profile(ctx: *const G3Ctx, profile: &G3BuildProfile)
         stage(report_path, "g3_adopt", false, "getter failed");
         return ERR_NO_OBSERVER;
     }
-    let vptr = unsafe { core::ptr::read_volatile(pair.obj as *const u64) };
+    let vptr = safe_read_qword(pair.obj as usize).unwrap_or(0);
     let actual_vtbl_rva = (vptr as usize).wrapping_sub(wrapper_base);
     if actual_vtbl_rva != profile.anchor_svc_vtbl_rva {
         stage(
@@ -1323,7 +1323,7 @@ unsafe fn g3_send_run_with_profile(ctx: *const G3SendCtx, profile: &G3BuildProfi
         stage(report_path, "g3s_adopt", false, "getter failed");
         return ERR_NO_OBSERVER;
     }
-    let vptr = unsafe { core::ptr::read_volatile(pair.obj as *const u64) };
+    let vptr = safe_read_qword(pair.obj as usize).unwrap_or(0);
     let actual_vtbl_rva = (vptr as usize).wrapping_sub(wrapper_base);
     if actual_vtbl_rva != profile.anchor_svc_vtbl_rva {
         stage(
@@ -1518,8 +1518,8 @@ unsafe fn g3_send_run_with_profile(ctx: *const G3SendCtx, profile: &G3BuildProfi
         // 732A80 把 arg5 内层 delegate 移入捕获块,响应经 0x73C34C → 73bd6c
         // 门(manager op=4 答 0 = 非空)→ invoke(5 参:inner/tag/errCode/errStr/responseUid)。
         // 防御式实现(consumer_probe;RPM-self 安全读,布局误判不崩)。
-        let callback_generation = G3_CALLBACK_NONCE.fetch_add(1, Ordering::Relaxed).max(1);
-        let callback_nonce = G3_CALLBACK_NONCE.fetch_add(1, Ordering::Relaxed).max(1);
+        let callback_generation = G3_CALLBACK_NONCE.fetch_add(1, Ordering::Relaxed);
+        let callback_nonce = G3_CALLBACK_NONCE.fetch_add(1, Ordering::Relaxed);
         let c =
             match crate::consumer_probe::leak_ctx(wrapper_base, report_path, callback_generation) {
                 Some(c) => c,

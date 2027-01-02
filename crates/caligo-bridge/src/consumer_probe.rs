@@ -792,7 +792,7 @@ mod tests {
     fn one_shot_generation_delegate_is_a_send_cookie_not_context_pointer() {
         let _lock = TEST_LOCK.lock().unwrap();
         let (ctx, report, _wide) = context_for_generation(0);
-        let nonce = 0xA17E_5EED_0000_0001;
+        let nonce = ctx.generation ^ u64::from(std::process::id());
         let mut delegate = build_cb_for_generation(ctx, nonce);
         assert_eq!(delegate[0], 0, "cookie selects generation zero");
         assert_eq!(delegate[1], nonce);
@@ -831,8 +831,8 @@ mod tests {
         let _lock = TEST_LOCK.lock().unwrap();
         let (left, left_report, _left_wide) = context();
         let (right, right_report, _right_wide) = context();
-        let left_nonce = 0xA11C_E001;
-        let right_nonce = 0xA11C_E002;
+        let left_nonce = left.generation ^ u64::from(std::process::id());
+        let right_nonce = right.generation ^ u64::from(std::process::id());
         let mut left_delegate = build_cb_for_generation(left, left_nonce);
         let mut right_delegate = build_cb_for_generation(right, right_nonce);
 

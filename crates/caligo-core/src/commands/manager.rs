@@ -271,7 +271,8 @@ fn join_listeners(threads: Vec<ListenerThread>) -> bool {
             Ok(Err(_)) | Err(_) => {
                 eprintln!(
                     "[caligo-manager] {} listener stopped for account {}",
-                    thread.kind, thread.account
+                    thread.kind,
+                    redacted_account(thread.account)
                 );
                 ok = false;
             }
@@ -355,6 +356,30 @@ pub fn guided_entry(args: &[String]) {
     entry(&options);
 }
 
+fn redacted_account(account: u64) -> String {
+    let mut remaining = account % 10_000;
+    let mut suffix = ['0'; 4];
+    for slot in suffix.iter_mut().rev() {
+        let digit = remaining % 10;
+        remaining /= 10;
+        *slot = match digit {
+            0 => '0',
+            1 => '1',
+            2 => '2',
+            3 => '3',
+            4 => '4',
+            5 => '5',
+            6 => '6',
+            7 => '7',
+            8 => '8',
+            9 => '9',
+            _ => '0',
+        };
+    }
+    let suffix: String = suffix.iter().collect();
+    format!("***{suffix}")
+}
+
 fn select_account(manager: &mut AccountManager) -> io::Result<Option<u64>> {
     let mut input = io::stdin().lock();
     let mut line = String::new();
@@ -364,7 +389,7 @@ fn select_account(manager: &mut AccountManager) -> io::Result<Option<u64>> {
             eprintln!("还没有账号。输入 a 添加 QQ。");
         }
         for (index, spec) in manager.config().accounts.iter().enumerate() {
-            eprintln!("  {}. QQ {}", index + 1, spec.account);
+            eprintln!("  {}. QQ {}", index + 1, redacted_account(spec.account));
         }
         eprint!("输入列表序号启动，a 添加账号，q 退出 > ");
         io::stderr().flush()?;
@@ -387,7 +412,7 @@ fn select_account(manager: &mut AccountManager) -> io::Result<Option<u64>> {
                     eprintln!("此 QQ 账号已添加。");
                 }
                 Some(account) if manager.register_account(account).is_ok() => {
-                    eprintln!("QQ {account} 已添加。请选择要启动的账号。");
+                    eprintln!("QQ {} 已添加。请选择要启动的账号。", redacted_account(account));
                 }
                 Some(_) => eprintln!("无法保存账号配置。"),
                 None => eprintln!("请输入有效的 QQ 号。"),
@@ -417,7 +442,10 @@ struct TerminalLog {
 
 impl TerminalLog {
     fn new(account: u64) -> Self {
-        eprintln!("QQ {account} 的核心服务已启动。请等待已准入的 QQ 桥接连接。");
+        eprintln!(
+            "QQ {} 的核心服务已启动。请等待已准入的 QQ 桥接连接。",
+            redacted_account(account)
+        );
         eprintln!("输入 v 回车核验当前登录。按 Ctrl+C 停止服务。");
         eprintln!("该账号最近 100 条 Caligo 消息记录将显示在下方。");
         let (tx, verify) = mpsc::sync_channel(1);
@@ -458,7 +486,11 @@ impl TerminalLog {
         }
         if self.verify.try_recv().is_ok() {
             match verify_login(daemon, &CTRL_STOP) {
-                Ok((_, nickname)) => eprintln!("QQ {} 登录已核验 · {}", self.account, nickname.escape_debug()),
+                Ok((_, nickname)) => eprintln!(
+                    "QQ {} 登录已核验 · {}",
+                    redacted_account(self.account),
+                    nickname.escape_debug()
+                ),
                 Err(error) => eprintln!("{error}"),
             }
         }
@@ -508,7 +540,7 @@ impl TerminalLog {
                         match verify_login(daemon, &CTRL_STOP) {
                             Ok((_, nickname)) => eprintln!(
                                 "QQ {} 登录已核验 · {}",
-                                self.account,
+                                redacted_account(self.account),
                                 nickname.escape_debug()
                             ),
                             Err(error) => eprintln!("{error}"),
@@ -774,7 +806,10 @@ pub fn entry(args: &[String]) {
                         listeners.insert(account, set);
                     }
                     Err(_) => {
-                        eprintln!("[caligo-manager] listener startup failed for account {account}");
+                        eprintln!(
+                            "[caligo-manager] listener startup failed for account {}",
+                            redacted_account(account)
+                        );
                         let _ = manager.lock().expect("manager mutex poisoned").stop(account);
                     }
                 }
@@ -802,7 +837,10 @@ pub fn entry(args: &[String]) {
             .map(|(account, _)| *account)
             .collect();
         for account in failed {
-            eprintln!("[caligo-manager] listener failure; stopping account {account}");
+            eprintln!(
+                "[caligo-manager] listener failure; stopping account {}",
+                redacted_account(account)
+            );
             listener_failure = true;
             if let Some(set) = listeners.remove(&account) {
                 let _ = manager.lock().expect("manager mutex poisoned").stop(account);
