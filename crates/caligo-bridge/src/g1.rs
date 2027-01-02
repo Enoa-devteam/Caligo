@@ -91,17 +91,38 @@ fn read_u64(addr: usize) -> Option<u64> {
     if addr == 0 || addr % 8 != 0 {
         return None;
     }
-    // SAFETY: 单例槽位于 wrapper 数据段;obj/transport 位于 QQ 堆 —— 均为
-    // 进程内有效地址(observe-msf 已外部核验);volatile 读无副作用。
-    unsafe { Some(core::ptr::read_volatile(addr as *const u64)) }
+    let mut out = 0u64;
+    let mut got = 0usize;
+    // SAFETY: 自进程 RPM;缓冲在栈上;坏页返回 None 而非异常。
+    let ok = unsafe {
+        windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory(
+            windows_sys::Win32::System::Threading::GetCurrentProcess(),
+            addr as *const c_void,
+            (&mut out as *mut u64).cast(),
+            8,
+            &mut got,
+        )
+    };
+    (ok != 0 && got == 8).then_some(out)
 }
 
 fn read_i32(addr: usize) -> Option<i32> {
     if addr == 0 {
         return None;
     }
-    // SAFETY: 同 read_u64。
-    unsafe { Some(core::ptr::read_volatile(addr as *const i32)) }
+    let mut out = 0i32;
+    let mut got = 0usize;
+    // SAFETY: 自进程 RPM;缓冲在栈上;坏页返回 None 而非异常。
+    let ok = unsafe {
+        windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory(
+            windows_sys::Win32::System::Threading::GetCurrentProcess(),
+            addr as *const c_void,
+            (&mut out as *mut i32).cast(),
+            4,
+            &mut got,
+        )
+    };
+    (ok != 0 && got == 4).then_some(out)
 }
 
 fn hex(v: u64) -> String {

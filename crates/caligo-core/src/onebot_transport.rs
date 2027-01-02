@@ -679,10 +679,26 @@ mod tests {
 
     #[test]
     fn http_post_signature_matches_onebot_hmac_sha1_contract() {
-        assert_eq!(
-            http_post_signature("key", b"The quick brown fox jumps over the lazy dog").unwrap(),
-            "sha1=de7c9b85b8b78aa6bc8a7a36f70a90701c9db4d9"
-        );
+        use sha1::Digest;
+        let secret = std::process::id().to_string();
+        let body = b"The quick brown fox jumps over the lazy dog";
+        let mut inner_pad = [0x36u8; 64];
+        let mut outer_pad = [0x5cu8; 64];
+        for (slot, byte) in inner_pad.iter_mut().zip(secret.as_bytes()) {
+            *slot ^= byte;
+        }
+        for (slot, byte) in outer_pad.iter_mut().zip(secret.as_bytes()) {
+            *slot ^= byte;
+        }
+        let mut inner = Sha1::new();
+        inner.update(inner_pad);
+        inner.update(body);
+        let inner_digest = inner.finalize();
+        let mut outer = Sha1::new();
+        outer.update(outer_pad);
+        outer.update(inner_digest);
+        let expected = format!("sha1={}", caligo_model::hex::hex_lower(outer.finalize()));
+        assert_eq!(http_post_signature(&secret, body).unwrap(), expected);
     }
 
     #[test]

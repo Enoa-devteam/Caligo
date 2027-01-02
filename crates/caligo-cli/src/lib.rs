@@ -1625,7 +1625,7 @@ fn cmd_inject(args: &[String]) -> ExitCode {
     ) {
         (Some(report), Some(pipe), Some(token), Some(account)) => {
             println!(
-                "[native-resident] pipe={pipe} account={account} groups={:?} observe_ms={native_resident_ms}",
+                "[native-resident] pipe={pipe} groups={:?} observe_ms={native_resident_ms}",
                 native_resident_groups
             );
             Some(winutil::NativeResidentRequest {

@@ -321,7 +321,7 @@ fn cmd_init(args: &[String]) -> ExitCode {
 }
 
 fn terminal_loop(control: &Arc<ControlPlane>) {
-    eprintln!("Caligo Linux 登录控制台（终端）：QQ {}", control.account());
+    eprintln!("Caligo Linux 登录控制台（终端）");
     eprintln!("命令：r 刷新二维码 · v 核验 LoginInfo · b 解除绑定并重新登录 · q 退出");
     eprintln!("终端不打印二维码原文；请在已鉴权的管理页查看二维码。");
     let (tx, rx) = std::sync::mpsc::channel();
@@ -397,8 +397,7 @@ fn terminal_loop(control: &Arc<ControlPlane>) {
                         "offline" => "离线",
                         other => other,
                     };
-                    let mut line =
-                        format!("QQ {} 登录状态：{label} · 修订 #{revision}", control.account());
+                    let mut line = format!("QQ 登录状态：{label} · 修订 #{revision}");
                     if !detail.is_empty() {
                         line.push_str(&format!(" · {detail}"));
                     }

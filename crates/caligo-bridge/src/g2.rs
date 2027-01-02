@@ -493,7 +493,7 @@ pub unsafe fn g2_listen_run(ctx: *const G2Ctx) -> u32 {
         stage(report_path, "g2_adopt", false, "getter failed");
         return ERR_NO_OBSERVER;
     }
-    let vptr = unsafe { core::ptr::read_volatile(pair.obj as *const u64) };
+    let vptr = safe_read_qword(pair.obj as usize).unwrap_or(0);
     if (vptr as usize).wrapping_sub(wrapper_base) != ANCHOR_SVC_VTBL_RVA {
         stage(report_path, "g2_adopt", false, "anchor mismatch");
         return ERR_SWAP_STATE;

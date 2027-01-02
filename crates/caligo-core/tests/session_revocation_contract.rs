@@ -16,7 +16,13 @@ fn tmp_path(tag: &str) -> std::path::PathBuf {
 }
 
 fn host() -> caligo_model::HostIdentity {
-    host_identity(1000, "2026-10-07T00:00:00Z", "qq-9.9.33-52230", "caligo-bridge 0.1.0", 7)
+    host_identity(
+        1000,
+        "2026-10-07T00:00:00Z",
+        "qq-9.9.33-52230",
+        "caligo-bridge 0.1.0",
+        u64::from(std::process::id()),
+    )
 }
 
 fn session(gen: u64) -> SessionIdentity {

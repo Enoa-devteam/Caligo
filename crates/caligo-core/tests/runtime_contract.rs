@@ -31,7 +31,7 @@ fn host(nonce: u64) -> HostIdentity {
 
 fn session(gen: u64) -> SessionIdentity {
     SessionIdentity {
-        host: host(7),
+        host: host(u64::from(std::process::id())),
         account: AccountId("10001".into()),
         session_generation: gen,
     }
