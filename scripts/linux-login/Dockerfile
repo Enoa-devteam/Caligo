@@ -2,7 +2,7 @@
 # Base images and the official Linux QQ deb are pinned. run.sh assembles the
 # build context from the repository plus the local (ignored) QQ deb.
 
-FROM rust:1.97.1-bookworm@sha256:0e2bcaef56d041a486784e54104a81aebe0da44bd03019bd70bc0401e42e4a97 AS caligo-builder
+FROM rust:1.101.0-bookworm@sha256:2c873f08f668851095c2df73442a1a3097ba696d5a3ad46b05b52b69cf6b2e19 AS caligo-builder
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
@@ -10,7 +10,7 @@ COPY docs/contracts/linux-qq-3.2.36-55723.manifest.json ./docs/contracts/linux-q
 RUN cargo build --release --locked -p caligo-linux --bin caligo-linux \
     && cargo build --release --locked -p caligo-core --bin caligo-media
 
-FROM rust:1.97.1-bookworm@sha256:0e2bcaef56d041a486784e54104a81aebe0da44bd03019bd70bc0401e42e4a97 AS silk-builder
+FROM rust:1.101.0-bookworm@sha256:2c873f08f668851095c2df73442a1a3097ba696d5a3ad46b05b52b69cf6b2e19 AS silk-builder
 WORKDIR /build/rust-silk
 COPY rust-silk ./
 RUN cargo build --release --locked \

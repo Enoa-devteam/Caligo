@@ -11,7 +11,7 @@
   `qq`/`wrapper.node`/`major.node`/`application.asar`/`package.json`/`app_launcher/*`
   哈希，`/opt/QQ` 对运行用户只读。
 - 基础镜像 `debian:bookworm@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6`；
-  构建阶段 `rust:1.97.1-bookworm@sha256:0e2bcaef56d041a486784e54104a81aebe0da44bd03019bd70bc0401e42e4a97`。
+  构建阶段 `rust:1.101.0-bookworm@sha256:2c873f08f668851095c2df73442a1a3097ba696d5a3ad46b05b52b69cf6b2e19`。
 - `run.sh build <deb>` 在 ignored `local-evidence/` 组装上下文并拒绝哈希不匹配的 DEB；
   产物 `caligo-linux-login:3.2.36-55723`，DEB 不入库。可选 `CALIGO_APT_MIRROR=<host>`
   仅替换 APT 镜像主机（默认 `deb.debian.org`），不改变固定 DEB/基础镜像/Cargo.lock；
