@@ -122,37 +122,39 @@ pub fn post_event_once(config: &HttpPostConfig, event_json: &str) -> Result<Opti
         .timeout
         .max(Duration::from_millis(100))
         .min(Duration::from_secs(60));
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(timeout)
-        .timeout_read(timeout)
-        .timeout_write(timeout)
-        .build();
+    let agent = http_post_agent(timeout);
     let mut request = agent
-        .post(&config.url)
-        .set("Content-Type", "application/json")
-        .set("X-Self-ID", &self_id.to_string());
+        .post(config.url.as_str())
+        .header("Content-Type", "application/json")
+        .header("X-Self-ID", self_id.to_string());
     if let Some(secret) = config.secret.as_deref().filter(|value| !value.is_empty()) {
-        request = request.set(
+        request = request.header(
             "X-Signature",
-            &http_post_signature(secret, event_json.as_bytes())?,
+            http_post_signature(secret, event_json.as_bytes())?,
         );
     }
-    let response = match request.send_bytes(event_json.as_bytes()) {
+    let mut response = match request.send(event_json.as_bytes()) {
         Ok(response) => response,
-        Err(ureq::Error::Status(_, _)) => {
+        Err(ureq::Error::StatusCode(_)) => {
             return Err("HTTP POST application returned a non-success status".into())
         }
         Err(_) => return Err("HTTP POST request failed".into()),
     };
-    if !(200..300).contains(&response.status()) {
+    if !(200..300).contains(&response.status().as_u16()) {
         return Err("HTTP POST application returned a non-success status".into());
     }
-    let mut body = Vec::new();
-    response
-        .into_reader()
-        .take(HTTP_POST_REPLY_CAP + 1)
-        .read_to_end(&mut body)
-        .map_err(|_| "HTTP POST response read failed".to_string())?;
+    let body = match response
+        .body_mut()
+        .with_config()
+        .limit(HTTP_POST_REPLY_CAP + 1)
+        .read_to_vec()
+    {
+        Ok(body) => body,
+        Err(ureq::Error::BodyExceedsLimit(_)) => {
+            return Err("HTTP POST quick-operation body exceeded 64 KiB".into())
+        }
+        Err(_) => return Err("HTTP POST response read failed".to_string()),
+    };
     if body.len() as u64 > HTTP_POST_REPLY_CAP {
         return Err("HTTP POST quick-operation body exceeded 64 KiB".into());
     }
@@ -162,6 +164,23 @@ pub fn post_event_once(config: &HttpPostConfig, event_json: &str) -> Result<Opti
     serde_json::from_slice(&body)
         .map(Some)
         .map_err(|_| "HTTP POST quick-operation body was not JSON".into())
+}
+
+fn http_post_agent(timeout: Duration) -> ureq::Agent {
+    let tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::Rustls)
+        .unversioned_rustls_crypto_provider(std::sync::Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .build();
+    ureq::Agent::config_builder()
+        .timeout_connect(Some(timeout))
+        .timeout_global(Some(timeout))
+        .timeout_per_read(Some(timeout))
+        .timeout_per_write(Some(timeout))
+        .tls_config(tls)
+        .build()
+        .into()
 }
 
 fn http_post_signature(secret: &str, body: &[u8]) -> Result<String, String> {
@@ -634,6 +653,28 @@ mod tests {
             test_fault_break_bridge_after_result: false,
         })
         .unwrap()
+    }
+
+    #[test]
+    fn http_post_agent_provides_rustls_crypto_for_https() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept() {
+                drop(stream);
+            }
+        });
+        let agent = http_post_agent(Duration::from_secs(2));
+        let url = format!("https://{address}/");
+        let error = match agent.post(url.as_str()).send(&b"{}"[..]) {
+            Ok(_) => panic!("closed loopback listener must not complete a TLS request"),
+            Err(error) => error,
+        };
+        server.join().unwrap();
+        assert!(
+            !matches!(&error, ureq::Error::Tls(message) if message.contains("No CryptoProvider")),
+            "TLS configuration must provide a rustls CryptoProvider: {error:?}"
+        );
     }
 
     #[test]
