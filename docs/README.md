@@ -20,6 +20,7 @@ Linux Docker 部署按[Linux 有头登录 Docker 指南](guides/linux-login-dock
 | 哪些消息段经过验证？ | [消息段与媒体验收](acceptance/2026-11-29-feat-008-n6a-shape-probe.md)按日期记录提及、回复、图片、语音、视频、文件及合并转发。请区分收发方向、格式、回执、回读与客户端显示。 |
 | Linux Docker 剩余桥接能力？ | [issue #43 媒体/富文本/SILK 移植与现场记录](acceptance/2027-01-01-issue43-linux-media-rich-port.md)记录 SILK 编解码器接入及固定构建真实登录态现场验收（含 @all/含媒体转发等边界）。 |
 | 多账号隔离与共享动作层入口？ | [feat-010 N8 多账号与开发者入口验收](acceptance/2027-01-02-feat-010-n8-multi-account.md)汇总固定构建双真实 QQ 的 `caligo.exe manage` 现场（54/54 检查：双账号并发、凭据/账本隔离、停 A 后 B 继续、管理与 SDK/MCP 共享 24 项 registry）及离线合同与剩余边界。 |
+| v0.6.0 发布了什么？ | [Caligo v0.6.0 发布验收](acceptance/2027-01-02-release-0.6.0.md)记录 Windows ZIP 资产校验、GitHub Release 与 GHCR 包名改为 `caligo-docker-package` 的标签/digest/匿名拉取与镜像冒烟。 |
 
 以上结论限于记录中的构建与样本。早期记录中的待办项请对照后续章节和[当前进度](../progress.md)阅读。
 
