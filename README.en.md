@@ -5,11 +5,11 @@
 Caligo is an open-source OneBot V11 implementation for Windows x64 and Linux Docker. Written in Rust, it connects bot applications to the official QQ desktop client on the same machine.
 Applications can exchange messages over HTTP or WebSocket, query groups and friends, and retrieve stored messages by ID.
 
-The official QQ client handles sign-in, signing, and network communication. Caligo runs a bridge inside QQ and a separate core service that communicates with it over named pipes.
+The official QQ client handles sign-in, signing, and network communication. Caligo runs a bridge inside QQ and a separate core service that communicates with it over named pipes on Windows and Unix domain sockets in Linux Docker.
 The core maintains session state, request outcomes, and message history for each account. No third-party QQ backend is required.
 
 > **Compatibility**　The current release is [v0.5.0](https://github.com/Enoa-devteam/Caligo/releases/tag/v0.5.0).
-> The bridge accepts only QQ **9.9.36-53644** with matching module SHA-256 hashes. It rejects unknown builds.
+> The Windows bridge accepts only QQ **9.9.36-53644** with matching module SHA-256 hashes; Linux Docker pins **3.2.36-55723**. Unknown or mismatched builds are rejected.
 > Caligo is under development and has yet to pass production acceptance. Evaluate it in a controlled environment.
 
 ## Features and limitations
@@ -67,7 +67,7 @@ The web UI uses `management.token`, while the account service uses its own `auth
 The headed login and OneBot bridge image for pinned Linux QQNT `3.2.36-55723` is published at
 `ghcr.io/enoa-devteam/caligo-linux-login:0.5.0` (also tagged `3.2.36-55723`).
 Pull it and follow the [Linux headed-login Docker guide](docs/guides/linux-login-docker.md) for volumes, configuration, and loopback ports.
-The image bundles pinned QQ, the rust-silk codec, and the shared core/OneBot services.
+The image bundles pinned QQ, the rust-silk codec, media tools, and the shared core/OneBot services. Fixed-build field checks cover text, rich messages, images, voice, files, videos, and forwarded messages; see the guide for capability boundaries.
 
 ## Development
 

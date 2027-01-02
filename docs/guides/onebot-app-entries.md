@@ -16,6 +16,9 @@
 可选 `--onebot-sse-bind 127.0.0.1:6701` 与
 `--onebot-mcp-bind 127.0.0.1:6702` 分别启用两个独立 loopback listener。
 端口 `0` 可由系统分配，实际地址以启动首行 JSON 的 `onebot_sse` / `onebot_mcp` 为准。
+Linux Docker P3 复用同一共享 core 组件：容器内 OneBot 只监听回环 `5710/6710/6711/6712`，
+`entrypoint.sh` 中继绑定 `5700/6700/6701/6702`，`run.sh --onebot-*-port` 只映射宿主
+`127.0.0.1`；OneBot Bearer 使用持久 `management.token`，见[Linux 登录 Docker](linux-login-docker.md)。
 
 所有监听复用 daemon token，客户端发送 `Authorization: Bearer <token>`。
 启动 JSON 含本机凭据，应由启动方私下读取，不能加入诊断或公开日志。
@@ -25,6 +28,9 @@ HTTP、WS 和 MCP 调用同一动作层。`ACTION_REGISTRY` 同时驱动支持�
 handler 分派和工具发现；注册元数据不证明 native backend 已就绪，
 读写标签不替代鉴权。只有强回执和持久 OneBot ID 同时具备才返回标准发送成功。
 超时、unknown 与未支持保持原有结果，客户端不能自动重发未知请求。
+`ACTION_REGISTRY` 还注册 Caligo 扩展 `send_private_msg_async`、`send_group_msg_async`、
+`send_msg_async`：响应 `status=async`/`retcode=1`/`data=null` 仅表示受理，终态仍按同一
+回执/未知规则处理，不等同送达。
 
 ## HTTP、HTTP POST 与 WebSocket
 

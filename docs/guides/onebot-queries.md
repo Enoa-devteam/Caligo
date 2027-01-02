@@ -1,6 +1,6 @@
 # OneBot 群与好友查询动作
 
-适用：修改 `get_group_list`、`get_group_info`、群成员、`get_friend_list`、登录资料或宿主查询读取。
+适用：修改 OneBot 查询、消息/媒体动作、上传资源或宿主查询读取。
 依据：[动作层](../../crates/caligo-core/src/onebot.rs)、
 [正常装配](../../crates/caligo-core/src/onebot_server.rs)、
 [查询类型](../../crates/caligo-model/src/capability.rs)、
@@ -49,6 +49,29 @@ true 仅走独立 `SelfProfile` 能力。刷新目标固定为已验证的当前
 固定参考的目录服务合同与 Caligo 离线验证见
 [后续执行记录](../execution/2026-11-13-snowcat-capability-integration-continued.md)。
 这说明源码接线与离线合同，不能替代特定 QQ build 的现场验收。
+
+## 消息、媒体与状态动作
+
+同一 `ACTION_REGISTRY` 还注册以下动作，HTTP/WS/MCP 与能力页共用同一实现与权限标签：
+
+- 发送：`send_private_msg`、`send_group_msg`、`send_msg` 及 Caligo 扩展
+  `send_private_msg_async`、`send_group_msg_async`、`send_msg_async`。异步别名返回
+  `status=async`/`retcode=1`/`data=null` 只表示受理，终态仍按强回执与持久 OneBot ID 或
+  `Unknown` 处理；业务规则见[协议入口](onebot-app-entries.md)。
+- 消息读取：`get_msg` 按本地 `message_id` 返回持久消息；`get_forward_msg` 接受消息 ID 或
+  已存转发引用，经桥接 `getMultiMsg` 展开并逐节点校验（空/过期 1440、未支持元素 1404、
+  超时 1501）。
+- 媒体：`get_image` 读取持久图片消息或存活 `caligo-upload:` 资源并返回字节/大小/文件名
+  （未知、过期、跨账号 1404；下载上限 128 KiB）；`get_record` 读取账号限定的私聊/群聊
+  语音并可按配置转码 WAV/OGG，细节见[媒体工具](media-tools.md)。
+- 上传资源：`upload_image`、`upload_video`、`upload_file` 与对应 `delete_*_upload` 维护
+  账号隔离的本机资源；格式/大小/容量/过期显式失败（未知/过期/已删/跨账号 1404，容量满
+  1440），上传本身不要求 bridge 发送能力，删除只释放本机资源、不声称 native 媒体已删除。
+  各格式与资源现场范围见[消息段与媒体验收](../acceptance/2026-11-29-feat-008-n6a-shape-probe.md)。
+- 状态：`get_status`、`get_version_info`；Linux P3 的版本响应返回 OS=Linux。
+
+注册元数据只表示动作存在；可用性仍取决于会话能力声明、桥接就绪与账号限定资源，
+未声明或失败路径不返回占位成功。
 
 ## 撤权与重连边界
 

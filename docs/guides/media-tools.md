@@ -50,7 +50,7 @@ caligo.exe media --config <absolute-json> ogg-silk --input <absolute-ogg> --outp
 
 配置文件本身不执行下载或安装。CLI 转码使用显式配置的解码器/编码器，QQ 下载和上传的验收另见执行记录。`wav-silk`/`ogg-silk` 只产出本地 SILK v3 文件，不自动发送；OneBot `record` 可在 OneBot 发送路径内按配置的 `silk_encoder` 自动编码 WAV/OGG Base64。
 
-单账号 `caligo.exe daemon --media-config <absolute-json>` 可加载同一配置。`work_root` 必须是当前用户专用目录，其父目录须已存在。多账号 `caligo.exe manager` 从各账号私有目录读取可选的 `voice-media.json`，把工作目录固定到该账号的 `media-jobs`。工具配置由本机文件提供。
+单账号 `caligo.exe daemon --media-config <absolute-json>` 可加载同一配置。`work_root` 必须是当前用户专用目录，其父目录须已存在。多账号 `caligo.exe manager` 从各账号私有目录读取可选的 `voice-media.json`，把工作目录固定到该账号的 `media-jobs`。工具配置由本机文件提供。Linux Docker 镜像构建时生成 `/opt/caligo/voice-media.json`（含 vendored rust-silk 与 ffmpeg/ffprobe）并由 `CALIGO_MEDIA_CONFIG` 加载，见[Linux 登录 Docker](linux-login-docker.md)。
 
 OneBot `get_record` 接受私聊及群聊收发语音的账号限定文件标识。`out_format` 省略时返回原始 Silk，配置 `silk_decoder` 后可选 `wav` 或 `ogg`。下载上限 128 KiB，转码的中间 PCM 与输出各最多 4 MiB，并受更低的本机配置限制。响应给出 Base64、实际字节数和固定文件名。缺配置或不支持的格式返回 1404，工具失败返回 1502，转码超时或停止返回 1501。
 
