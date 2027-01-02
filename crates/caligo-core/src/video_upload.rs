@@ -33,7 +33,7 @@ pub struct VideoUploadStore {
 }
 
 fn sha256(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    caligo_model::hex::hex_lower(Sha256::digest(bytes))
 }
 
 fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {

@@ -840,7 +840,7 @@ impl Daemon {
         let target = caligo_model::SessionKey::new(&scope.account, kind, peer_uin);
         // Reuse the ledger's hashed submission envelope without retaining media bytes.
         use sha2::{Digest, Sha256};
-        let digest = format!("voice:{:x}", Sha256::digest(&silk));
+        let digest = format!("voice:{}", caligo_model::hex::hex_lower(Sha256::digest(&silk)));
         let payload_hash = SendTextRequest::compute_payload_hash(
             scope.session_generation, &target, &digest, deadline_ms,
         );
@@ -1329,7 +1329,7 @@ impl Daemon {
         let target = caligo_model::SessionKey::new(&scope.account, kind, peer_uin);
         // Reuse the ledger's hashed submission envelope without retaining media bytes.
         use sha2::{Digest, Sha256};
-        let digest = format!("image:{:x}", Sha256::digest(&png));
+        let digest = format!("image:{}", caligo_model::hex::hex_lower(Sha256::digest(&png)));
         let payload_hash = SendTextRequest::compute_payload_hash(
             scope.session_generation,
             &target,
@@ -1497,7 +1497,7 @@ impl Daemon {
         let target = caligo_model::SessionKey::new(&scope.account, kind, peer_uin);
         use sha2::{Digest, Sha256};
         let encoded = serde_json::to_vec(&segments).map_err(|_| "rich request encoding failed")?;
-        let digest = format!("rich:{:x}", Sha256::digest(&encoded));
+        let digest = format!("rich:{}", caligo_model::hex::hex_lower(Sha256::digest(&encoded)));
         let payload_hash = SendTextRequest::compute_payload_hash(
             scope.session_generation,
             &target,

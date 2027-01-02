@@ -110,7 +110,7 @@ impl ToolDeclaration {
             }
             hasher.update(&buffer[..count]);
         }
-        let actual = format!("{:x}", hasher.finalize());
+        let actual = caligo_model::hex::hex_lower(hasher.finalize());
         if !actual.eq_ignore_ascii_case(self.sha256.trim()) {
             return Err(MediaError::ToolHashMismatch {
                 role,

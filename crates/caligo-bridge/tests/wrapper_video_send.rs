@@ -16,7 +16,7 @@ fn hex_bytes(hex: &str) -> Vec<u8> {
 fn sha256_hex(bytes: &[u8]) -> String {
     let mut hash = Sha256::new();
     hash.update(bytes);
-    format!("{:x}", hash.finalize())
+    caligo_model::hex::hex_lower(hash.finalize())
 }
 
 #[test]

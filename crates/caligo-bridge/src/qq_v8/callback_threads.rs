@@ -181,7 +181,7 @@ pub(super) unsafe fn install(syms: &V8Symbols, isolate: *mut c_void) -> bool {
     if len == 0 || len >= path.len() { return false; }
     let Ok(path) = String::from_utf16(&path[..len]) else { return false; };
     let Ok(bytes) = std::fs::read(path) else { return false; };
-    if format!("{:X}", Sha256::digest(bytes)) != QQNT_HASH { return false; }
+    if caligo_model::hex::hex_upper(Sha256::digest(bytes)) != QQNT_HASH { return false; }
     let base = qqnt as usize;
     let Some(new) = (unsafe { crate::obs::export_addr(base, FUNCTION_NEW) }) else { return false; };
     let Some(global) = (unsafe { crate::obs::export_addr(base, CONTEXT_GLOBAL) }) else { return false; };

@@ -85,7 +85,7 @@ fn offline_voice_tools(dir: &Path) -> MediaTool {
         std::fs::write(&executable, name).unwrap();
         ToolDeclaration {
             executable,
-            sha256: format!("{:x}", Sha256::digest(name.as_bytes())),
+            sha256: caligo_model::hex::hex_lower(Sha256::digest(name.as_bytes())),
             version: "test-only".into(),
             license: LicenseDeclaration {
                 name: "test-only".into(),

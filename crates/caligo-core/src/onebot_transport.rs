@@ -4,7 +4,7 @@
 use crate::daemon::Daemon;
 use crate::onebot::ActionResponse;
 use crate::onebot_server::{action_handler, ActionHandler};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde_json::Value;
 use sha1::Sha1;
 use std::io::{Read, Write};
