@@ -106,7 +106,8 @@ Debian apt 快照）见 [issue #43 P3 验收](../acceptance/2027-01-01-issue43-l
   权限标签与响应，[onebot_events](../../crates/caligo-core/src/onebot_events.rs) 转换事件，
   [onebot_http](../../crates/caligo-core/src/onebot_http.rs)、[onebot_transport](../../crates/caligo-core/src/onebot_transport.rs)、
   [onebot_sse](../../crates/caligo-core/src/onebot_sse.rs) 与 [onebot_mcp](../../crates/caligo-core/src/onebot_mcp.rs)
-  提供 HTTP/WS/SSE/MCP 入口；普通 `caligo.exe daemon`/`manage` 与 Linux P3 使用同一动作层与
+  提供 HTTP/WS/SSE/MCP 入口；[sdk](../../crates/caligo-core/src/sdk.rs) 提供复用同一 registry 的
+  loopback HTTP 客户端；普通 `caligo.exe daemon`/`manage` 与 Linux P3 使用同一动作层与
   `StoreReader`。发送仅在强回执与持久 OneBot ID 同时具备时成功，异步别名与 `Unknown` 规则见
   [协议入口](onebot-app-entries.md)；产品整体完成门、未闭合边界与现场证据仍以
   [progress](../../progress.md) 与 [feature_list](../../feature_list.json) 为准。

@@ -32,6 +32,27 @@ handler 分派和工具发现；注册元数据不证明 native backend 已就�
 `send_msg_async`：响应 `status=async`/`retcode=1`/`data=null` 仅表示受理，终态仍按同一
 回执/未知规则处理，不等同送达。
 
+## Rust SDK（共享动作层）
+
+`sdk` 模块提供 loopback `OneBotClient`，默认入口为按账号 OneBot HTTP 端点：
+构造时拒绝非回环 origin 与非 64 位十六进制 token，可从私有 `auth.token` 读取；
+`OneBotClient::actions()` / `action(name)` 直接复用 `ACTION_REGISTRY`，`call` /
+`call_with_echo` 发送标准 `{action, params, echo}` JSON 并返回完整动作响应。
+SDK 不直接访问 bridge、QQ 原生模块或独立发送路径，未知动作在本地即返回拒绝，
+未声明能力、`Unknown` 与业务失败保留共享动作层的原始 `status`/`retcode`/`wording`。
+
+```rust
+let client = caligo_core::sdk::OneBotClient::from_token_file(
+    "http://127.0.0.1:5700", root.join("qq-1234567890").join("auth.token"))?;
+let reply = client.call("get_version_info", &serde_json::json!({}))?;
+```
+
+管理 HTTP `/v1/accounts/{id}/actions/{action}`、OneBot HTTP/WS/SSE 与 MCP
+`tools/call` 使用同一 `ACTION_REGISTRY` 与 `onebot_server::action_handler`；
+SDK 只是它的 HTTP 客户端封装。接口与离线合同见
+[`sdk.rs`](../../crates/caligo-core/src/sdk.rs) 与
+[`onebot_sdk_lab.rs`](../../crates/caligo-core/tests/onebot_sdk_lab.rs)。
+
 ## HTTP、HTTP POST 与 WebSocket
 
 `caligod` 的 OneBot 入口共用同一动作层：HTTP `POST /` 为同步动作；可选 HTTP POST 事件推送使用

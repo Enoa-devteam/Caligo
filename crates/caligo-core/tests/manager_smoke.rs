@@ -84,6 +84,35 @@ fn free_port() -> u16 {
     panic!("could not allocate a distinct smoke-test port");
 }
 
+fn mcp_tool_names(address: &str, token: &str) -> Vec<String> {
+    let mut stream = TcpStream::connect(address).expect("connect MCP listener");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .expect("MCP timeout");
+    let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+    write!(
+        stream,
+        "POST /mcp HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .expect("write MCP request");
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).expect("read MCP response");
+    let response = String::from_utf8(response).expect("MCP response UTF-8");
+    assert!(
+        response.starts_with("HTTP/1.1 200"),
+        "unexpected MCP response: {response}"
+    );
+    let (_, body) = response.split_once("\r\n\r\n").expect("MCP body");
+    let reply: Value = serde_json::from_str(body).expect("MCP JSON");
+    reply["result"]["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .map(|tool| tool["name"].as_str().expect("tool name").to_string())
+        .collect()
+}
+
 fn request_version(address: &str, token: &str) -> Value {
     let mut stream = TcpStream::connect(address).expect("connect HTTP listener");
     stream
@@ -478,6 +507,14 @@ fn manager_binary_runs_two_accounts_and_persists_config() {
     let address_b = second["endpoints"]["http"].as_str().unwrap();
     assert_eq!(request_version(address_a, &token_a)["data"]["protocol_version"], "v11");
     assert_eq!(request_version(address_b, &token_b)["data"]["protocol_version"], "v11");
+    let expected_tools: Vec<String> = caligo_core::onebot::ACTION_REGISTRY
+        .iter()
+        .map(|action| action.name.to_string())
+        .collect();
+    let mcp_a = first["endpoints"]["mcp"].as_str().unwrap();
+    let mcp_b = second["endpoints"]["mcp"].as_str().unwrap();
+    assert_eq!(mcp_tool_names(mcp_a, &token_a), expected_tools);
+    assert_eq!(mcp_tool_names(mcp_b, &token_b), expected_tools);
 
     let mut control_a = connect_control(&prefixes[0], &token_a);
     assert!(matches!(
@@ -487,8 +524,9 @@ fn manager_binary_runs_two_accounts_and_persists_config() {
         caligo_core::ipc::CoreToControlMsg::Stopped { .. }
     ));
     drop(control_a);
-    std::thread::sleep(Duration::from_millis(150));
+    wait_http_closed(address_a);
     assert_eq!(request_version(address_b, &token_b)["data"]["protocol_version"], "v11");
+    assert_eq!(mcp_tool_names(mcp_b, &token_b), expected_tools);
 
     let mut control_b = connect_control(&prefixes[1], &token_b);
     assert!(matches!(
