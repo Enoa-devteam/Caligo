@@ -83,6 +83,22 @@ manager 本身不绑定协议端口。正常 CLI/binary 应读取 validated port
 配置与 token 是两个独立文件操作，不声称跨文件事务；启动回滚保留
 已持久化凭据和历史账本，不删除证据或自动重发 unknown 请求。
 
+## 多账号退出、恢复与部署更新
+
+账号 stop/restart 作用于单个 daemon 与协议 listener：停止 A 只关闭 A 的
+OneBot/管理可达状态与账本句柄，B 的监听、桥接与消息存储保持运行；重启 A
+复用原 `auth.token` 与 journal/message 账本，不替换 B 的 daemon 实例。
+配置 `PUT /v1/config` 仍要求全部账号已停止，运行中修改返回 409，避免隐式
+重启其他账号。多账号并发、停 A/B 继续、单账号重启与 manager 整体重启的
+可重复合同见 [account_isolation_lab](../../crates/caligo-core/tests/account_isolation_lab.rs)。
+
+安装与更新按“版本文件 + 下次安全重启切换”执行：发布 ZIP 内
+`build-info.json` 记录版本、commit 与文件 SHA-256；停止 manager、各账号
+daemon 与 QQ owner 后再替换磁盘上的 `caligo.exe`/`caligo_bridge.dll`，
+下一次启动使用新文件。私有多账号 root 与二进制目录分离，替换不删除配置、
+token、账本或媒体目录。atomic replace 只保证磁盘发布，不承诺在 QQ 或 manager
+运行中热替换 DLL/bridge。
+
 ## 离线验证入口
 
 ```powershell
@@ -94,4 +110,6 @@ cargo test -p caligo-core --test account_manager_lab --features research --locke
 测试覆盖两个真实 daemon/pipe、相同 native ID 的账号隔离、journal/message
 恢复、token 重启连续性、单账号停止、共享动作路由、冲突拒绝、严格 JSON、
 配置原子写后回读、失败替换保留旧配置、坏凭据拒绝、并发目录占用拒绝及
-真实 pipe 创建失败后的批量回滚。这些证据不证明 QQ 现场登录或业务送达。
+真实 pipe 创建失败后的批量回滚。`account_isolation_lab` 进一步覆盖两账号
+同时运行/查询（管理 HTTP、OneBot HTTP、MCP、SDK）、停 A 后 B 继续、A 重启
+与 manager 整体重启恢复。这些证据不证明 QQ 现场登录或业务送达。

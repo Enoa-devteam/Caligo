@@ -26,6 +26,7 @@ pub mod onebot_sse;
 pub mod onebot_transport;
 pub mod qq_protocol;
 pub mod runtime;
+pub mod sdk;
 pub mod transport;
 pub mod video_upload;
 pub mod file_upload;
