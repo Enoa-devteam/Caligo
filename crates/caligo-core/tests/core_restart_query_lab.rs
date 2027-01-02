@@ -196,20 +196,33 @@ fn wait_until(mut predicate: impl FnMut() -> bool) {
     }
 }
 fn query(ready: Value, refresh: bool) -> Result<Value, String> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(2))
-        .timeout_read(Duration::from_secs(12))
-        .build();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(2)))
+        .timeout_global(Some(Duration::from_secs(12)))
+        .build()
+        .into();
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
-        let response=agent.post(&format!("http://{}/",ready["onebot_http"].as_str().unwrap()))
-            .set("Authorization",&format!("Bearer {}",ready["auth_token"].as_str().unwrap()))
-            .set("Content-Type","application/json")
-            .send_string(&json!({"action":"get_login_info","params":{"no_cache":refresh},"echo":"core-restart-lab"}).to_string())
-            .map_err(|e|e.to_string())?;
-        let value: Value =
-            serde_json::from_str(&response.into_string().map_err(|e| e.to_string())?)
-                .map_err(|e| e.to_string())?;
+        let url = format!("http://{}/", ready["onebot_http"].as_str().unwrap());
+        let mut response = agent
+            .post(url.as_str())
+            .header(
+                "Authorization",
+                format!("Bearer {}", ready["auth_token"].as_str().unwrap()),
+            )
+            .header("Content-Type", "application/json")
+            .send(
+                json!({"action":"get_login_info","params":{"no_cache":refresh},"echo":"core-restart-lab"})
+                    .to_string(),
+            )
+            .map_err(|e| e.to_string())?;
+        let value: Value = serde_json::from_str(
+            &response
+                .body_mut()
+                .read_to_string()
+                .map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
         // Only retry a known pre-dispatch readiness rejection in this LAB.
         if [RET_NOT_READY, RET_UNSUPPORTED].contains(&(value["retcode"].as_i64().unwrap() as i32))
             && Instant::now() < deadline
