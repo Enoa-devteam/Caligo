@@ -1,5 +1,7 @@
 # Session handoff
 
+2027-01-02 ureq 迁移到 3.6.1 完成：Dependabot 因 ureq 2.12.1 的 `tls` feature 在 3.x 移除而未生成 PR；#68（`97ad368`）完成迁移（`rustls-no-provider`+`rustls-webpki-roots` + 直接 `rustls`/`ring` provider；HTTP POST/lab API 迁移并保持 64 KiB 响应上限；新增 HTTPS provider 测试）。本地全仓 629 passed/0 failed/1 ignored；PR Test+5 语言 CodeQL 全绿；合并后 Dependabot API cargo/github-actions/docker 作业均 completed 且无新 PR，无 open PR。下一步：观察周一 scheduled run；证据见 [progress](progress.md)。
+
 2027-01-02 Dependabot 依赖更新清空：合并 #56（setup-node 7.2.0）、#58（serde/serde_json/url/iced-x86/libc 分组）、#59（base64 0.23.1）、#61（tungstenite 0.30.0）、#65（windows-sys 0.101.0）；#60/#62 由 #63（`20dcbc8`，sha2 0.11.3+sha1 0.11.0+hmac 0.13.0+hex 助手与 digest 0.11 适配）替代，#57 由 #64（`def54ed`，Docker rust 1.101.0 base+docs digest+本地重建离线冒烟）替代，#66（`582ae22`）主动更新 iced-x86 1.23.0；Dependabot API 触发的 cargo/github-actions/docker 作业均 `completed` 且 `errors=[]`/`pull_requests=[]`，无 open PR。本地全仓 default 测试 628 passed/0 failed/1 ignored（`RUST_TEST_THREADS=1`，TEMP/TMP 重定向）；Docker 基础镜像变更仅离线重建/冒烟，未重跑真实 QQ 登录现场。下一步：观察周一 scheduled run；ureq 3.6.1 需单独迁移（`tls` feature 已移除）；证据见 [progress](progress.md)。
 
 2027-01-02 启用 Dependabot 与 CodeQL：合并 PR #53（`9b2e019`，rustls 0.23.45→0.23.49，4 条 rustls Dependabot 告警转 fixed）与 PR #54（`3c6cbfb`，`.github/workflows/codeql.yml`，`9728640` 固定 action SHA；Test + 5 语言 CodeQL 全绿）；新增 `.github/dependabot.yml`（Cargo workspace、GitHub Actions、两处 Linux Docker 基础镜像周更分组；vendored rust-silk 除外）。下一步：Dependabot 更新 PR 须人工审查并过 Test/CodeQL 后合并，Docker 基础镜像更新另需重跑容器构建/验收；产品能力与现场边界不变。证据见 [progress](progress.md)。
