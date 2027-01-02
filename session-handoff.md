@@ -1,6 +1,6 @@
 # Session handoff
 
-2027-01-02 Code scanning 32 项开放告警已修复（PR #70）：8 项硬编码测试密钥/nonce、5 项 g1/g2/g3 无效指针读取、19 项账号/UID-map 日志脱敏或内部标识改名；终端账号改为 `***` 后 4 位，qqentry 输出不变。本地 default+research 1318 passed/0 failed/2 ignored（`./init.sh -Mode all`）与 docs/diff 检查通过；本地 CodeQL 2.27.7 修改树仅剩 4 项非目标既有本机 Windows-only 发现（`account_manager.rs:894/905/912`、`management_http_lab.rs:371`），32 项目标清零。下一步：等待 PR #70 Test+CodeQL 全绿后合并并复核 GitHub open code scanning alerts=0；证据见 [progress](progress.md)。
+2027-01-02 Code scanning 32 项开放告警已修复并合并（PR #70，`e8d4726`）：8 项硬编码测试密钥/nonce、5 项 g1/g2/g3 无效指针读取、19 项账号/UID-map 日志脱敏或内部标识改名；终端账号改为 `***` 后 4 位，qqentry 输出不变。本地 default+research 1318 passed/0 failed/2 ignored（`./init.sh -Mode all`）与 docs/diff 检查通过；本地 CodeQL 2.27.7 修改树仅剩 4 项非目标既有本机 Windows-only 发现（`account_manager.rs:894/905/912`、`management_http_lab.rs:371`），32 项目标清零；PR #70 Test+5 语言 CodeQL 全绿，main 复核 open alerts=0（32 fixed）。下一步：本次无阻塞；4 项本机 Windows-only 既有发现不在 GitHub 32 项内，如需处理另开任务。证据见 [progress](progress.md)。
 
 2027-01-02 ureq 迁移到 3.6.1 完成：Dependabot 因 ureq 2.12.1 的 `tls` feature 在 3.x 移除而未生成 PR；#68（`97ad368`）完成迁移（`rustls-no-provider`+`rustls-webpki-roots` + 直接 `rustls`/`ring` provider；HTTP POST/lab API 迁移并保持 64 KiB 响应上限；新增 HTTPS provider 测试）。本地全仓 629 passed/0 failed/1 ignored；PR Test+5 语言 CodeQL 全绿；合并后 Dependabot API cargo/github-actions/docker 作业均 completed 且无新 PR，无 open PR。下一步：观察周一 scheduled run；证据见 [progress](progress.md)。
 
