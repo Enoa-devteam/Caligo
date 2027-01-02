@@ -4,7 +4,7 @@
 # in this file. The published browser port is host loopback only.
 services:
   caligo-linux-login:
-    image: caligo-linux-login:3.2.36-55723
+    image: caligo-docker-package:3.2.36-55723
     hostname: caligo-qq-login
     environment:
       CALIGO_ACCOUNT: "${CALIGO_ACCOUNT:?set designated test QQ uin}"

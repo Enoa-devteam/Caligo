@@ -26,7 +26,7 @@ if command -v cygpath >/dev/null 2>&1; then
 else
   ROOT="$ROOT_RAW"
 fi
-IMAGE="caligo-linux-login:3.2.36-55723"
+IMAGE="caligo-docker-package:3.2.36-55723"
 QQ_VERSION="3.2.36-55723"
 QQ_DEB_NAME="QQ_3.2.36_261216_amd64_01.deb"
 QQ_DEB_SHA256="68da7d61a0798f79e65788fb8c07497e1800954c3b7110e510a576d21312f48c"

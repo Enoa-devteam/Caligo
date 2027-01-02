@@ -27,7 +27,7 @@
   var tokenPath = process.env.CALIGO_CORE_TOKEN_FILE ||
     process.env.CALIGO_AGENT_TOKEN_FILE || '/var/lib/caligo/agent.token';
   var moduleBaseline = process.env.CALIGO_BRIDGE_MODULE_BASELINE || 'qq-linux-3.2.36-55723';
-  var bridgeBuild = process.env.CALIGO_BRIDGE_BUILD || 'caligo-linux-bridge 0.5.0';
+  var bridgeBuild = process.env.CALIGO_BRIDGE_BUILD || 'caligo-linux-bridge 0.6.0';
   var PROTOCOL_VERSION = 3;
   var BUSINESS_REVISION = 4;
   var CAPABILITY_QUERY_REVISION = 1;

@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version without v prefix (for example 0.5.0); checked out from tag v<version>'
+        description: 'Release version without v prefix (for example 0.6.0); checked out from tag v<version>'
         required: true
         type: string
 
@@ -79,16 +79,16 @@ jobs:
           GHCR_OWNER: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
-          IMAGE="ghcr.io/$(printf '%s' "$GHCR_OWNER" | tr '[:upper:]' '[:lower:]')/caligo-linux-login"
+          IMAGE="ghcr.io/$(printf '%s' "$GHCR_OWNER" | tr '[:upper:]' '[:lower:]')/caligo-docker-package"
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker tag caligo-linux-login:3.2.36-55723 "$IMAGE:$VERSION"
-          docker tag caligo-linux-login:3.2.36-55723 "$IMAGE:3.2.36-55723"
+          docker tag caligo-docker-package:3.2.36-55723 "$IMAGE:$VERSION"
+          docker tag caligo-docker-package:3.2.36-55723 "$IMAGE:3.2.36-55723"
           docker push "$IMAGE:$VERSION"
           docker push "$IMAGE:3.2.36-55723"
           case "$VERSION" in
             *-*) ;;
             *)
-              docker tag caligo-linux-login:3.2.36-55723 "$IMAGE:latest"
+              docker tag caligo-docker-package:3.2.36-55723 "$IMAGE:latest"
               docker push "$IMAGE:latest"
               ;;
           esac

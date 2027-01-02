@@ -8,7 +8,7 @@ Caligo 是面向 Windows x64 与 Linux Docker 的开源 OneBot V11 实现，使�
 官方 QQ 客户端负责登录、签名和网络通信。Caligo 的进程内桥接模块与进程外核心服务在 Windows 上通过命名管道、在 Linux Docker 中通过 Unix domain socket 通信。
 核心服务按账号维护会话状态、请求结果和消息记录，运行时无需第三方 QQ 后端。
 
-> **适用范围**　当前发布版为 [v0.5.0](https://github.com/Enoa-devteam/Caligo/releases/tag/v0.5.0)。
+> **适用范围**　当前发布版为 [v0.6.0](https://github.com/Enoa-devteam/Caligo/releases/tag/v0.6.0)。
 > Windows 正式桥接仅接受模块 SHA-256 匹配的 QQ **9.9.36-53644**；Linux Docker 固定 **3.2.36-55723**。未知或不匹配构建会被拒绝。
 > 项目仍在开发中，尚未通过整体验收。请在受控环境中评估。
 
@@ -31,12 +31,12 @@ Caligo 是面向 Windows x64 与 Linux Docker 的开源 OneBot V11 实现，使�
 ### 1. 校验发布包
 
 从 [GitHub Releases](https://github.com/Enoa-devteam/Caligo/releases) 下载同一版本的 Windows x64 ZIP 和 `.sha256` 文件。
-在下载目录打开 PowerShell。以下命令以 v0.5.0 为例，校验通过后解压并启动本机管理服务。
+在下载目录打开 PowerShell。以下命令以 v0.6.0 为例，校验通过后解压并启动本机管理服务。
 
 ```powershell
 & {
     $ErrorActionPreference = 'Stop'
-    $zip = 'caligo-0.5.0-windows-x64.zip'
+    $zip = 'caligo-0.6.0-windows-x64.zip'
     $expected = ((Get-Content -LiteralPath "$zip.sha256" -Raw) -split '\s+')[0]
     if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) {
         throw 'SHA-256 mismatch'
@@ -65,7 +65,7 @@ Caligo 是面向 Windows x64 与 Linux Docker 的开源 OneBot V11 实现，使�
 ## Linux Docker
 
 固定 Linux QQNT `3.2.36-55723` 的有头登录与 OneBot 桥接镜像发布在
-`ghcr.io/enoa-devteam/caligo-linux-login:0.5.0`（同源标签 `3.2.36-55723`）。
+`ghcr.io/enoa-devteam/caligo-docker-package:0.6.0`（同源标签 `3.2.36-55723`）。
 拉取后按[Linux 有头登录 Docker 指南](docs/guides/linux-login-docker.md)准备数据/配置卷与宿主回环端口；
 镜像内包含固定 QQ、rust-silk 编解码器、媒体工具与共享 core/OneBot 服务；固定构建现场覆盖文本、富文本、图片、语音、文件、视频与合并转发，能力边界见指南。
 

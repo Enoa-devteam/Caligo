@@ -8,7 +8,7 @@ Applications can exchange messages over HTTP or WebSocket, query groups and frie
 The official QQ client handles sign-in, signing, and network communication. Caligo runs a bridge inside QQ and a separate core service that communicates with it over named pipes on Windows and Unix domain sockets in Linux Docker.
 The core maintains session state, request outcomes, and message history for each account. No third-party QQ backend is required.
 
-> **Compatibility**　The current release is [v0.5.0](https://github.com/Enoa-devteam/Caligo/releases/tag/v0.5.0).
+> **Compatibility**　The current release is [v0.6.0](https://github.com/Enoa-devteam/Caligo/releases/tag/v0.6.0).
 > The Windows bridge accepts only QQ **9.9.36-53644** with matching module SHA-256 hashes; Linux Docker pins **3.2.36-55723**. Unknown or mismatched builds are rejected.
 > Caligo is under development and has yet to pass production acceptance. Evaluate it in a controlled environment.
 
@@ -31,12 +31,12 @@ See the [progress log](progress.md) and [feature tracker](feature_list.json) for
 ### 1. Verify the release package
 
 Download the Windows x64 ZIP and its matching `.sha256` file from [GitHub Releases](https://github.com/Enoa-devteam/Caligo/releases).
-Open PowerShell in the download directory. This example verifies v0.5.0, extracts the archive, and starts the local management server.
+Open PowerShell in the download directory. This example verifies v0.6.0, extracts the archive, and starts the local management server.
 
 ```powershell
 & {
     $ErrorActionPreference = 'Stop'
-    $zip = 'caligo-0.5.0-windows-x64.zip'
+    $zip = 'caligo-0.6.0-windows-x64.zip'
     $expected = ((Get-Content -LiteralPath "$zip.sha256" -Raw) -split '\s+')[0]
     if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) {
         throw 'SHA-256 mismatch'
@@ -65,7 +65,7 @@ The web UI uses `management.token`, while the account service uses its own `auth
 ## Linux Docker
 
 The headed login and OneBot bridge image for pinned Linux QQNT `3.2.36-55723` is published at
-`ghcr.io/enoa-devteam/caligo-linux-login:0.5.0` (also tagged `3.2.36-55723`).
+`ghcr.io/enoa-devteam/caligo-docker-package:0.6.0` (also tagged `3.2.36-55723`).
 Pull it and follow the [Linux headed-login Docker guide](docs/guides/linux-login-docker.md) for volumes, configuration, and loopback ports.
 The image bundles pinned QQ, the rust-silk codec, media tools, and the shared core/OneBot services. Fixed-build field checks cover text, rich messages, images, voice, files, videos, and forwarded messages; see the guide for capability boundaries.
 

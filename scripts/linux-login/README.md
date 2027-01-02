@@ -24,9 +24,10 @@ WAV/OGG→Tencent SILK 编码及 SILK→WAV/OGG 解码可用。**固定构建真
 
 ## 发布镜像
 
-固定镜像发布在 `ghcr.io/enoa-devteam/caligo-linux-login:0.5.0`（同源标签
-`3.2.36-55723`、`latest`）；拉取后可用
-`docker tag ghcr.io/enoa-devteam/caligo-linux-login:0.5.0 caligo-linux-login:3.2.36-55723`
+固定镜像发布在 `ghcr.io/enoa-devteam/caligo-docker-package:0.6.0`（同源标签
+`3.2.36-55723`、`latest`）；自 v0.6.0 起 GHCR 包名与本地镜像名统一为
+`caligo-docker-package`（0.5.0 及更早版本仍使用历史包名 `caligo-linux-login`）。
+拉取后可用 `docker tag ghcr.io/enoa-devteam/caligo-docker-package:0.6.0 caligo-docker-package:3.2.36-55723`
 配合本目录 `run.sh` 启动。源码构建仍按下方步骤从本地固定 DEB 重放。
 `.github/workflows/docker-release.yml` 在 `v*` 标签或手动 workflow_dispatch 时从固定镜像源
 校验并下载 DEB，构建同一镜像并推送 GHCR。
@@ -35,7 +36,7 @@ WAV/OGG→Tencent SILK 编码及 SILK→WAV/OGG 解码可用。**固定构建真
 
 ```bash
 bash scripts/linux-login/run.sh build <official-qq.deb>
-# 检查 DEB SHA-256 后构建 caligo-linux-login:3.2.36-55723
+# 检查 DEB SHA-256 后构建 caligo-docker-package:3.2.36-55723
 # Debian 官方源较慢时可显式指定镜像主机（仅 APT 传输层，默认 deb.debian.org）：
 CALIGO_APT_MIRROR=mirrors.ustc.edu.cn bash scripts/linux-login/run.sh build <official-qq.deb>
 ```
