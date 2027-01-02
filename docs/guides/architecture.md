@@ -10,8 +10,9 @@
 |---|---|
 | caligo-model | 共享身份/事件模型、IPC v2/v3、帧与文本 wire；[lib.rs](../../crates/caligo-model/src/lib.rs)、[qq_wire/send.rs](../../crates/caligo-model/src/qq_wire/send.rs) |
 | caligo-bridge | QQ 进程内 ABI、owner pump、resident 与诊断入口；[lib.rs](../../crates/caligo-bridge/src/lib.rs)、[qq_entry.rs](../../crates/caligo-bridge/src/qq_entry.rs) |
-| caligo-core | 进程外 actor、journal、IPC、消息索引、OneBot 与本机管理 WebUI；[runtime.rs](../../crates/caligo-core/src/runtime.rs)、[daemon.rs](../../crates/caligo-core/src/daemon.rs)、[management_http.rs](../../crates/caligo-core/src/management_http.rs)、[management_ui/mod.rs](../../crates/caligo-core/src/management_ui/mod.rs) |
-| caligo-cli | 只读 PE/进程工具、正式 bridge 接入与受门控诊断；[lib.rs](../../crates/caligo-cli/src/lib.rs)、[qqentry.rs](../../crates/caligo-cli/src/qqentry.rs) |
+| caligo-core | 进程外 actor、journal、消息索引、OneBot、本机管理 WebUI 与媒体工具；[runtime.rs](../../crates/caligo-core/src/runtime.rs)、[daemon.rs](../../crates/caligo-core/src/daemon.rs)、[management_http.rs](../../crates/caligo-core/src/management_http.rs)、[management_ui/mod.rs](../../crates/caligo-core/src/management_ui/mod.rs)、[media_tool.rs](../../crates/caligo-core/src/media_tool.rs)、[transport/unix.rs](../../crates/caligo-core/src/transport/unix.rs) |
+| caligo-cli | 单一 `caligo` 入口（manage/daemon/manager/media）、只读 PE/进程工具、正式 bridge 接入与受门控诊断；[caligo.rs](../../crates/caligo-cli/src/bin/caligo.rs)、[lib.rs](../../crates/caligo-cli/src/lib.rs)、[qqentry.rs](../../crates/caligo-cli/src/qqentry.rs) |
+| caligo-linux | Linux 有头登录控制面与 P3 共享 core/OneBot 平台；[lib.rs](../../crates/caligo-linux/src/lib.rs)、[main.rs](../../crates/caligo-linux/src/main.rs)、[p3.rs](../../crates/caligo-linux/src/p3.rs)、[relay.rs](../../crates/caligo-linux/src/relay.rs) |
 
 [Cargo.toml](../../Cargo.toml) 是依赖权威；bridge 同时生成 rlib/cdylib。
 `caligo-core/research` 转发诊断 feature，历史探针门控由 [gate.rs](../../crates/caligo-bridge/src/gate.rs) 决定。
@@ -22,12 +23,14 @@
 
 生产路线（默认构建唯一创建常驻链路的入口）：
 
-1. [caligod](../../crates/caligo-core/src/commands/daemon.rs) 启动 core；
-   [daemon](../../crates/caligo-core/src/daemon.rs) 管理 control/bridge 管道。
+1. [caligod](../../crates/caligo-core/src/commands/daemon.rs)/`caligo.exe daemon`/`manage` 启动 core；
+   Linux P3 由 [caligo-linux](../../crates/caligo-linux/src/p3.rs) 启动同一共享 core；
+   [daemon](../../crates/caligo-core/src/daemon.rs) 管理 control/bridge IPC（Unix domain socket 实现见 [transport/unix.rs](../../crates/caligo-core/src/transport/unix.rs)）。
 2. [runtime](../../crates/caligo-core/src/runtime.rs) 维护账号 actor、请求代次及持久状态。
 3. [resident](../../crates/caligo-bridge/src/resident.rs) 接收 IPC，驱动 adapter。
 4. [qq_entry](../../crates/caligo-bridge/src/qq_entry.rs) 的 `QqOwnerAdapter` 在 QQ owner 线程执行
-   V8 脚本：[qq_v8](../../crates/caligo-bridge/src/qq_v8.rs) 的 wrapper `sendMsg`、Promise 与精确回读；
+   V8 脚本：[qq_v8](../../crates/caligo-bridge/src/qq_v8.rs) 的 wrapper `sendMsg`/`multiForwardMsgWithComment`、
+   [qq_rich_send.js](../../crates/caligo-bridge/src/qq_rich_send.js) 等富文本/语音/图片/文件/视频脚本、Promise 与精确回读；
    查询由 [qq_query](../../crates/caligo-bridge/src/qq_query.rs) 的固定 wrapper 动作执行。
 5. resident 把结果上行 core，由 [journal](../../crates/caligo-core/src/journal.rs) 持久化，
    [message_store](../../crates/caligo-core/src/message_store.rs) 投影为 OneBot `get_msg` 数据。
@@ -75,31 +78,38 @@ Linux QQ 进程），通过私有 Unix domain socket + 每轮 token 的 NDJSON �
 二维码只在内存并由鉴权登录端点返回，生命周期账本只记固定标签。
 
 P3 将共享 [caligo-core](../../crates/caligo-core/src/daemon.rs) 迁移到 Unix domain socket transport
-（`transport/unix.rs`，Windows 命名管道实现保留），由 `caligo-linux manage` 启动 core daemon 与 OneBot
-HTTP/WS/SSE/MCP；`bridge-agent.js` 在准入通过且登录确认后连接 v3 bridge IPC，实现固定 Linux
-`LoginInfo`/好友/群只读查询与文本私聊/群聊收发/精确回读；`relay.rs` 提供容器 OneBot 公开端口到
-回环组件的受控 TCP 中继。登录后现场证据与未闭合边界见
-[issue #43 P3 验收](../acceptance/2027-01-01-issue43-linux-p3-bridge.md)。
+（[transport/unix.rs](../../crates/caligo-core/src/transport/unix.rs)，Windows 命名管道实现保留），由
+`caligo-linux manage` 启动 core daemon 与 OneBot HTTP/WS/SSE/MCP；[bridge-agent.js](../../scripts/linux-login/bridge-agent.js)
+在准入通过且登录确认后连接 v3 bridge IPC，声明登录/资料、好友/群/群资料/成员/UID 映射、精确消息/语音/图片/转发
+查询，以及文本/富文本/语音/四格式图片/文件/视频/合并转发收发与精确回读（`getMultiMsg` 逐节点校验，未确认归
+`Unknown` 不自动重发，markdown 出站关闭，入站视频/文件拒绝）；`P3Runtime` 按 `CALIGO_MEDIA_CONFIG` 加载
+voice/video media tool（镜像内 vendored rust-silk 与 ffmpeg/ffprobe 生成 `/opt/caligo/voice-media.json`）；
+[relay.rs](../../crates/caligo-linux/src/relay.rs) 提供容器 OneBot 公开端口到回环组件的受控 TCP 中继。
+固定构建现场证据与未闭合边界（非管理员 @all 原生 121、含媒体转发 1404、128 KiB 下载上限、长期运行/掉线换号/
+Debian apt 快照）见 [issue #43 P3 验收](../acceptance/2027-01-01-issue43-linux-p3-bridge.md) 与
+[媒体/SILK 现场记录](../acceptance/2027-01-01-issue43-linux-media-rich-port.md)。
 
 ## 接收与 OneBot
 
 - 原生捕获/规范化入口：[native_receive](../../crates/caligo-bridge/src/native_receive.rs)、
   [native_resident](../../crates/caligo-bridge/src/native_resident.rs)；核对每条记录身份、正文、时间来源。
-- bridge 事件经 IPC 进入 daemon/actor 和
-  [journal](../../crates/caligo-core/src/journal.rs)。AccountActor 可用显式
-  `OneBotMessageProjection` 将已核实字段写入 append-only JSONL
-  [message_store](../../crates/caligo-core/src/message_store.rs)；
-  [Daemon](../../crates/caligo-core/src/daemon.rs) 将该 store 暴露为 OneBot
-  `StoreReader`，事件入账和 `get_msg` 查询有离线集成覆盖。
-  投影缺失时不会从 opaque UID、接收序号或观察时间合成 OneBot 身份/时间；
-  当前 CPB bridge 仍发送 `None`，所以这条 core 接线不代表原生 receive 已产生可查询消息。
-- [onebot](../../crates/caligo-core/src/onebot.rs) 管理动作解析与响应，
-  [onebot_events](../../crates/caligo-core/src/onebot_events.rs) 转换事件，
-  [onebot_http](../../crates/caligo-core/src/onebot_http.rs) 提供 HTTP 组件。
-  `get_msg` 动作可以查询 Daemon reader；普通 caligod HTTP listener、所有 transport
-  或真实客户端互通仍未完成。
-  当前 N4 离线实现与剩余接线边界见
-  [响应恢复执行记录](../execution/2026-10-11-n4-response-recovery.md)。
+- bridge 以 `wrapper_message` envelope 经 IPC 进入 daemon/actor 和
+  [journal](../../crates/caligo-core/src/journal.rs)；[message_store](../../crates/caligo-core/src/message_store.rs)
+  校验 envelope 后派生 `OneBotMessageProjection` 并写入 append-only JSONL，
+  [Daemon](../../crates/caligo-core/src/daemon.rs) 将 store 暴露为 OneBot `StoreReader`，
+  事件、`get_msg` 与 `get_forward_msg` 共用同一本地 `message_id`（入站 reply 按同会话
+  `replayMsgId`/`replaySeq` 解析）。投影缺失或核对不一致时不会从 opaque UID、接收序号或
+  观察时间合成身份/时间。固定构建入站事件、回复引用、跨 QQ 重启恢复与 24 小时记录见
+  [文本验收](../acceptance/2026-11-24-feat-006-text-mvp.md) 与
+  [持续运行验收](../acceptance/2026-11-25-feat-007-n5-release.md)。
+- [onebot](../../crates/caligo-core/src/onebot.rs) 以共享 `ACTION_REGISTRY` 管理动作解析、
+  权限标签与响应，[onebot_events](../../crates/caligo-core/src/onebot_events.rs) 转换事件，
+  [onebot_http](../../crates/caligo-core/src/onebot_http.rs)、[onebot_transport](../../crates/caligo-core/src/onebot_transport.rs)、
+  [onebot_sse](../../crates/caligo-core/src/onebot_sse.rs) 与 [onebot_mcp](../../crates/caligo-core/src/onebot_mcp.rs)
+  提供 HTTP/WS/SSE/MCP 入口；普通 `caligo.exe daemon`/`manage` 与 Linux P3 使用同一动作层与
+  `StoreReader`。发送仅在强回执与持久 OneBot ID 同时具备时成功，异步别名与 `Unknown` 规则见
+  [协议入口](onebot-app-entries.md)；产品整体完成门、未闭合边界与现场证据仍以
+  [progress](../../progress.md) 与 [feature_list](../../feature_list.json) 为准。
 
 ## 改动前核对
 

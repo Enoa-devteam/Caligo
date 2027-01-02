@@ -135,7 +135,7 @@ bash scripts/linux-login/run.sh rm local-evidence/linux-login-issue42/gen1
 # 本机/Windows（跨平台 25 项）；Linux 目标 31 项（含 Unix IPC 与 relay）
 cargo test -p caligo-linux --locked --offline --target-dir target-harness
 # 容器（Linux 目标含 Unix socket IPC）示例：
-docker run --rm -v "$PWD:/src" -w /src rust:1.97.1-bookworm \
+docker run --rm -v "$PWD:/src" -w /src rust:1.101.0-bookworm \
   cargo test -p caligo-linux --target-dir /tmp/target
 node --test scripts/linux-login/login-agent.test.mjs scripts/linux-login/bridge-agent.test.mjs scripts/linux-login/bridge-agent-media.test.mjs
 node --check scripts/linux-login/login-loader.js
@@ -143,9 +143,9 @@ node --check scripts/linux-login/login-agent.js
 node --check scripts/linux-login/bridge-agent.js
 bash -n scripts/linux-login/entrypoint.sh scripts/linux-login/run.sh
 # Linux 目标：core Unix IPC/OneBot/恢复回归 + caligo-linux
-docker run --rm -v "$PWD:/src" -w /src rust:1.97.1-bookworm \
+docker run --rm -v "$PWD:/src" -w /src rust:1.101.0-bookworm \
   cargo test -p caligo-core --test linux_core_recovery --target-dir /tmp/target
-docker run --rm -v "$PWD:/src" -w /src rust:1.97.1-bookworm \
+docker run --rm -v "$PWD:/src" -w /src rust:1.101.0-bookworm \
   cargo test -p caligo-linux --target-dir /tmp/target
 ```
 

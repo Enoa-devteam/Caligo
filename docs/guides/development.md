@@ -8,7 +8,7 @@
 ## 环境与初始化
 
 Windows x64 + Rust MSVC 工具链；安装所需 Rust/Windows SDK 是环境准备，
-验证脚本不安装依赖、不访问 QQ。Node.js 用于本仓库文档检查和 skill 脚本。
+验证脚本不安装依赖、不访问 QQ。Node.js 用于本仓库文档检查、skill/仓库脚本与 Linux 登录/桥接测试。
 运行 `.\init.ps1 -Mode docs` 可验证文档；Git Bash 的 `./init.sh` 委托同一脚本。
 [.gitattributes](../../.gitattributes) 固定 init.sh 使用 LF，避免 Windows checkout 破坏 Bash 入口。
 
@@ -29,7 +29,7 @@ Windows x64 + Rust MSVC 工具链；安装所需 Rust/Windows SDK 是环境准�
 [Test](../../.github/workflows/test.yml) 在面向 `main` 的 PR、`main` 推送、手动触发
 和 reusable 调用时运行。Windows 2025 x64 MSVC runner 使用仓库 toolchain 与 Node.js 24，
 先 `cargo fetch --locked` 准备干净 runner，再由单个 `Windows x64 / formal bridge` 作业
-执行 `init.ps1 -Mode default` 和两份 Node capability tooling 测试。正式桥的命名管道、core 重启、
+执行 `init.ps1 -Mode default` 和 Node 脚本测试（capability tooling 与 `scripts/linux-login/` 登录/桥接/媒体回归）。正式桥的命名管道、core 重启、
 文本编解码、原生 adapter 和模块指纹回归都在默认构建运行。研究探针的本地入口为
 `init.ps1 -Mode research`。没有参考源码或指定 registry 二进制时，
 Node 测试中的两项可选核验会 skip；这不构成参考源码完整性或现场验收证据。
@@ -46,7 +46,7 @@ finally 恢复原默认 owner；不修改 DACL、不跳过账号隔离断言。�
 版本的 `v<version>` 或 `v<version>-<prerelease>`。改版本时同步 Cargo manifests 和 lock
 后再打标签。手动运行上传保留 14 天的 Actions artifact。标签运行将同一 ZIP 和
 SHA-256 文件发布为 GitHub release（最新版）。
-[CodeQL Advanced](../../.github/workflows/codeql.yml) 在 `main` 推送/PR 与每周计划分析 actions、c-cpp、javascript-typescript、python、rust；[Dependabot](../../.github/dependabot.yml) 每周为 Cargo workspace、GitHub Actions 与两处 Linux Docker 基础镜像提交分组更新 PR（vendored rust-silk 除外）；合并前须通过 Test/CodeQL 检查，Docker 基础镜像变更需重跑容器验收。
+[CodeQL Advanced](../../.github/workflows/codeql.yml) 在 `main` 推送/PR 与每周计划分析 actions、c-cpp、javascript-typescript、python、rust；[Dependabot](../../.github/dependabot.yml) 每周为 Cargo workspace、GitHub Actions 与两处 Linux Docker 基础镜像提交分组更新 PR（vendored rust-silk 除外）；合并前须通过 Test/CodeQL 检查，Docker 基础镜像变更需重跑容器验收。 [Docker Release](../../.github/workflows/docker-release.yml) 在 `v*` 标签或手动 `workflow_dispatch`（输入版本，checkout 对应 tag）时校验 workspace 版本与固定 QQ DEB SHA-256，构建镜像并推送 GHCR 的 `<version>`/`3.2.36-55723` 标签（非预发布另推 `latest`）。
 
 `caligo-<版本>-windows-x64.zip` 内的唯一 EXE 为 `caligo.exe`。包还包含
 `caligo_bridge.dll`、README、LICENSE 和 build-info.json。build-info 记录源码 commit、
@@ -145,6 +145,6 @@ cargo test -p caligo-bridge --test native_adapter_contract --features research -
 台账曾记录一次 `STATUS_ACCESS_VIOLATION` 后未复现；若再次发生保留原始结果，
 按同一二进制/并发条件缩小复现范围，不能用重跑成功覆盖失败。
 Linux P2/P3 与 Docker 现场不属于上述 Windows 命名管道测试；Unix socket IPC/transport 测试需 Linux
-目标（镜像或 `rust:1.97.1-bookworm` 容器）：Windows `caligo-linux` 25 项、Linux 31 项（含 IPC/relay），
+目标（镜像或 `rust:1.101.0-bookworm` 容器）：Windows `caligo-linux` 25 项、Linux 31 项（含 IPC/relay），
 `caligo-core` 保留 Windows named pipe 合同；`onebotd` 旧入口在 Unix 显式不支持。
 LAB/fake/合成身份测试只证明合同范围；真实 QQ 接收、发送、停止、长期存活与 OneBot 应用互通另由现场验收。

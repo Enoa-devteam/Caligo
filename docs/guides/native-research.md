@@ -9,7 +9,7 @@
 | 规则 | 来源与适用条件 | 复审/替换条件 |
 |---|---|---|
 | 自有产品链路，第三方仅作参照 | [N 计划](../plans/2026-10-09-gitnexus-plan-caligo-snowluma-capability-parity.md) §3；增加运行依赖或迁移发送路径时 | 项目方向由用户明确变更，并记录新依赖决策 |
-| 精确 hash 适配，未知版本拒绝 | [manifest](../contracts/version-adapter-manifest.json)、[profile](../contracts/qq-9.9.33-52230.capability-profile.json)；全部原生调用 | 新 build 有独立 ABI/线程/寿命及能力验收后新增 profile；旧基线继续绑定旧证据 |
+| 精确 hash 适配，未知版本拒绝 | [manifest](../contracts/version-adapter-manifest.json)、[Linux 清单](../contracts/linux-qq-3.2.36-55723.manifest.json)、[profile](../contracts/qq-9.9.33-52230.capability-profile.json)；全部原生调用 | 新 build 有独立 ABI/线程/寿命及能力验收后新增 profile；旧基线继续绑定旧证据 |
 | 身份、凭据与原始现场数据本机保存 | [test-scope](../research/test-scope.md)、[.gitignore](../../.gitignore)；采样、fixture、日志和发布 | 可公开脱敏 fixture 有明确审核依据；真实原始数据继续留本机 |
 | research 开关不等于现场准入 | [K4 scope](../research/k4-execution-scope.md)、[field-entry](../acceptance/k4-field-entry.md)；启用 feature 或尝试加载时 | 准入合同被带证据的新合同替代；feature 仍与现场验收分开 |
 | 保留 unknown，未证异步寿命不卸载 | [lifetime](../research/qq-native-lifetime-contract.md)、N 计划 T08/T13；发送、超时、stop/recovery | 有新寿命/结果关联证据并同步合同、实现和恢复测试 |
@@ -29,8 +29,10 @@ PE/backend 审计和测试实例指定属于现场准入。历史诊断入口继
 5. 最新台账的硬停和路线否决优先于早期建议；实例损失后先保存证据与恢复记录。
 
 2026-10-11 台账中的硬停适用于当时的研究路线。正式桥接与历史路线的区别见
-[适用范围判定](../acceptance/2026-11-21-feat-005-scope.md)。当前正式入口按
-[模块指纹](../../crates/caligo-cli/src/qqentry.rs)核验 QQ 9.9.36-53644。
+[适用范围判定](../acceptance/2026-11-21-feat-005-scope.md)。当前 Windows 正式入口按
+[模块指纹](../../crates/caligo-cli/src/qqentry.rs)核验 QQ 9.9.36-53644；Linux Docker 固定
+3.2.36-55723 由 [清单](../contracts/linux-qq-3.2.36-55723.manifest.json)、`verify-qq` 与
+login-agent/bridge-agent 同步核对（见 [Linux 登录 Docker](linux-login-docker.md)）。
 IPC 沿用的 `qq-9.9.33-52230` 标识不决定接入版本。每次现场任务仍须重新核验实例身份、健康及准入条件。
 恢复参考 [recovery-notes](../research/recovery-notes.md)，该文件的历史操作步骤须结合当前门控审查。
 
@@ -62,4 +64,4 @@ core 中 `ConfirmedSuccess` 的命名不能单独证明业务关联或对端显�
 - Linux 有头登录探针（issue #41）：[固定 3.2.36-55723 构建、loader/agent 与现场边界](../acceptance/2027-01-01-issue41-linux-headed-login-probe.md)。
 - Linux 有头登录 Docker 控制面（issue #42，P2）：[镜像/卷/端口/安全与准入](linux-login-docker.md)、[验收记录](../acceptance/2027-01-01-issue42-linux-login-docker.md)。
 - Linux 精确版本准入（issue #43 P3 起步）：[固定 3.2.36-55723 清单](../contracts/linux-qq-3.2.36-55723.manifest.json)、[只读核对与准入门验收](../acceptance/2027-01-01-issue43-linux-manifest-admission.md)。未知/不匹配 Linux 构建在 Caligo 原生调用前拒绝。
-- Linux P3 桥接平台（issue #43 续）：[Unix core IPC/OneBot/最终镜像真实登录现场与边界](../acceptance/2027-01-01-issue43-linux-p3-bridge.md)。固定构建文本/只读查询范围的离线、登录现场、文本收发与 HTTP/SSE/WS/MCP 通过；媒体/扩展与长期运行边界保持显式。
+- Linux P3 桥接平台（issue #43 续）：[Unix core IPC/OneBot/最终镜像真实登录现场与边界](../acceptance/2027-01-01-issue43-linux-p3-bridge.md)、[媒体/SILK 移植与固定构建现场](../acceptance/2027-01-01-issue43-linux-media-rich-port.md)。固定构建文本/只读查询、富文本、四格式图片、SILK/WAV/OGG 语音、文件、视频与合并转发展开通过；非管理员 @all 原生 121、含媒体转发 1404、markdown 关闭、128 KiB 下载上限、长期运行/掉线换号与 Debian apt 快照保持显式边界。

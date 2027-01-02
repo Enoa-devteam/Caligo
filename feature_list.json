@@ -1,6 +1,6 @@
 {
   "$schema": "https://raw.githubusercontent.com/walkinglabs/learn-harness-engineering/main/skills/harness-creator/templates/feature-list.schema.json",
-  "updated": "2026-12-30",
+  "updated": "2027-01-02",
   "baseline_commit": "0f5b483",
   "active_feature": "feat-008",
   "status_basis": "产品 status 反映完成门，implemented/wired/lab/field 分开描述。历史执行台账是证据，状态更新不能替代现场验收。",

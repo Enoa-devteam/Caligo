@@ -8,6 +8,8 @@
 2. 参照[管理页面](guides/management-ui.md)配置账号、接入 QQ 并核验登录。
 3. 根据[协议指南](guides/onebot-app-entries.md)连接应用，按需查阅[查询动作](guides/onebot-queries.md)和[媒体工具](guides/media-tools.md)。
 
+Linux Docker 部署按[Linux 有头登录 Docker 指南](guides/linux-login-docker.md)准备镜像、卷与回环端口。
+
 ## 查阅验收记录
 
 | 要核实的问题 | 证据与适用范围 |
@@ -33,10 +35,10 @@
 | Agent 开始/收尾 | [AGENTS](../AGENTS.md)、[handoff](../session-handoff.md) |
 | 模块边界与调用链 | [架构](guides/architecture.md) |
 | 构建与测试 | [开发验证](guides/development.md) |
-| OneBot 群/好友查询动作 | [查询动作](guides/onebot-queries.md) |
+| OneBot 查询与消息/媒体动作 | [查询动作](guides/onebot-queries.md) |
 | OneBot/SSE/MCP 应用接入 | [协议入口](guides/onebot-app-entries.md) |
 | 多账号与管理页面 | [账号管理](guides/account-management.md)、[管理 UI](guides/management-ui.md) |
-| Linux 有头登录 Docker（P2/P3） | [镜像/卷/端口/安全与准入](guides/linux-login-docker.md)、[issue #42 验收](acceptance/2027-01-01-issue42-linux-login-docker.md)、[issue #43 P3 验收](acceptance/2027-01-01-issue43-linux-p3-bridge.md) |
+| Linux 有头登录 Docker（P2/P3） | [镜像/卷/端口/安全与准入](guides/linux-login-docker.md)、[issue #42 验收](acceptance/2027-01-01-issue42-linux-login-docker.md)、[issue #43 P3 验收](acceptance/2027-01-01-issue43-linux-p3-bridge.md)、[issue #43 媒体/SILK 现场](acceptance/2027-01-01-issue43-linux-media-rich-port.md) |
 | 外部媒体工具 | [媒体工具](guides/media-tools.md) |
 | FFI、适配、现场准入 | [原生研究](guides/native-research.md) |
 | 新规则、状态、文档维护 | [文档规范](guides/documentation.md) |
@@ -67,7 +69,7 @@
 - 原生登录 observer 与 issue #40：[监听、二维码与管理页](acceptance/2026-12-26-issue40-native-login-observer.md)；2026-12-26 现场已验证监听、显式刷新、二维码过期/刷新、手机取消失败 `(1,5)`、`abortPolling` 失败 `(7,4)`、`connect()` 触发 `onLoginConnected`、扫码确认、自动 `LoginInfo` 核验与停止移除；`onLoginFailed`/`onLoginDisConnected`/`onLoginConnecting` 仍未在固定 9.9.36-53644 现场独立触发，2027-01-01 预登录控制补证与 `onLoginState` 保守映射见验收记录。
 - Linux 有头登录探针与 issue #41：[固定 3.2.36-55723、loader/agent 与现场结果](acceptance/2027-01-01-issue41-linux-headed-login-probe.md)；2027-01-01 现场验证 Xvfb/DBus 有头启动、`process._linkedBinding('QQNT').NodeIKernelLoginService` 获取与 Proxy 监听、真实二维码登录（uin/uid 匹配）、真实过期 `(1,3)` 与刷新、同数据卷新容器登录列表保留但快速登录标志 false/设备 GUID 摘要变化；断开处理明确未知。
 - Linux 精确版本准入（issue #43 P3 起步）：[固定 3.2.36-55723 清单、agent 准入门与只读进程/模块核对](acceptance/2027-01-01-issue43-linux-manifest-admission.md)。
-- Linux P3 桥接平台（issue #43 续）：[Unix core IPC/OneBot/恢复矩阵与最终镜像真实登录现场](acceptance/2027-01-01-issue43-linux-p3-bridge.md)；固定构建文本/只读查询范围现场通过，媒体/扩展/长期运行边界保持显式。
+- Linux P3 桥接平台（issue #43 续）：[Unix core IPC/OneBot/恢复矩阵与最终镜像真实登录现场](acceptance/2027-01-01-issue43-linux-p3-bridge.md)、[媒体/SILK 移植与现场记录](acceptance/2027-01-01-issue43-linux-media-rich-port.md)；固定构建文本/查询及富文本、四格式图片、SILK/WAV/OGG 语音、文件、视频与合并转发展开现场通过；非管理员 @all 原生 121、含媒体转发 1404、markdown 关闭、128 KiB 下载上限与长期运行/掉线换号/apt 快照边界保持显式。
 
 ## 入口、线程与寿命研究
 
