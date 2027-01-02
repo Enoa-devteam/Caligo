@@ -13,10 +13,10 @@
 - 基础镜像 `debian:bookworm@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6`；
   构建阶段 `rust:1.101.0-bookworm@sha256:2c873f08f668851095c2df73442a1a3097ba696d5a3ad46b05b52b69cf6b2e19`。
 - `run.sh build <deb>` 在 ignored `local-evidence/` 组装上下文并拒绝哈希不匹配的 DEB；
-  产物 `caligo-linux-login:3.2.36-55723`，DEB 不入库。可选 `CALIGO_APT_MIRROR=<host>`
+  产物 `caligo-docker-package:3.2.36-55723`，DEB 不入库。可选 `CALIGO_APT_MIRROR=<host>`
   仅替换 APT 镜像主机（默认 `deb.debian.org`），不改变固定 DEB/基础镜像/Cargo.lock；
-  Debian apt 包未做时间点快照固定。发布镜像：`ghcr.io/enoa-devteam/caligo-linux-login:0.5.0`
-  （同源标签 `3.2.36-55723`、`latest`）；`docker pull` 后可按需 tag 为上面的本地镜像名。
+  Debian apt 包未做时间点快照固定。发布镜像：`ghcr.io/enoa-devteam/caligo-docker-package:0.6.0`
+  （同源标签 `3.2.36-55723`、`latest`；0.5.0 及更早为 `caligo-linux-login`）；`docker pull` 后可按需 tag 为上面的本地镜像名。
 - loader 使用 issue #41 的 `LD_PRELOAD` 内存 `package.json` 入口链，不改官方磁盘文件；
   `login-loader.js` 先 `require` 官方主入口，再加载 `login-agent.js` 与 `bridge-agent.js`。
 

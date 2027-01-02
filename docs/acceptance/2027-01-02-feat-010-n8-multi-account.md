@@ -69,7 +69,7 @@
 更新采用版本文件 + 下次安全重启切换：先停止 manager、所属账户与 QQ owner，
 再替换磁盘上的 `caligo.exe`/`caligo_bridge.dll` 等发布文件，下一次启动使用新
 文件；私有多账号 root 独立保留，不随二进制替换删除。atomic replace 只保证
-磁盘发布，不承诺在 QQ 或 manager 运行中热替换 DLL/bridge。当前 v0.5.0
+磁盘发布，不承诺在 QQ 或 manager 运行中热替换 DLL/bridge。v0.5.0
 Windows ZIP 与 Linux GHCR/Docker 标签的发布证据见
 [progress](../../progress.md)；本轮现场使用本地固定 release 构建，未执行
 安装/升级包替换现场。
