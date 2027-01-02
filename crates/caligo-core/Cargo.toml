@@ -17,7 +17,7 @@ hmac = "=0.12.1"
 sha1 = "=0.10.6"
 tungstenite = { version = "=0.27.0", features = ["rustls-tls-native-roots", "url"] }
 ureq = { version = "=2.12.1", default-features = false, features = ["tls"] }
-url = "=2.5.8"
+url = "=2.5.9"
 
 [target.'cfg(windows)'.dependencies]
 caligo-bridge = { workspace = true }
