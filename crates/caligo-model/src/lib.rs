@@ -468,6 +468,7 @@ mod tests {
 
 pub mod capability;
 pub mod framing;
+pub mod hex;
 pub mod ipc_v2;
 pub mod ipc_v3;
 pub mod onebot_traits;

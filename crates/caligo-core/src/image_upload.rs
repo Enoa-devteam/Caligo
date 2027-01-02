@@ -53,7 +53,7 @@ impl ImageUploadStore {
         {
             return Err(ImageUploadError::Capacity);
         }
-        let sha256 = format!("{:x}", Sha256::digest(&bytes));
+        let sha256 = caligo_model::hex::hex_lower(Sha256::digest(&bytes));
         let mut guard = 0u64;
         let upload_id = loop {
             guard = guard

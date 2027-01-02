@@ -22,7 +22,7 @@ fn declaration(path: &Path, bytes: &[u8]) -> ToolDeclaration {
     hash.update(bytes);
     ToolDeclaration {
         executable: path.to_path_buf(),
-        sha256: format!("{:x}", hash.finalize()),
+        sha256: caligo_model::hex::hex_lower(hash.finalize()),
         version: "fake-1".into(),
         license: LicenseDeclaration {
             name: "test-license".into(),

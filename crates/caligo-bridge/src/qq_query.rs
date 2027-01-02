@@ -44,6 +44,7 @@ pub fn is_supported(query: &HostQuery) -> bool {
 /// A caller-provided baseline label or installed version is insufficient.
 pub fn matches_voice_profile(loaded_modules: &[String]) -> bool {
     use sha2::{Digest, Sha256};
+    use std::io::Read as _;
     use std::path::Path;
 
     const MODULES: [(&str, &str); 3] = [
@@ -76,8 +77,17 @@ pub fn matches_voice_profile(loaded_modules: &[String]) -> bool {
             return false;
         };
         let mut hasher = Sha256::new();
-        std::io::copy(&mut file, &mut hasher).is_ok()
-            && format!("{:X}", hasher.finalize()) == expected
+        let mut buffer = [0u8; 64 * 1024];
+        loop {
+            let Ok(count) = file.read(&mut buffer) else {
+                return false;
+            };
+            if count == 0 {
+                break;
+            }
+            hasher.update(&buffer[..count]);
+        }
+        caligo_model::hex::hex_upper(hasher.finalize()) == expected
     })
 }
 

@@ -7,7 +7,7 @@ const FILE_MD5: &str = "5d41402abc4b2a76b9719d911017c592";
 fn sha256_hex(bytes: &[u8]) -> String {
     let mut hash = Sha256::new();
     hash.update(bytes);
-    format!("{:x}", hash.finalize())
+    caligo_model::hex::hex_lower(hash.finalize())
 }
 
 #[test]

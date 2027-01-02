@@ -13,8 +13,8 @@ caligo-model = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
-hmac = "=0.12.1"
-sha1 = "=0.10.6"
+hmac = "=0.13.0"
+sha1 = "=0.11.0"
 tungstenite = { version = "=0.30.0", features = ["rustls-tls-native-roots", "url"] }
 ureq = { version = "=2.12.1", default-features = false, features = ["tls"] }
 url = "=2.5.9"
