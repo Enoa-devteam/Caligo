@@ -16,7 +16,7 @@ edition = "2021"
 caligo-model = { path = "crates/caligo-model" }
 caligo-core = { path = "crates/caligo-core" }
 caligo-bridge = { path = "crates/caligo-bridge" }
-sha2 = "0.10"
+sha2 = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 windows-sys = { version = "0.61", features = [
